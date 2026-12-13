@@ -1,0 +1,38 @@
+# Paystream — Progress Checklist
+
+Legend: ⬜ not started · 🟨 in progress · ✅ done (tested + documented)
+
+| # | Phase | Status | Exit criteria met | Docs updated |
+|---|---|---|---|---|
+| 0 | System design blueprint | ✅ approved v1.0 | ✅ all decisions resolved | ✅ `docs/00-system-design-blueprint.md` |
+| 1 | Project setup & foundation | 🟨 code done, awaiting first CI run on GitHub | ✅ local (30 tests, Compose healthy, broker-kill test) | ✅ `docs/phases/phase-01-foundation.md` |
+| 2 | Merchant & authentication | ⬜ | ⬜ | ⬜ |
+| 3 | Payment service & DB design | ⬜ | ⬜ | ⬜ |
+| 4 | Redis-based idempotency | ⬜ | ⬜ | ⬜ |
+| 5 | Kafka integration & event contracts | ⬜ | ⬜ | ⬜ |
+| 6 | Authorization & saga orchestration | ⬜ | ⬜ | ⬜ |
+| 7 | Double-entry ledger | ⬜ | ⬜ | ⬜ |
+| 8 | Transactional outbox & reliable consumers | ⬜ | ⬜ | ⬜ |
+| 9 | Refunds & reconciliation | ⬜ | ⬜ | ⬜ |
+| 10 | Webhooks & notification service | ⬜ | ⬜ | ⬜ |
+| 11 | Reliability & fault tolerance | ⬜ | ⬜ | ⬜ |
+| 12 | CQRS & reporting | ⬜ | ⬜ | ⬜ |
+| 13 | Security hardening | ⬜ | ⬜ | ⬜ |
+| 14 | Integration & failure testing | ⬜ | ⬜ | ⬜ |
+| 15 | Load & performance testing | ⬜ | ⬜ | ⬜ |
+| 16 | Dockerization & CI/CD | ⬜ | ⬜ | ⬜ |
+| 17 | Cloud deployment | ⬜ | ⬜ | ⬜ |
+| 18 | Monitoring, optimization & documentation | ⬜ | ⬜ | ⬜ |
+
+## Benchmark evidence log
+No benchmarks have been run yet. Every capacity figure in the docs is a **theoretical estimate**.
+
+| Date | Environment (local/cloud/simulated) | Scenario | Result | Link |
+|---|---|---|---|---|
+| 2026-12-13 | Local (cloud dev container, 4 vCPU / 15 GB) | Kafka 3-broker: stop 1 broker, produce acks=all | Succeeded with ISR {1,2}; ISR back to {1,2,3} after restart (functional, not a performance figure) | [Phase 1 §9](docs/phases/phase-01-foundation.md) |
+
+## ADR index (to be written as files in `docs/adr/`)
+Written: [ADR-0013 Spring Boot 4](docs/adr/0013-spring-boot-4.md) · [ADR-0014 Least-privilege DB users](docs/adr/0014-least-privilege-database-users.md)
+
+Still summarized in the blueprint §20 (each gets its own file in the phase that implements it):
+ADR-001 Kafka vs RabbitMQ · ADR-002 MySQL vs MongoDB · ADR-003 Redis + DB idempotency · ADR-004 Saga vs 2PC · ADR-005 Outbox · ADR-006 CQRS · ADR-007 Event-driven ≠ event sourcing · ADR-008 Async confirm · ADR-009 UUIDv7 · ADR-010 Kubernetes deferred · ADR-011 DB-scheduled webhook retries · ADR-012 READ COMMITTED
