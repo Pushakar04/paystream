@@ -1,0 +1,67 @@
+# Continuous integration: runs on every push to a phase/feature branch and on every PR to main.
+# A PR may only be merged when this workflow is green (enable branch protection on main).
+name: ci
+
+on:
+  push:
+    branches: [main, "phase/**", "feature/**", "fix/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, format check, unit + integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      # GitHub-hosted Ubuntu runners include Docker, so Testcontainers works out of the box.
+      - name: Verify
+        run: ./mvnw -B -ntp spotless:check verify
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: "**/target/*-reports/"
+          retention-days: 7
+
+  compose:
+    name: Validate Docker Compose files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: docker compose config
+        working-directory: deploy/docker-compose
+        run: |
+          cp .env.example .env
+          docker compose -f compose.yml config -q
+          docker compose -f compose.yml -f compose.kafka-cluster.yml config -q
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

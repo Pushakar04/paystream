@@ -1,0 +1,7 @@
+# The local-only placeholder passwords in .env.example / application-local.yml are intentional.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Local development placeholders"
+paths = ['''deploy/docker-compose/\.env\.example''', '''application-local\.yml''']
