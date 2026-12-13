@@ -206,6 +206,8 @@ Server settings (in `compose.yml`, mirrored in `MySqlContainerConfig`): `READ-CO
 
 ## 10. Interview questions for this phase
 
+The concepts behind these questions are taught in [learning/phase-01-concepts.md](../learning/phase-01-concepts.md).
+
 1. Why does InnoDB care whether your primary key is random (UUIDv4) or time-ordered (UUIDv7)? What is a page split?
 2. `open-in-view` defaults to `true` in Spring Boot. What problem does it cause under load, and how would you detect it in Grafana?
 3. Why do client-side (in-JVM) percentiles not aggregate across 3 instances, while Prometheus histograms do?

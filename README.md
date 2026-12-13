@@ -17,6 +17,7 @@ A distributed payment processing platform built as an engineering portfolio proj
 | [Phase docs](docs/phases/) | What each phase built, why, how it was tested |
 | [ADRs](docs/adr/) | Architecture decision records |
 | [Git workflow](docs/git-workflow.md) | Branching, commits, what (not) to push |
+| [Learning notes](docs/learning/) | The concepts behind each phase, explained from first principles, with interview answers |
 
 ## Quick start (local)
 
