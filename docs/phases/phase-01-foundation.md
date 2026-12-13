@@ -200,7 +200,7 @@ Server settings (in `compose.yml`, mirrored in `MySqlContainerConfig`): `READ-CO
 | Observability wired | Prometheus target `up`; dashboard provisioned. Screenshot: `docs/images/phase-01-grafana-service-overview.png` |
 | Kafka cluster tolerates one broker loss | RF=3 topic, broker 3 stopped, `acks=all` produce/consume succeeded, ISR recovered |
 | Tests green | 30/30 via `mvn verify` |
-| CI green | ⬜ pending first push to GitHub |
+| CI green | ✅ GitHub Actions run 49139579630: build + tests, compose validation, secret scan all passed (first attempt failed downloading Maven from repo.maven.apache.org on the runner; re-run passed) |
 
 ![Grafana service overview](../images/phase-01-grafana-service-overview.png)
 

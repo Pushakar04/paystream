@@ -5,7 +5,7 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done (tested + documented)
 | # | Phase | Status | Exit criteria met | Docs updated |
 |---|---|---|---|---|
 | 0 | System design blueprint | ✅ approved v1.0 | ✅ all decisions resolved | ✅ `docs/00-system-design-blueprint.md` |
-| 1 | Project setup & foundation | 🟨 code done, awaiting first CI run on GitHub | ✅ local (30 tests, Compose healthy, broker-kill test) | ✅ `docs/phases/phase-01-foundation.md` |
+| 1 | Project setup & foundation | 🟨 CI green, PR awaiting merge | ✅ local (30 tests, Compose healthy, broker-kill test) | ✅ `docs/phases/phase-01-foundation.md` |
 | 2 | Merchant & authentication | ⬜ | ⬜ | ⬜ |
 | 3 | Payment service & DB design | ⬜ | ⬜ | ⬜ |
 | 4 | Redis-based idempotency | ⬜ | ⬜ | ⬜ |
