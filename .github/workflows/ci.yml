@@ -29,6 +29,27 @@ jobs:
           java-version: "21"
           cache: maven
 
+      # The Maven wrapper downloads Maven itself into ~/.m2/wrapper. setup-java's cache only
+      # covers ~/.m2/repository, so cache the wrapper separately: one download per Maven version,
+      # not one per run.
+      - name: Cache Maven wrapper distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      # The wrapper's single download attempt has failed intermittently on hosted runners
+      # (repo.maven.apache.org fetch errors). Retry with backoff so a network blip doesn't turn
+      # the build red: a flaky CI trains people to ignore failures.
+      - name: Install Maven via wrapper (with retries)
+        run: |
+          for attempt in 1 2 3 4; do
+            if ./mvnw -B -v; then exit 0; fi
+            echo "Maven download failed (attempt $attempt), retrying in $((attempt * 10))s..."
+            sleep $((attempt * 10))
+          done
+          exit 1
+
       # GitHub-hosted Ubuntu runners include Docker, so Testcontainers works out of the box.
       - name: Verify
         run: ./mvnw -B -ntp spotless:check verify
