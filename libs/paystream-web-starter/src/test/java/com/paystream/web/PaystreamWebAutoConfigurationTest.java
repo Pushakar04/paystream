@@ -1,0 +1,98 @@
+package com.paystream.web;
+
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.startsWith;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.paystream.web.testapp.TestApplication;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+
+@SpringBootTest(classes = TestApplication.class)
+@AutoConfigureMockMvc
+class PaystreamWebAutoConfigurationTest {
+
+    @Autowired MockMvc mvc;
+
+    @Test
+    void generatesRequestIdWhenAbsent() throws Exception {
+        mvc.perform(get("/business-error"))
+                .andExpect(header().string(RequestIdFilter.HEADER, startsWith("req_")));
+    }
+
+    @Test
+    void propagatesWellFormedRequestId() throws Exception {
+        mvc.perform(get("/business-error").header(RequestIdFilter.HEADER, "abc-123"))
+                .andExpect(header().string(RequestIdFilter.HEADER, "abc-123"))
+                .andExpect(jsonPath("$.request_id").value("abc-123"));
+    }
+
+    @Test
+    void replacesMalformedRequestId() throws Exception {
+        mvc.perform(get("/business-error").header(RequestIdFilter.HEADER, "bad id\nINJECTED"))
+                .andExpect(header().string(RequestIdFilter.HEADER, startsWith("req_")));
+    }
+
+    @Test
+    void businessErrorBecomesProblemJson() throws Exception {
+        mvc.perform(get("/business-error"))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.code").value("PAYMENT_EXPIRED"))
+                .andExpect(
+                        jsonPath("$.type")
+                                .value("https://docs.paystream.dev/errors/payment-expired"))
+                .andExpect(jsonPath("$.status").value(422))
+                .andExpect(jsonPath("$.detail").value("Payment expired at 10:45."))
+                .andExpect(jsonPath("$.request_id", startsWith("req_")));
+    }
+
+    @Test
+    void validationErrorsListFieldsInSnakeCase() throws Exception {
+        mvc.perform(
+                        post("/things")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"merchantReference\":\"\",\"amount\":-5}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.errors.length()").value(2))
+                .andExpect(jsonPath("$.errors[?(@.field == 'merchant_reference')]").exists())
+                .andExpect(jsonPath("$.errors[?(@.field == 'amount')]").exists());
+    }
+
+    @Test
+    void malformedJsonIsValidationFailure() throws Exception {
+        mvc.perform(post("/things").contentType(MediaType.APPLICATION_JSON).content("{not json"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+    }
+
+    @Test
+    void frameworkErrorsUseTheSameContract() throws Exception {
+        mvc.perform(get("/does-not-exist"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("RESOURCE_NOT_FOUND"));
+        mvc.perform(post("/business-error"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.code").value("METHOD_NOT_ALLOWED"));
+    }
+
+    @Test
+    void unexpectedErrorsDoNotLeakInternals() throws Exception {
+        mvc.perform(get("/bug"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
+                .andExpect(content().string(not(containsString("hunter2"))))
+                .andExpect(content().string(not(containsString("IllegalStateException"))));
+    }
+}

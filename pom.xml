@@ -32,6 +32,7 @@
 
     <modules>
         <module>libs/paystream-common</module>
+        <module>libs/paystream-web-starter</module>
     </modules>
 
     <properties>
