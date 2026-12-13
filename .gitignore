@@ -1,0 +1,31 @@
+# Build output
+target/
+*.class
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+*.swp
+.DS_Store
+
+# SECRETS - never commit. Use .env.example as the template.
+.env
+*.env
+!*.env.example
+*.pem
+*.key
+*.p12
+*.jks
+terraform.tfvars
+*.tfstate
+*.tfstate.*
+.terraform/
+
+# Logs and local data
+*.log
+logs/
+load-tests/k6/results/raw/

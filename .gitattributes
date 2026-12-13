@@ -1,0 +1,7 @@
+# Normalise line endings: shell scripts MUST stay LF or they fail inside Linux containers
+# when the repo is checked out on Windows.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.png binary
+*.jar binary
