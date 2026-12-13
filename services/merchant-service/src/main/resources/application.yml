@@ -1,0 +1,69 @@
+# merchant-service: configuration shared by every environment.
+#
+# Rules:
+#   - No secrets in this file. Credentials come from environment variables
+#     (local: application-local.yml defaults; AWS: Secrets Manager -> env vars).
+#   - Anything that differs between environments is a ${PLACEHOLDER} with no default,
+#     so a missing setting fails fast at startup instead of silently using a dev value.
+
+server:
+  port: ${SERVER_PORT:8081}
+  shutdown: graceful            # finish in-flight requests on SIGTERM (rolling deploys)
+
+spring:
+  application:
+    name: merchant-service
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+  datasource:
+    url: jdbc:mysql://${DB_HOST}:${DB_PORT:3306}/merchant_db?sslMode=${DB_SSL_MODE:REQUIRED}&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+    username: ${DB_APP_USER:merchant_app}
+    password: ${DB_APP_PASSWORD}
+    hikari:
+      pool-name: merchant-db
+      # Small and fixed: more connections than DB cores adds contention, not throughput.
+      # Budget: instances x pool <= ~80% of MySQL max_connections. See blueprint §13.1.
+      maximum-pool-size: 10
+      minimum-idle: 10
+      connection-timeout: 2000   # fail fast instead of queueing requests forever
+      max-lifetime: 1800000
+
+  # Flyway runs schema migrations as a separate, privileged DB user; the app user above
+  # only has DML rights. A SQL-injection bug then cannot DROP TABLE. See ADR-0014.
+  flyway:
+    user: ${DB_MIGRATOR_USER:merchant_migrator}
+    password: ${DB_MIGRATOR_PASSWORD}
+    locations: classpath:db/migration
+
+  jpa:
+    open-in-view: false        # no lazy loading during view rendering: transactions end in the service layer
+    hibernate:
+      ddl-auto: validate       # Flyway owns the schema; Hibernate only checks it matches the entities
+    properties:
+      hibernate.jdbc.time_zone: UTC
+
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true          # /actuator/health/liveness and /readiness
+      show-details: never
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true   # enables p95/p99 via histogram_quantile in Prometheus
+
+logging:
+  structured:
+    format:
+      console: logstash        # one JSON object per line, MDC (request_id) included

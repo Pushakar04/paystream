@@ -1,0 +1,9 @@
+# Profile "it" (integration tests). The DataSource itself is wired to the Testcontainers MySQL by
+# @ServiceConnection. These values only satisfy the required placeholders, and they point Flyway at
+# the container's single test user (the two-user split is verified against Docker Compose instead).
+DB_HOST: replaced-by-service-connection
+DB_APP_PASSWORD: unused
+spring:
+  flyway:
+    user: test
+    password: test

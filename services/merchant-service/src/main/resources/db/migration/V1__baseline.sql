@@ -1,0 +1,11 @@
+-- V1: baseline marker for merchant_db.
+--
+-- Intentionally creates no business tables: the merchant schema (merchants, merchant_users,
+-- api_keys, refresh_tokens, audit_log) is designed and added in Phase 2 as V2+.
+--
+-- Migration rules for every service (see docs/phases/phase-01-foundation.md):
+--   1. Never edit a migration that has been merged to main. Add a new one.
+--   2. Expand -> migrate -> contract: never drop or rename a column in the same release
+--      that stops using it, so old and new app versions can run side by side.
+--   3. Migrations must be safe to run while the previous app version is serving traffic.
+SELECT 1;
