@@ -1,7 +1,28 @@
-# The local-only placeholder passwords in .env.example / application-local.yml are intentional.
+# Secret scanning (CI job "Secret scan" + optional local run: gitleaks dir . --config .gitleaks.toml)
 [extend]
 useDefault = true
 
+# Paystream's own API keys (Phase 2 design §5.4). The fixed "ps_test_"/"ps_live_" marker is there so
+# leaked keys are recognisable: a real key in a commit fails CI. Format:
+# ps_<mode>_<12 Crockford Base32>_<43 base64url><6 Crockford Base32 checksum>
+[[rules]]
+id = "paystream-api-key"
+description = "Paystream API key"
+regex = '''\bps_(?:test|live)_[0-9A-HJKMNP-TV-Z]{12}_[A-Za-z0-9_-]{43}[0-9A-HJKMNP-TV-Z]{6}\b'''
+keywords = ["ps_test_", "ps_live_"]
+
 [allowlist]
-description = "Local development placeholders"
-paths = ['''deploy/docker-compose/\.env\.example''', '''application-local\.yml''']
+description = "Local development placeholders and documentation examples"
+# Local-only passwords/peppers that protect nothing but a laptop or a test container.
+paths = [
+    '''deploy/docker-compose/\.env\.example''',
+    '''application-local\.yml''',
+    '''src/test/resources/application-it\.yml''',
+]
+# Documentation examples: truncated values ("eyJhbGciOi...", "ps_test_..._Zx8...") and the
+# blueprint's sample Idempotency-Key. Narrow patterns on purpose: a full-length real secret in
+# docs is still caught.
+regexes = [
+    '''\.\.\.''',
+    '''^order-\d+-attempt-\d+$''',
+]
