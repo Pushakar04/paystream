@@ -33,6 +33,7 @@
     <modules>
         <module>libs/paystream-common</module>
         <module>libs/paystream-web-starter</module>
+        <module>libs/paystream-test-support</module>
     </modules>
 
     <properties>
