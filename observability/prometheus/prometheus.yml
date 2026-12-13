@@ -1,0 +1,17 @@
+# Prometheus scrape configuration (local).
+# Phase 1: services run on the host, reached via host.docker.internal.
+# Add each service's target here as it is built; keep the port map in docs/phases/phase-01-foundation.md.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: paystream-services
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets:
+          - host.docker.internal:8081   # merchant-service

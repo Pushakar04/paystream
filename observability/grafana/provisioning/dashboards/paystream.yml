@@ -1,0 +1,10 @@
+# Dashboards are code: JSON files in observability/grafana/dashboards are loaded at startup.
+# Edit in the Grafana UI, then export the JSON back into the repo, or the change is lost.
+apiVersion: 1
+providers:
+  - name: paystream
+    folder: Paystream
+    type: file
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards

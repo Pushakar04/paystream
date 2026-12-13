@@ -1,0 +1,183 @@
+# Paystream local infrastructure.
+#
+#   Lite (1 Kafka broker, ~2.5 GB RAM):     docker compose up -d
+#   Full (3 Kafka brokers, ~4 GB RAM):     docker compose -f compose.yml -f compose.kafka-cluster.yml up -d
+#   Kafka UI (optional):                   add  --profile tools
+#
+# Phase 1 runs INFRASTRUCTURE ONLY. Services run from the IDE / Maven against it
+# (fast edit-run loop). Service containers are added in Phase 16.
+#
+# Image versions must match libs/paystream-test-support ContainerImages.java.
+
+name: paystream
+
+x-healthcheck-defaults: &healthcheck-defaults
+  interval: 10s
+  timeout: 5s
+  retries: 12
+  start_period: 20s
+
+services:
+
+  mysql:
+    image: mysql:8.4.7
+    container_name: paystream-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set it in .env}
+      PAYSTREAM_DB_APP_PASSWORD: ${PAYSTREAM_DB_APP_PASSWORD:?set it in .env}
+      PAYSTREAM_DB_MIGRATOR_PASSWORD: ${PAYSTREAM_DB_MIGRATOR_PASSWORD:?set it in .env}
+    # Server settings as flags rather than a mounted my.cnf: MySQL ignores world-writable
+    # config files, which is what bind mounts look like on Windows/WSL.
+    command:
+      - --transaction-isolation=READ-COMMITTED     # ADR-0012: fewer gap-lock deadlocks
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+00:00
+      - --innodb-flush-log-at-trx-commit=1         # durability: fsync redo log on every commit
+      - --sync-binlog=1                            # durability: fsync binlog on every commit
+      - --binlog-expire-logs-seconds=604800        # keep 7 days (point-in-time recovery, CDC later)
+      - --innodb-buffer-pool-size=512M
+      - --max-connections=300
+      - --slow-query-log=ON
+      - --long-query-time=0.1                      # log queries slower than 100 ms
+      - --skip-name-resolve
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  redis:
+    image: redis:7.4.7-alpine
+    container_name: paystream-redis
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set it in .env}
+    command:
+      - sh
+      - -c
+      # appendonly/everysec: lose at most ~1 s of writes on crash (Redis is never the system of
+      # record, blueprint §10). noeviction: when full, writes FAIL instead of silently evicting
+      # idempotency keys - a loud failure is safer than a silent duplicate payment.
+      - >
+        exec redis-server --requirepass "$$REDIS_PASSWORD"
+        --appendonly yes --appendfsync everysec
+        --maxmemory 256mb --maxmemory-policy noeviction
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+    deploy:
+      resources:
+        limits:
+          memory: 320M
+
+  # Apache Kafka in KRaft mode (no ZooKeeper). Each node is both broker and controller.
+  # Two listeners: INTERNAL for containers (kafka-1:19092), EXTERNAL for your host (localhost:9092).
+  kafka-1:
+    image: apache/kafka:4.3.2
+    container_name: paystream-kafka-1
+    environment:
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID:?set it in .env}
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093
+      KAFKA_LISTENERS: INTERNAL://:19092,EXTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-1:19092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      # Topics are created explicitly with chosen partition counts (Phase 5), never by accident.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 1
+      KAFKA_MIN_INSYNC_REPLICAS: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_HEAP_OPTS: -Xms384m -Xmx384m
+    ports:
+      - "9092:9092"
+    volumes:
+      - kafka-1-data:/var/lib/kafka/data
+    healthcheck:
+      <<: *healthcheck-defaults
+      interval: 15s
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092 > /dev/null 2>&1"]
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+
+  kafka-ui:
+    image: ghcr.io/kafbat/kafka-ui:v1.4.2
+    container_name: paystream-kafka-ui
+    profiles: ["tools"]
+    environment:
+      KAFKA_CLUSTERS_0_NAME: paystream-local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-1:19092
+    ports:
+      - "8089:8080"
+    depends_on:
+      kafka-1:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v3.7.3
+    container_name: paystream-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+    ports:
+      - "9090:9090"
+    volumes:
+      - ../../observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    # Services run on the host in Phase 1; this name resolves to the host on Linux too.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  grafana:
+    image: grafana/grafana:12.3.0
+    container_name: paystream-grafana
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set it in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    ports:
+      - "3000:3000"
+    volumes:
+      - ../../observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../../observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+volumes:
+  mysql-data:
+  redis-data:
+  kafka-1-data:
+  prometheus-data:
+  grafana-data:
