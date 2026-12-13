@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | 🟨 DESIGN: awaiting review (see §11 Open decisions). No code yet |
+| **Status** | 🟨 IN PROGRESS: design approved (§11); **2a merchant-service implemented** (§12); 2b api-gateway next |
 | **Branch** | `phase/02-merchant-auth` |
 | **Builds on** | Blueprint §6, §7, §10.1, §13.5, §15; [Phase 1](phase-01-foundation.md) |
 | **Delivered as** | Two PRs: **2a** merchant-service, **2b** api-gateway (decision P2-3) |
@@ -197,7 +197,7 @@ erDiagram
 | `api_keys (merchant_id, status)` | List a merchant's keys; enforce the max of 10 active keys per mode |
 | `refresh_tokens.token_hash` UNIQUE | Look up a presented refresh token |
 | `refresh_tokens (family_id)` | Revoke a whole token family on reuse detection or logout |
-| `audit_events (merchant_id, created_at)` | Audit trail per merchant, newest first |
+| `audit_events (merchant_id, id)` | Audit trail per merchant, newest first, with keyset (cursor) pagination. UUIDv7 ids are time-ordered, so `id` doubles as the sort key |
 | `merchant_users.version`, `merchants.version` | Optimistic locking (e.g. two admins changing roles at once) |
 | `CHECK (failed_login_count >= 0)`, status/role enums validated in code + `CHECK` | Second line of defence |
 
@@ -218,7 +218,7 @@ All responses follow the Phase 1 conventions (snake_case JSON, prefixed IDs, pro
 | POST | `/v1/merchants` | Anonymous | — | Registers merchant + OWNER user. IP rate-limited |
 | POST | `/v1/auth/login` | Anonymous | — | IP + account throttling |
 | POST | `/v1/auth/refresh` | Anonymous + refresh token | — | Rotates the refresh token |
-| POST | `/v1/auth/logout` | User | any | Revokes the refresh-token family |
+| POST | `/v1/auth/logout` | Anonymous + refresh token | — | Revokes the refresh-token family. Holding the token is the authority (like RFC 7009); always `204` |
 | GET | `/v1/merchants/me` | User **or** API key | any | |
 | GET | `/v1/merchants/me/users` | User | OWNER, ADMIN | |
 | POST | `/v1/merchants/me/users` | User | OWNER, ADMIN | Add a team member (ADMIN can't create OWNERs) |
@@ -228,7 +228,7 @@ All responses follow the Phase 1 conventions (snake_case JSON, prefixed IDs, pro
 | POST | `/v1/api-keys/{id}/rotate` | User | OWNER, ADMIN, DEVELOPER¹ | New key; old key expires after a grace period |
 | DELETE | `/v1/api-keys/{id}` | User | OWNER, ADMIN, DEVELOPER¹ | Immediate revocation |
 | GET | `/v1/audit-events` | User | OWNER, ADMIN | Cursor pagination |
-| GET | `/internal/v1/api-keys/{prefix}/verify` | **Gateway only** | — | Never routed from outside |
+| POST | `/internal/v1/api-keys/verify` | **Gateway only** (SERVICE passport) | — | Key in the JSON body, never in the URL (URLs land in logs). Never routed from outside |
 | GET | `/.well-known/jwks.json` | Gateway | — | Public keys for user access tokens |
 
 ¹ DEVELOPER: **test-mode keys only**. Live keys need OWNER/ADMIN.
@@ -411,7 +411,7 @@ sequenceDiagram
         alt redis hit
             R-->>G: entry
         else redis miss
-            G->>M: GET /internal/v1/api-keys/PREFIX/verify (with full key)
+            G->>M: POST /internal/v1/api-keys/verify (full key in body)
             M->>M: HMAC(pepper, secret) == secret_hash? status, expiry, merchant active?
             M-->>G: merchant, mode, key id + verifier
             G->>R: cache entry (TTL 5 min)
@@ -525,6 +525,8 @@ Gateway: `ApiKeyAuthenticationFilter`, `UserTokenAuthenticationFilter`, `ApiKeyC
 | Signing key compromised | Rotate: publish a new `kid` in the JWKS, then remove the old one | JWKS supports multiple keys at once |
 | Pepper rotation | `pepper_version` on each key; verify with the matching pepper; re-hash on rotation | No forced key reissue |
 | Brute-force login | IP limit + per-account lockout + slow Argon2 | Lockout can be abused to lock someone out; the short exponential lock limits that |
+| Login flood exhausting memory | Argon2id needs 19 MiB per hash; at most 8 hashes run at once per instance, others wait ≤ 2 s, then `503` | Bounded memory (~150 MiB) instead of an OOM. Found during implementation (§12.2) |
+| Redis down during revoke/rotate | DB change commits; invalidation retried 3×, then `503` asking the client to retry (the call is idempotent) | The key is already unusable for fresh verifications; cached copies expire within the TTL |
 | Stolen access token | Valid ≤ 15 min (stateless trade-off) | Short lifetime; Phase 13 can add a Redis `jti` denylist for logout |
 
 ---
@@ -545,3 +547,49 @@ Password vs key hashing (salt vs pepper, entropy) · JWT anatomy and why `alg: n
 | **P2-4** | Signature algorithm | ES256 vs RS256 | **ES256** |
 | **P2-5** | Live mode | Flag only now (admin activation later) vs build admin activation now | **Flag only**: all payments are simulated anyway |
 | **P2-6** | Team users | Include add/modify users (no email invites) vs owner-only for now | **Include**: needed to demonstrate RBAC |
+
+---
+
+## 12. Implementation notes (PR 2a: merchant-service)
+
+### 12.1 What was built
+
+| Layer | Contents |
+|---|---|
+| Migrations | `V2` merchants + merchant_users, `V3` api_keys, `V4` refresh_tokens, `V5` audit_events. Enums are `VARCHAR` + `CHECK` |
+| `domain/` | `Merchant`, `MerchantUser` (lockout rules), `ApiKey` (state machine), `RefreshToken`, `AuditEvent`, `Role` + `Permission` (the §6.5 matrix as code). Entities implement `Persistable`, so the app-assigned UUIDv7 ids cause an `INSERT`, not `SELECT` + `INSERT` |
+| `security/` | `ApiKeyFormat` (positional parse + CRC32 checksum), `ApiKeyHasher` (HMAC-SHA256 + versioned pepper), `PasswordHasher` (Argon2id, dummy hash, concurrency cap), `PasswordPolicy`, `SigningKeys` + `AccessTokenIssuer` (ES256), passport decoder + `PassportAuthenticationConverter` → `Caller`, problem+json 401/403 |
+| `application/` | `RegistrationService`, `AuthService`, `ApiKeyService`, `UserService`, `MerchantQueryService`, `AuditLog` (`Propagation.MANDATORY`: an audit event can't be written outside its action's transaction) |
+| `infrastructure/` | Spring Data repositories, `ApiKeyCacheInvalidator` (Redis `DEL apikey:<prefix>` + `PUBLISH apikey-revocations <prefix>`) |
+| `api/` | Controllers + DTO records (entities are never serialized). `/.well-known/jwks.json` |
+
+### 12.2 Changes from the design (and why)
+
+| Design said | Implemented | Why |
+|---|---|---|
+| `GET /internal/v1/api-keys/{prefix}/verify` | `POST /internal/v1/api-keys/verify`, key in body | URLs are written to access logs, proxies and traces; bodies aren't |
+| Logout requires a user passport | Logout needs only the refresh token | Possession of the token is enough authority to end its own session, and it works without the gateway |
+| Audit index `(merchant_id, created_at)` | `(merchant_id, id)` | Keyset pagination on a unique, time-ordered key; `created_at` can tie |
+| (not covered) | Argon2 concurrency cap (8 per instance, 2 s wait, then 503) | Argon2id is memory-hard by design: 100 concurrent logins ≈ 2 GB. Unbounded, it's a memory-exhaustion DoS |
+| (not covered) | Merchant row locked (`SELECT … FOR UPDATE`) for "≤ 10 keys" and "≥ 1 owner" | Rules spanning several rows race under READ COMMITTED: two owners demoting each other concurrently would both see "2 owners" |
+| (not covered) | Clock ticks in microseconds | `DATETIME(6)` stores µs: the `created_at` returned on create must equal what a later read returns |
+| Signing key as PEM | Signing key as a JWK JSON (`ACCESS_TOKEN_SIGNING_JWK`) | Parsing EC PEM needs extra BouncyCastle modules; a JWK includes the `kid` too. `local`/`it` profiles generate an ephemeral key |
+| Audit event ids `evt_` | `aud_` | `evt_` is reserved for Kafka domain events (Phase 5) |
+
+**Known limitations, accepted for now**
+
+- An admin sets a new member's initial password (no email invites until notifications exist).
+- Access tokens stay valid up to 15 min after logout, role change or disable (stateless trade-off; §9).
+- The audit `ip_address` is the TCP peer. Behind the gateway that's the gateway, until 2b forwards the client IP inside the passport.
+- Until 2b, only the public endpoints (register, login, refresh, logout, JWKS) can be called by hand. Everything else needs a gateway passport, which the tests mint with `TestPassports`.
+
+### 12.3 Evidence
+
+| Check | Result |
+|---|---|
+| `./mvnw verify` (whole repo) | ✅ 96 tests: 17 common, 9 web-starter, 29 merchant unit, 41 merchant integration (MySQL 8.4.7 + Redis 7.4.7 Testcontainers) |
+| Hibernate `ddl-auto: validate` vs Flyway schema | ✅ UUID ↔ `BINARY(16)`, `Instant` ↔ `DATETIME(6)`, enums ↔ `VARCHAR`, `JSON` |
+| 20 concurrent registrations, same email | ✅ exactly one `201`, nineteen `409` |
+| Refresh-token reuse | ✅ replaying a used token revokes the whole family, including the newest token |
+| Revocation broadcast | ✅ `DEL` of the cache key and a pub/sub message received by a subscriber |
+| Docker Compose run (`local` profile) | ✅ readiness UP; Flyway V1–V5 `installed_by = merchant_migrator`; register + login + JWKS work as `merchant_app`; Redis with password |

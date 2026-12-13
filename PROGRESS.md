@@ -6,7 +6,7 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done (tested + documented)
 |---|---|---|---|---|
 | 0 | System design blueprint | ✅ approved v1.0 | ✅ all decisions resolved | ✅ `docs/00-system-design-blueprint.md` |
 | 1 | Project setup & foundation | ✅ merged, tagged `phase-01` | ✅ local (30 tests, Compose healthy, broker-kill test) | ✅ `docs/phases/phase-01-foundation.md` |
-| 2 | Merchant & authentication | 🟨 design under review | ⬜ | 🟨 `docs/phases/phase-02-merchant-auth.md` |
+| 2 | Merchant & authentication | ✅ approved | 🟨 2a merchant-service done (41 ITs); 2b gateway next | 🟨 `docs/phases/phase-02-merchant-auth.md` |
 | 3 | Payment service & DB design | ⬜ | ⬜ | ⬜ |
 | 4 | Redis-based idempotency | ⬜ | ⬜ | ⬜ |
 | 5 | Kafka integration & event contracts | ⬜ | ⬜ | ⬜ |
