@@ -1,0 +1,19 @@
+# Profile "local": running from your IDE / `mvn spring-boot:run` against the Docker Compose
+# infrastructure in deploy/docker-compose.
+#
+# These are LOCAL-ONLY credentials that match deploy/docker-compose/.env.example.
+# They protect nothing but a database on your laptop; real environments never use this profile.
+
+spring:
+  datasource:
+    password: ${DB_APP_PASSWORD:local-app-pw-change-me}
+  flyway:
+    password: ${DB_MIGRATOR_PASSWORD:local-migrator-pw-change-me}
+
+DB_HOST: localhost
+DB_SSL_MODE: PREFERRED
+
+logging:
+  structured:
+    format:
+      console: ""              # human-readable logs locally; JSON everywhere else

@@ -1,0 +1,62 @@
+# Paystream
+
+[![ci](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+
+A distributed payment processing platform built as an engineering portfolio project: idempotent payment APIs, orchestrated sagas, transactional outbox, double-entry ledger, signed webhooks and reconciliation.
+
+**Stack:** Java 21 · Spring Boot 4.2 · Kafka 4 (KRaft) · MySQL 8.4 · Redis 7 · Testcontainers · Prometheus/Grafana · Docker · AWS
+
+> **Status:** Phase 1 of 18 (foundation). See [PROGRESS.md](PROGRESS.md).
+> **No performance claims** are made until benchmarks are recorded in `docs/benchmarks/`.
+
+## Documentation
+
+| Doc | |
+|---|---|
+| [System Design Blueprint](docs/00-system-design-blueprint.md) | Requirements, capacity estimates, HLD/LLD, events, saga, security, deployment, roadmap |
+| [Phase docs](docs/phases/) | What each phase built, why, how it was tested |
+| [ADRs](docs/adr/) | Architecture decision records |
+| [Git workflow](docs/git-workflow.md) | Branching, commits, what (not) to push |
+
+## Quick start (local)
+
+Prerequisites: Java 21, Docker (Docker Desktop: give it ≥ 6 GB RAM), ~16 GB RAM machine recommended.
+
+```bash
+cp deploy/docker-compose/.env.example deploy/docker-compose/.env
+```
+```bash
+make up          # infra with 3 Kafka brokers; or `make up-lite` for 1 broker
+```
+```bash
+make build       # format check + all tests (Testcontainers needs Docker)
+```
+```bash
+make run-merchant
+```
+
+Without `make` (e.g. Windows):
+
+```bash
+docker compose --project-directory deploy/docker-compose -f deploy/docker-compose/compose.yml -f deploy/docker-compose/compose.kafka-cluster.yml up -d
+```
+```bash
+./mvnw spotless:check verify
+```
+
+| URL | What |
+|---|---|
+| http://localhost:8081/actuator/health | merchant-service health |
+| http://localhost:3000 | Grafana (admin / `GRAFANA_ADMIN_PASSWORD` from `.env`) → *Paystream / Service Overview* |
+| http://localhost:9090 | Prometheus |
+| http://localhost:8089 | Kafka UI (start with `--profile tools`) |
+
+## Repository layout
+
+```
+libs/        shared technical libraries (ids, error contract, test containers)
+services/    deployable Spring Boot services
+deploy/      docker-compose (and later terraform, k8s)
+observability/  prometheus + grafana dashboards as code
+docs/        blueprint, phases, ADRs
+```

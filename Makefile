@@ -1,0 +1,40 @@
+# Convenience targets. Every target is a thin wrapper: the underlying commands are listed in
+# README.md for Windows users without `make`.
+COMPOSE      = docker compose --project-directory deploy/docker-compose -f deploy/docker-compose/compose.yml
+COMPOSE_FULL = $(COMPOSE) -f deploy/docker-compose/compose.kafka-cluster.yml
+
+.PHONY: help up up-lite down reset ps logs build test fmt run-merchant
+
+help:           ## Show targets
+	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
+
+up:             ## Infra with 3-broker Kafka (~4 GB RAM)
+	$(COMPOSE_FULL) up -d
+
+up-lite:        ## Infra with 1 Kafka broker (~2.5 GB RAM)
+	$(COMPOSE) up -d
+
+down:           ## Stop infra, keep data
+	$(COMPOSE_FULL) down
+
+reset:          ## Stop infra and DELETE all local data volumes
+	$(COMPOSE_FULL) down -v
+
+ps:             ## Container status
+	$(COMPOSE_FULL) ps
+
+logs:           ## Follow infra logs
+	$(COMPOSE_FULL) logs -f --tail=100
+
+build:          ## Format check + unit + integration tests (needs Docker)
+	./mvnw -B spotless:check verify
+
+test:           ## Unit tests only (fast, no Docker)
+	./mvnw -B test
+
+fmt:            ## Auto-format all Java code
+	./mvnw -B spotless:apply
+
+run-merchant:   ## Run merchant-service against local infra
+	./mvnw -B -pl services/merchant-service -am -DskipTests install && \
+	java -jar services/merchant-service/target/merchant-service-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
