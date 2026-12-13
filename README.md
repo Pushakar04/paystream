@@ -44,6 +44,8 @@ docker compose --project-directory deploy/docker-compose -f deploy/docker-compos
 ./mvnw spotless:check verify
 ```
 
+**Port 3306 (or 6379, 3000...) already in use?** Set e.g. `MYSQL_HOST_PORT=3307` in `deploy/docker-compose/.env`, then run services with the environment variable `DB_PORT=3307`.
+
 | URL | What |
 |---|---|
 | http://localhost:8081/actuator/health | merchant-service health |

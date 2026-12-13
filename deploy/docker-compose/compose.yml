@@ -8,6 +8,11 @@
 # (fast edit-run loop). Service containers are added in Phase 16.
 #
 # Image versions must match libs/paystream-test-support ContainerImages.java.
+#
+# Host ports can be changed in .env (MYSQL_HOST_PORT, REDIS_HOST_PORT, ...) when something
+# else on your machine already uses the default. Only the HOST side changes: containers talk
+# to each other on the internal ports regardless. Kafka's host port is fixed (9092) because
+# its advertised listener must match it; that becomes configurable in Phase 5 if needed.
 
 name: paystream
 
@@ -42,7 +47,7 @@ services:
       - --long-query-time=0.1                      # log queries slower than 100 ms
       - --skip-name-resolve
     ports:
-      - "3306:3306"
+      - "${MYSQL_HOST_PORT:-3306}:3306"
     volumes:
       - mysql-data:/var/lib/mysql
       - ./mysql/init:/docker-entrypoint-initdb.d:ro
@@ -70,7 +75,7 @@ services:
         --appendonly yes --appendfsync everysec
         --maxmemory 256mb --maxmemory-policy noeviction
     ports:
-      - "6379:6379"
+      - "${REDIS_HOST_PORT:-6379}:6379"
     volumes:
       - redis-data:/data
     healthcheck:
@@ -127,7 +132,7 @@ services:
       KAFKA_CLUSTERS_0_NAME: paystream-local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-1:19092
     ports:
-      - "8089:8080"
+      - "${KAFKA_UI_HOST_PORT:-8089}:8080"
     depends_on:
       kafka-1:
         condition: service_healthy
@@ -140,7 +145,7 @@ services:
       - --storage.tsdb.retention.time=7d
       - --web.enable-lifecycle
     ports:
-      - "9090:9090"
+      - "${PROMETHEUS_HOST_PORT:-9090}:9090"
     volumes:
       - ../../observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus
@@ -163,7 +168,7 @@ services:
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
     ports:
-      - "3000:3000"
+      - "${GRAFANA_HOST_PORT:-3000}:3000"
     volumes:
       - ../../observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ../../observability/grafana/dashboards:/var/lib/grafana/dashboards:ro

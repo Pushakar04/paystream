@@ -185,7 +185,7 @@ Server settings (in `compose.yml`, mirrored in `MySqlContainerConfig`): `READ-CO
 | You change `mysql/init/*.sh` | Nothing! Init scripts run only on an **empty** volume | `make reset` (deletes data) |
 | Switching lite ↔ cluster Kafka | KRaft metadata records the voter set; reusing a volume with a different quorum fails | The cluster overlay uses a separate volume for kafka-1 |
 | Laptop memory pressure | Containers OOM-killed, Kafka unstable | Memory limits per container; use `make up-lite` (~2.5 GB) when running many services |
-| Port already in use (3306, 6379...) | Container fails to start | Stop local MySQL/Redis, or change the host port mapping |
+| Port already in use (3306, 6379...), e.g. a Windows MySQL service | `bind: Only one usage of each socket address` and the container fails to start | Stop the other program, **or** set `MYSQL_HOST_PORT=3307` (etc.) in `.env` and run the service with `DB_PORT=3307` |
 | Redis full | Writes **fail** (`noeviction`) rather than silently dropping idempotency keys | Monitor memory (Phase 4) |
 | Kafka broker dies (cluster mode) | Verified: with RF=3 / min ISR=2, `acks=all` writes still succeed with 2 brokers; ISR shrinks to {1,2} and returns to {1,2,3} when the broker rejoins | Phase 14 adds automated broker-kill tests |
 | Prometheus can't reach a host-run service | Target DOWN | `host.docker.internal:host-gateway` mapping (works on Linux, macOS, Windows) |
