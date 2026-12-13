@@ -46,6 +46,40 @@ spring:
   jackson:
     property-naming-strategy: SNAKE_CASE
 
+  # Redis: API-key cache invalidation (DEL + PUBLISH on revoke/rotate). Phase 4 adds idempotency.
+  data:
+    redis:
+      host: ${REDIS_HOST}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD}
+      timeout: 500ms           # a revoke must fail fast and be retried, not hang
+
+paystream:
+  security:
+    api-key:
+      current-pepper-version: 1
+      peppers:
+        1: ${API_KEY_PEPPER_V1}      # base64 of >= 32 random bytes; Secrets Manager in AWS
+      max-active-per-mode: 10
+      last-used-resolution: 1m
+    password:
+      max-concurrent-hashes: 8      # x 19 MiB Argon2 memory each; excess waits, then 503
+      acquire-timeout: 2s
+    access-token:
+      issuer: paystream-merchant-service
+      audience: paystream-dashboard
+      ttl: 15m
+      signing-jwk: ${ACCESS_TOKEN_SIGNING_JWK:}   # private EC P-256 JWK; required unless ephemeral
+      allow-ephemeral-key: false
+    refresh-token:
+      ttl: 7d
+    passport:
+      issuer: paystream-gateway
+      audience: paystream-services
+      jwk-set-uri: ${PASSPORT_JWKS_URI:}
+      public-jwk: ${PASSPORT_PUBLIC_JWK:}
+      clock-skew: 30s
+
 management:
   endpoints:
     web:
