@@ -69,7 +69,7 @@ docker compose --project-directory deploy/docker-compose -f deploy/docker-compos
 ## Repository layout
 
 ```
-libs/        shared technical libraries (ids, error contract, test containers)
+libs/        shared technical libraries (ids, error contract, event contracts, test containers)
 services/    deployable Spring Boot services
 deploy/      docker-compose (and later terraform, k8s)
 observability/  prometheus + grafana dashboards as code

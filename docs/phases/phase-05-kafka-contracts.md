@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | DESIGN: awaiting review of decisions P5-1..11 (§11). No code yet |
+| **Status** | DESIGN approved (P5-1..11). **5a** implemented, awaiting PR review (§12) · 5b not started |
 | **Branch** | `phase/05-kafka-contracts` |
 | **Blueprint sections** | §6 (shared libraries), §9.1–9.4 (topics, envelope, catalogue, delivery semantics), §19.2 (roadmap), §20 D-4 (JSON + JSON Schema), D-13 (1 vs 3 brokers) |
 | **Exit criteria (blueprint §19.2)** | **Round-trip** and **schema-compatibility** tests pass |
@@ -81,7 +81,7 @@ Every message on every topic is one JSON object: an envelope that is the same ev
     "status": "CANCELLED",
     "amount": 125000,
     "currency": "INR",
-    "cancellation_reason": "REQUESTED_BY_CUSTOMER",
+    "cancellation_reason": "requested_by_customer",
     "cancelled_at": "2026-12-14T10:15:31.398Z"
   }
 }
@@ -139,14 +139,14 @@ Only events whose **producer behaviour already exists** (rule: no code for contr
 
 | Topic | Event | Produced when (already built) | `data` fields |
 |---|---|---|---|
-| payment.events | `payment.created` v1 | `POST /v1/payments` commits (Phase 3) | `payment_id, status, amount, currency, capture_method, payment_method_type, card_brand?, card_last4?, expires_at, created_at` |
+| payment.events | `payment.created` v1 | `POST /v1/payments` commits (Phase 3) | `payment_id, status, amount, currency, capture_method, payment_method_type, expires_at, created_at` |
 | | `payment.cancelled` v1 | cancel commits (Phase 3) | `payment_id, status, amount, currency, cancellation_reason, cancelled_at` |
 | | `payment.expired` v1 | expiry sweeper (Phase 3) | `payment_id, status, amount, currency, expired_at` |
 | merchant.events | `merchant.registered` v1 | signup (Phase 2) | `merchant_id, status, registered_at` |
-| | `api_key.created` v1 | key create or rotate (Phase 2) | `api_key_id, key_prefix, livemode, created_at, expires_at?` |
-| | `api_key.revoked` v1 | revoke or rotation expiry (Phase 2) | `api_key_id, key_prefix, livemode, revoked_at` |
+| | `api_key.created` v1 | key create or rotate (Phase 2) | `api_key_id, key_prefix, created_at` |
+| | `api_key.revoked` v1 | revoke or rotation expiry (Phase 2) | `api_key_id, key_prefix, revoked_at` |
 
-(`?` = optional.) The other blueprint §9.3 events (`payment.authorized`, `AuthorizePayment`, `ledger.entry_posted`, …) are added by the phase that builds their producer, following the rules in §2.6. That will also be the first real test of the evolution process.
+All fields are required in v1. Enum values use the public API's spelling (`CANCELLED`, `AUTOMATIC`, `requested_by_customer`, `card`). Test/live mode is the envelope's `livemode` (for merchant events, which belong to no single mode, `livemode` is `null`). The other blueprint §9.3 events (`payment.authorized`, `AuthorizePayment`, `ledger.entry_posted`, …) are added by the phase that builds their producer, following the rules in §2.6. That will also be the first real test of the evolution process.
 
 **Not in events, on purpose (decision P5-6):** `description`, `metadata`, `merchant_reference`, `customer_reference`, merchant name or email, payment method token. They are free text a merchant controls, or personal data. A Kafka topic is a **log**: copied to every consumer, kept for 7 days, and impossible to edit. A deletion request can't reach it. A consumer that needs those fields asks the owning service's API. Adding an optional field later is a compatible change (§2.6), so leaving them out now costs nothing.
 
@@ -239,7 +239,7 @@ The blueprint schedules the outbox (and the inbox, its consumer-side twin) in **
 | R3. Keep the order; publish directly from Phase 6, "fix it in Phase 8" | Two phases of a money path with a known dual write. Rejected |
 | R4. Pull the outbox into Phase 5 | Phase 5 becomes two phases in one; harder to review and learn |
 
-No phase tag beyond `phase-04` exists yet, so renumbering costs only doc edits (blueprint §19.2, `PROGRESS.md`, forward references in Phase 2/3 docs). If approved, PR 5a includes those edits.
+No phase tag beyond `phase-04` exists yet, so renumbering costs only doc edits (blueprint §19.2, `PROGRESS.md`, forward references in Phase 2/3 docs). **Approved; done in PR 5a (§12).**
 
 ### 2.10 Contract tests in a monorepo (and the trap)
 
@@ -343,18 +343,25 @@ flowchart TD
 ```
 libs/paystream-event-contracts/                (new module · depends on: paystream-common, jackson-databind)
 ├── src/main/java/com/paystream/events/
-│   ├── EventEnvelope.java          record + builder; validates IDs, 3-digit UTC timestamp
-│   ├── EventType.java              (type, version) → payload class registry
-│   ├── EventCodec.java             encode / decode → Decoded | Unknown | Malformed (sealed)
-│   ├── EventHeaders.java           header names; headers ↔ envelope consistency
-│   ├── Topics.java                 TopicSpec PAYMENT_EVENTS, MERCHANT_EVENTS
-│   ├── payment/                    PaymentCreatedV1, PaymentCancelledV1, PaymentExpiredV1, enums with UNKNOWN
-│   └── merchant/                   MerchantRegisteredV1 + the two api-key records (created, revoked)
-├── src/main/resources/schemas/     envelope.v1.json, payment/*.v1.json, merchant/*.v1.json
-├── src/main/resources/samples/     <type>.v<n>/{minimal,full}.json   (frozen once released)
-├── src/main/resources/schemas.lock SHA-256 per released schema and sample
-└── src/test/java/…                 SchemaSampleAgreementTest, CodecRoundTripTest,
-                                    CompatibilityTest, SchemaLockTest, EnvelopeTest
+│   ├── EventEnvelope.java          record (wire fields, wire order) + builder; cross-checks type/aggregate vs data
+│   ├── EventPayload.java           interface of every payload record (eventType(), aggregateId(); not serialized)
+│   ├── EventType.java              registry: (type, version) → aggregate type, topic, payload class
+│   ├── AggregateType.java          payment | merchant | api_key, ID prefix, mode-specific or not
+│   ├── EventCodec.java             encode / decode → DecodeResult
+│   ├── DecodeResult.java           sealed: Decoded | Unknown | Malformed
+│   ├── EventHeaders.java           event_type, event_version, content-type (traceparent later)
+│   ├── Fields.java                 shared field checks (IDs, money, currency, millis timestamps)
+│   ├── TopicSpec.java, Topics.java PAYMENT_EVENTS, MERCHANT_EVENTS; keyFor(envelope)
+│   ├── ContractFiles.java          loads released schemas/samples via schemas.lock (works from a jar)
+│   ├── payment/                    PaymentCreatedV1, PaymentCancelledV1, PaymentExpiredV1 + open enums
+│   └── merchant/                   MerchantRegisteredV1 + the two api-key records (created, revoked), MerchantStatus
+├── src/main/resources/paystream-events/
+│   ├── schemas/<type>/v<n>/r<rev>.json            one immutable file per released revision (envelope included)
+│   ├── samples/<type>/v<n>/r<rev>/<scenario>.json frozen example messages
+│   └── schemas.lock                               SHA-256 of every released file (also the index)
+└── src/test/java/…                 SchemaSampleAgreementTest, CodecRoundTripTest, CompatibilityTest,
+                                    SchemaEvolutionTest (+ SchemaEvolution checker), SchemaLockTest,
+                                    EnvelopeTest, EventCodecTest, NoPersonalDataTest, TopicsTest
 
 services/payment-service, services/merchant-service   (PR 5b)
 ├── pom.xml                         + spring-kafka, + paystream-event-contracts
@@ -378,7 +385,7 @@ Samples live in `main/resources` (not `test`) so that **consumer** modules can l
 | `EnvelopeTest` | Rejects a non-`evt_` event ID, a timestamp without 3 fractional digits, `aggregate_version < 0`, unknown `aggregate_type` | |
 | Mutation checks (manual, recorded in §12/§13) | Rename a record field → round-trip fails. Add a required field → compatibility fails. Edit a released schema → lock fails | Shows the tests can fail |
 | `EventRoundTripIT` (both services, 5b) | Topic created with the right partitions/cleanup/retention; every sample survives produce→consume through the real broker with the service's own config; key = aggregate ID; headers agree with the value; 100 events on one key arrive in order | **Round-trip** (real broker) |
-| `TopicSpecTest` (5b) | Partition counts and retention pinned (§2.7) | |
+| `TopicsTest` (5a) | Partition counts, retention, cleanup policy and keys pinned (§2.7) | |
 | E2E `scripts/e2e/phase-05.sh` (5b) | On the 3-broker Compose cluster: both topics exist with RF 3, `min.insync.replicas=2`, cleanup `delete`, 7 d; a sample produced with `kafka-console-producer` is consumed byte-identical; Phase 4 E2E still green | |
 
 ---
@@ -393,7 +400,7 @@ Samples live in `main/resources` (not `test`) so that **consumer** modules can l
 | Producer sends a breaking schema change | Build fails (`CompatibilityTest`, `SchemaLockTest`) | Same |
 | Consumer gets an unknown type or version | Skipped, metric, offset committed | Inbox phase implements the counter |
 | Malformed message (bad JSON, missing required field) | Codec returns `Malformed` | Inbox phase routes it to the DLT |
-| Someone adds partitions to a keyed topic | `TopicSpecTest` fails if done via code; done by hand, ordering per key breaks at that moment | Documented runbook: new topic + migration, never "just add partitions" |
+| Someone adds partitions to a keyed topic | `TopicsTest` fails if done via code; done by hand, ordering per key breaks at that moment | Documented runbook: new topic + migration, never "just add partitions" |
 | PII added to an event | Review rule P5-6; a test asserts no payload record has fields named like `email`, `name`, `description`, `metadata` | Phase 13 masking |
 
 ---
@@ -404,7 +411,7 @@ Event vs command vs message · envelope and metadata · partition, key and per-k
 
 ---
 
-## 11. Decisions (please review)
+## 11. Decisions (approved)
 
 | # | Decision | Recommendation |
 |---|---|---|
@@ -419,3 +426,69 @@ Event vs command vs message · envelope and metadata · partition, key and per-k
 | **P5-9** | Own codec over byte-array serializers; no Spring JSON type headers; no Kafka starter library yet (outbox/inbox starters will own producer/consumer wiring) | **Yes** (§2.3) |
 | **P5-10** | **Roadmap change:** Outbox & reliable consumers becomes Phase 6; saga → 7; ledger → 8. Phase 2/3 "Phase 5" promises move to the new Phase 6 | **Yes** (§2.9) |
 | **P5-11** | PR split: 5a contracts library (+ roadmap doc edits if P5-10 approved), 5b Kafka plumbing + round-trip ITs + E2E + learning doc | **Yes** |
+
+---
+
+## 12. Implementation notes (PR 5a: `paystream-event-contracts`)
+
+### 12.1 What was built
+
+- **Module** `libs/paystream-event-contracts` (Java + Jackson 3 only; networknt `json-schema-validator` 3.0.9 in test scope).
+- **Envelope** `EventEnvelope`: a record whose components are the wire fields in wire order. The constructor cross-checks the envelope against its payload: `event_type`/`event_version`, `aggregate_type`, `aggregate_id`, and `merchant_id` (for merchant events). Its `Builder` derives those fields from the payload.
+- **Payloads** for the 6 events, plus open enums (`UNKNOWN` + `@JsonEnumDefaultValue`). Field rules live in `Fields`: canonical upper-case public IDs, amounts from 1 to 2^53 − 1, ISO currency, timestamps truncated to milliseconds.
+- **`EventCodec`**: `encode` refuses to write `UNKNOWN`. `decode` returns a sealed `DecodeResult`: `Decoded`, `Unknown` or `Malformed`, and never throws. Reading is strict except where compatibility needs tolerance:
+  - **rejected:** type coercion, duplicate keys, trailing content, messages over 1 MiB, timestamps without exactly 3 fractional digits in UTC;
+  - **tolerated:** unknown fields are ignored, and unknown enum values become `UNKNOWN`.
+- **Topics:** `TopicSpec`/`Topics` (2 topics, `keyFor(envelope)`) and `EventHeaders`.
+- **Contract files** under `paystream-events/`: 7 schema files (the envelope plus 6 events), 7 golden samples and `schemas.lock`. `ContractFiles` reads them through the lock file, so a consumer module can load the samples from the jar.
+- **Roadmap change P5-10** applied:
+  - blueprint §19.2: rows reordered, plus a note;
+  - blueprint §9.1/§9.2: no compaction, public IDs;
+  - `PROGRESS.md`;
+  - forward references in the Phase 2–4 docs, learning docs, ADR-0014 and code comments: old 6→7, 7→8, 8→6, and the "Phase 5" promises → 6.
+
+### 12.2 Changes from the design (and why)
+
+| Design said | Implemented | Why |
+|---|---|---|
+| `payment.created` has optional `card_brand`, `card_last4` | Left out | They are only known at authorization (the saga phase). The rule is "no fields without an established source"; they'll come as an optional revision r2, which will also be the first real use of the evolution process |
+| `api_key.*` data has `livemode`; `api_key.created` has optional `expires_at` | Left out | `livemode` already belongs to the envelope. `expires_at` belongs to the *old* key in a rotation (an update), not to creation |
+| Envelope `livemode`: boolean | `boolean` for payment and API-key events, **`null` for merchant events** (enforced by the record and by an `if/then` in the envelope schema) | A merchant exists in both modes, so any boolean would be false information |
+| `cancellation_reason: "REQUESTED_BY_CUSTOMER"` (§2.2 sample) | `"requested_by_customer"` | Same spelling as the public API, so the webhooks built from events later match the API |
+| Files `schemas/payment/payment.cancelled.v1.json`, samples `{minimal,full}.json`, "lock update for an optional field" | `schemas/<type>/v<n>/r<rev>.json`, `samples/<type>/v<n>/r<rev>/<scenario>.json`; a compatible change adds a **new revision file** | An edited file would erase the old revision, leaving nothing to check compatibility against. With revisions, every released file stays immutable and `CompatibilityTest` checks r(n) against r(n+1) mechanically |
+| Compatibility diff checker (unspecified) | `SchemaEvolution`: existing properties must stay **identical** (description may change, enums may only grow), `required` must stay the same, every other keyword must stay the same | "Is this JSON Schema change safe?" is undecidable in general. A conservative rule is simple to explain and impossible to sneak past. Loosening a constraint is rejected too |
+| Schemas open (`additionalProperties` absent) | Same, plus a **closed-world check** in the tests | Open schemas are needed for forward compatibility, but then validation alone wouldn't catch a producer writing an undeclared field. The tests compare field names with the schema's `properties` |
+| `TopicSpecTest` in 5b | `TopicsTest` in 5a | `TopicSpec` lives in this module |
+| — | Amount maximum 2^53 − 1 | A JavaScript or `jq` consumer stores numbers as doubles and would silently round larger amounts. Money must never be rounded |
+
+**Not changed on purpose:** comments inside **applied Flyway migrations** (`V2__payments.sql` says "Phase 6" for authorization) keep the old number. Editing even a comment changes the migration's checksum, and Flyway would then refuse to start against every existing database. The Phase 3 doc's copy of that DDL uses the new numbers.
+
+### 12.3 Evidence
+
+| Check | Result |
+|---|---|
+| Module tests | **143 tests**, 0 failures: agreement 19, round-trip 25, compatibility 26, evolution checker 10, lock 3, envelope 12, codec 36, no-PII 6, topics 6 |
+| Exit criterion **schema compatibility** | ✅ `CompatibilityTest` (backward over all released samples, forward over all released revisions, tolerant reader, revision chain) + `SchemaEvolutionTest` (every §2.6 row) |
+| Exit criterion **round-trip** (library half) | ✅ `CodecRoundTripTest`: every sample decodes and re-encodes tree-equal; every Java-built event validates against its schemas and declares nothing extra. The broker half is PR 5b |
+| Guards against vacuous passes | `theValidatorsCanFail`: the meta-schema rejects a broken schema, the envelope schema rejects a bad ID, timestamp and `livemode`, and the closed-world check finds a smuggled field |
+| Full build `./mvnw clean spotless:check verify` | ✅ **535 tests** (392 before + 143), 0 failures, Docker ITs included |
+
+**Mutation checks** (each change applied alone, tests run, change reverted):
+
+| Mutation | Caught by |
+|---|---|
+| M1 rename `cancelledAt` → `canceledAt` in the record | 8 failures + 1 error (round-trip, compatibility, agreement) |
+| M2 add a required field to the **released** r1 schema | 7 failures (lock, compatibility, round-trip) |
+| M3 edit a released sample (`amount` 125000 → 125001) | `SchemaLockTest` (+ 2 tests that depend on the sample) |
+| M4 remove `@JsonEnumDefaultValue` from `PaymentStatus` | `unknownEnumValuesBecomeUnknownInsteadOfFailing` |
+| M5 allow duplicate JSON keys | `duplicateKeysAreMalformed` |
+| M6 allow scalar coercion (`"125000"` → 125000) | `typesAreNotCoerced` |
+| M7 `merchant.events` partitions 3 → 6 | `TopicsTest` |
+| M8 stop truncating timestamps to milliseconds | 7 failures (round-trip equality, envelope) |
+
+### 12.4 Known limitations
+
+- Producer-side runtime validation against the JSON Schemas is off: the build-time tests cover the Java producers. A non-Java producer would need its own contract tests against the same files.
+- `NoPersonalDataTest` is a name-based tripwire, not proof. Reviewers still own P5-6.
+- The schema evolution rule only understands flat object schemas (what we have). Nested objects in a payload will need the checker extended first.
+- Nothing publishes or consumes yet (by design). PR 5b adds the broker round-trip. The outbox (Phase 6) is the first real producer.
