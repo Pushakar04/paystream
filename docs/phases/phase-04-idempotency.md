@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | DESIGN approved (P4-1..9). **4a** implemented, awaiting PR review · 4b not started |
+| **Status** | DESIGN approved (P4-1..9). **4a** merged (Pushakar04/paystream#16) · **4b** implemented, awaiting PR review |
 | **Branch** | `phase/04-idempotency` |
 | **Blueprint sections** | §7.4 (error model), §8 (`idempotency_records`), §10.1–10.2 (Redis use, algorithm), §12.2 (sequence) |
 | **Exit criteria (blueprint §19.2)** | Concurrency test: **50 parallel identical requests → exactly 1 payment**; **Redis-killed test still correct** |
@@ -433,4 +433,58 @@ What "idempotent" means (and why HTTP POST isn't) · at-most-once vs at-least-on
 | gitleaks | ✅ no leaks |
 
 No performance figures: nothing was load-tested.
+
+---
+
+## 13. Implementation notes (PR 4b: Redis fast path, purge, E2E)
+
+### 13.1 What was built
+
+- **`IdempotencyLeases` / `RedisIdempotencyLeases`**:
+  - acquire with one `SET key value NX PX 60000`;
+  - release with a Lua compare-and-delete (only our token, only `IN_PROGRESS`);
+  - complete with `SET … PX 24h`;
+  - key `idem:{merchantId}:{test|live}:{key}`;
+  - every Redis failure (down, or slower than the 200 ms command timeout) becomes "unavailable": metric `paystream_idempotency_redis_unavailable_total{operation}` and at most one warning a minute.
+- **`IdempotentExecutor`** gained step A of §2.2:
+  - held with another fingerprint → 422;
+  - held → peek at MySQL: committed → replay (and repair a stale `IN_PROGRESS` to `COMPLETED`); not committed → **409 `REQUEST_IN_PROGRESS`, `Retry-After: 1`**;
+  - Redis says `COMPLETED` but MySQL has no record → MySQL wins and the request runs;
+  - success → `COMPLETED`; failure → lease released.
+- **`Retry-After`** in the shared error contract: `PaystreamException.retryLater(...)`; the web starter sends whole seconds, rounded up, never `0`.
+- **`IdempotencyPurgeJob`**: hourly; deletes expired records in batches of 1000, at most 50 batches per run, via `idx_idem_expires`. Can be switched off (`paystream.idempotency.purge.enabled`).
+- **`SchedulingConfig`**: `@EnableScheduling` moved off the expiry sweeper's conditional class (see §13.2).
+- **`scripts/e2e/phase-04.sh`** (`make e2e`; Phase 3 moved to `make e2e-03`).
+
+### 13.2 Changes from the design (and why)
+
+| Change | Why |
+|---|---|
+| An acquired lease still checks MySQL before running (one primary-key `SELECT`) | Redis keeps keys for 24 h, MySQL for 7 days, and Redis can lose keys. Without the check, a retry on day 3 would run the work and only then hit the duplicate key. One indexed read on first execution is cheap; the design's "no DB access on the fast path" applied only to the 409 path, and that still holds |
+| `@EnableScheduling` moved to its own unconditional `SchedulingConfig` | It sat on `ExpirySweeperSchedule`, which only exists when the sweeper is enabled. Switching the sweeper off would have silently stopped the purge job too |
+| `release` refuses to delete a `COMPLETED` key even if the token matches the end of the value | Defence in depth: only leases are released; completion is final |
+| The E2E plants an `IN_PROGRESS` lease to test 409 | Found while running it: in one run a 20-request burst produced **zero** 409s (the first request finished before the rest arrived), so a check that "every 409 carries `Retry-After`" passed without checking anything. The script now plants a lease using the real key layout and the fingerprint Redis recorded, so the gateway's handling of 409 + `Retry-After` is tested every run. The burst still runs and reports its own 201/409 split (2 of 20 were 409 in the final run) |
+
+### 13.3 Evidence
+
+| Check | Result |
+|---|---|
+| `./mvnw clean spotless:check verify` (whole repo) | ✅ **392 tests**, 0 failures: payment 206 unit + 49 IT, web-starter 13 |
+| **Exit criterion 1: 50 parallel identical creates → exactly 1 payment** (Redis up) | ✅ `IdempotencyApiIT`: 1 payment, 1 record; every response is `201` (one id) or `409 REQUEST_IN_PROGRESS` with `Retry-After: 1`; outcome counters add up to 1 executed + 49 others |
+| **Exit criterion 2: Redis killed → still correct** | ✅ `IdempotencyRedisIT` **pauses the Redis container** during 50 parallel creates: all `201`, one id, 1 payment, 1 record, ≥ 50 recorded fallbacks, **one** warning in the log; after unpausing, a new create is marked `COMPLETED` in Redis again |
+| Each Redis branch, set up deterministically | ✅ in progress → 409 + `Retry-After`; held with a different body → 422; crash after commit (`IN_PROGRESS` left behind) → replay and repair; `COMPLETED` in Redis without a MySQL record → runs; failed request → lease gone, retry runs immediately; release deletes only its own lease; completed key lives 24 h |
+| Purge | ✅ batches of 2, at most 2 per run: deletes 4, then 1, then 0; an unexpired record survives |
+| Stability | ✅ both idempotency IT classes run 3× more, all green |
+| `scripts/e2e/phase-04.sh` (Compose MySQL + Redis, all three services, through the gateway) | ✅ **19/19**, including `docker stop paystream-redis`: an old retry still replays from MySQL, new payments work once, 20 identical creates → one id, Redis back → normal |
+| Phase 3 and Phase 2 E2E on the same stack | ✅ 21/21 and 13/13 |
+| Live metrics after the runs | executed 15, replayed 76, lost_race 8, in_progress 3, reused 3; Redis fallbacks 46 (two outages), 1 warning logged |
+| gitleaks | ✅ no leaks |
+
+No performance figures: nothing was load-tested. The claim that Redis protects the connection pool under a retry storm is design reasoning (§2.1), not a measurement. Phase 15 measures it.
+
+### 13.4 Known limitations
+
+- **Slow (not down) Redis adds latency.** A first request makes 1 Redis call before MySQL and 1 after (a duplicate makes up to 4 before: `SET`, `GET`, and one retry of both), each allowed 200 ms. A Redis that answers in 190 ms slows every request without ever counting as "unavailable". A circuit breaker that stops trying for a while is Phase 11.
+- **The lease is 60 s.** A request slower than that can overlap a duplicate. MySQL still allows only one commit, so the effect is wasted work, not a double payment.
+- **After 7 days a key is new again** (documented retention). A client retrying a week-old request creates a new payment.
 
