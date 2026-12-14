@@ -1,0 +1,88 @@
+# payment-service: configuration shared by every environment.
+#
+# Rules (same as merchant-service):
+#   - No secrets in this file. Credentials come from environment variables.
+#   - Anything that differs between environments is a ${PLACEHOLDER} with no default,
+#     so a missing setting fails fast at startup instead of silently using a dev value.
+
+server:
+  port: ${SERVER_PORT:8082}
+  shutdown: graceful
+
+spring:
+  application:
+    name: payment-service
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+  datasource:
+    url: jdbc:mysql://${DB_HOST}:${DB_PORT:3306}/payment_db?sslMode=${DB_SSL_MODE:REQUIRED}&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+    username: ${DB_APP_USER:payment_app}
+    password: ${DB_APP_PASSWORD}
+    hikari:
+      pool-name: payment-db
+      maximum-pool-size: 10    # blueprint §13.1: instances x pool <= ~80% of max_connections
+      minimum-idle: 10
+      connection-timeout: 2000 # fail fast (503) instead of queueing requests forever
+      max-lifetime: 1800000
+
+  flyway:                      # DDL as a separate privileged user (ADR-0014)
+    user: ${DB_MIGRATOR_USER:payment_migrator}
+    password: ${DB_MIGRATOR_PASSWORD}
+    locations: classpath:db/migration
+
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate.jdbc.time_zone: UTC
+
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    # Strict money JSON (unknown fields, 12.5 or "125000" as an amount) is configured in
+    # infrastructure/JsonConfig: some of it has no property.
+
+paystream:
+  security:
+    passport:
+      jwk-set-uri: ${PASSPORT_JWKS_URI:}
+      public-jwk: ${PASSPORT_PUBLIC_JWK:}
+  payments:
+    # Platform-wide until merchant settings arrive by event (Phase 5). Currencies not listed here
+    # are rejected even if the Currency enum knows them. Amounts are in minor units.
+    currencies:
+      INR: { max-amount: 10000000 }   # ₹100,000.00
+      USD: { max-amount: 1000000 }    # $10,000.00
+      EUR: { max-amount: 1000000 }    # €10,000.00
+      GBP: { max-amount: 1000000 }    # £10,000.00
+      JPY: { max-amount: 1000000 }    # ¥1,000,000 (no minor unit)
+    expire-after: 30m
+    max-request-body: 16KB
+    sweeper:
+      enabled: true
+      interval: 30s
+      batch-size: 100
+      max-batches-per-run: 20     # bounds one run's work; the next run continues
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+
+logging:
+  structured:
+    format:
+      console: logstash
