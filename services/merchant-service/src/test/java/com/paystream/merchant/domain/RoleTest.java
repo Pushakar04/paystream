@@ -8,6 +8,7 @@ import static com.paystream.merchant.domain.Permission.VIEW_AUDIT_LOG;
 import static com.paystream.merchant.domain.Permission.VIEW_MERCHANT;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.paystream.common.apikey.ApiKeyMode;
 import com.paystream.merchant.security.Caller;
 import java.util.EnumSet;
 import java.util.Map;
@@ -44,14 +45,15 @@ class RoleTest {
                         UUID.randomUUID(),
                         UUID.randomUUID(),
                         null,
-                        ApiKey.Mode.LIVE);
+                        ApiKeyMode.LIVE,
+                        null);
         assertThat(EnumSet.allOf(Permission.class).stream().filter(key::can))
                 .containsExactly(VIEW_MERCHANT);
     }
 
     @Test
     void serviceCallersHaveNoDashboardPermissions() {
-        Caller svc = new Caller(Caller.Type.SERVICE, null, null, null, null);
+        Caller svc = new Caller(Caller.Type.SERVICE, null, null, null, null, null);
         assertThat(EnumSet.allOf(Permission.class).stream().filter(svc::can)).isEmpty();
     }
 
@@ -66,8 +68,8 @@ class RoleTest {
 
     @Test
     void keyPermissionDependsOnMode() {
-        assertThat(Permission.manageKeys(ApiKey.Mode.TEST)).isEqualTo(MANAGE_TEST_KEYS);
-        assertThat(Permission.manageKeys(ApiKey.Mode.LIVE)).isEqualTo(MANAGE_LIVE_KEYS);
+        assertThat(Permission.manageKeys(ApiKeyMode.TEST)).isEqualTo(MANAGE_TEST_KEYS);
+        assertThat(Permission.manageKeys(ApiKeyMode.LIVE)).isEqualTo(MANAGE_LIVE_KEYS);
         assertThat(Role.ADMIN.can(MANAGE_USERS) && Role.ADMIN.can(VIEW_AUDIT_LOG)).isTrue();
     }
 }

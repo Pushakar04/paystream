@@ -1,12 +1,12 @@
 package com.paystream.merchant.api;
 
+import com.paystream.common.apikey.ApiKeyFormat;
 import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
 import com.paystream.merchant.domain.ApiKey;
 import com.paystream.merchant.domain.AuditEvent;
 import com.paystream.merchant.domain.Merchant;
 import com.paystream.merchant.domain.MerchantUser;
-import com.paystream.merchant.security.ApiKeyFormat;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Max;

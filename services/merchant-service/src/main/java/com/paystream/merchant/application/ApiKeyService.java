@@ -1,5 +1,7 @@
 package com.paystream.merchant.application;
 
+import com.paystream.common.apikey.ApiKeyFormat;
+import com.paystream.common.apikey.ApiKeyMode;
 import com.paystream.common.error.ErrorCode;
 import com.paystream.common.error.PaystreamException;
 import com.paystream.merchant.domain.ApiKey;
@@ -9,7 +11,6 @@ import com.paystream.merchant.domain.Permission;
 import com.paystream.merchant.infrastructure.ApiKeyCacheInvalidator;
 import com.paystream.merchant.infrastructure.ApiKeyRepository;
 import com.paystream.merchant.infrastructure.MerchantRepository;
-import com.paystream.merchant.security.ApiKeyFormat;
 import com.paystream.merchant.security.ApiKeyHasher;
 import com.paystream.merchant.security.Caller;
 import com.paystream.merchant.security.SecurityProperties;
@@ -68,14 +69,14 @@ public class ApiKeyService {
         this.lastUsedResolution = properties.apiKey().lastUsedResolution();
     }
 
-    public IssuedKey create(Caller caller, String name, ApiKey.Mode mode) {
+    public IssuedKey create(Caller caller, String name, ApiKeyMode mode) {
         caller.requireUser(); // a leaked API key must not be able to mint more keys
         caller.require(Permission.manageKeys(mode));
         return tx.execute(status -> {
             // Lock the merchant row: serializes concurrent creates for this tenant, so
             // two requests at 9 keys can't both pass the limit check.
             Merchant merchant = merchants.lockById(caller.merchantId()).orElseThrow();
-            if (mode == ApiKey.Mode.LIVE && !merchant.isLiveModeEnabled()) {
+            if (mode == ApiKeyMode.LIVE && !merchant.isLiveModeEnabled()) {
                 throw new PaystreamException(
                         ErrorCode.LIVE_MODE_NOT_ENABLED,
                         "Live keys can be created once live mode is enabled.");
@@ -212,7 +213,7 @@ public class ApiKeyService {
     }
 
     private IssuedKey newKey(
-            UUID merchantId, ApiKey.Mode mode, String name, Caller caller, Instant now) {
+            UUID merchantId, ApiKeyMode mode, String name, Caller caller, Instant now) {
         ApiKeyFormat.GeneratedKey generated = ApiKeyFormat.generate(mode);
         int pepper = hasher.currentVersion();
         ApiKey key =

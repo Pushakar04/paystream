@@ -38,6 +38,10 @@ public final class TestPassports {
         return builder().sub(keyId).typ("API_KEY").mer(merchantId).mode(mode).sign();
     }
 
+    public static String anonymous(String clientIp) {
+        return builder().sub("anonymous").typ("ANONYMOUS").cip(clientIp).sign();
+    }
+
     public static String service() {
         return builder().sub("svc_gateway").typ("SERVICE").sign();
     }
@@ -80,6 +84,11 @@ public final class TestPassports {
 
         public Builder mode(String v) {
             claims.claim("mode", v);
+            return this;
+        }
+
+        public Builder cip(String v) {
+            claims.claim("cip", v);
             return this;
         }
 

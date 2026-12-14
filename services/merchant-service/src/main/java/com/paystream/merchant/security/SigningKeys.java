@@ -50,7 +50,9 @@ public class SigningKeys {
                             + " (ephemeral keys are only allowed in local/test profiles)");
         }
         log.warn("Using an EPHEMERAL access-token signing key: tokens die on restart (dev only)");
-        return generate("ephemeral");
+        // A fresh random kid per start: verifiers that cached the previous key see an unknown
+        // kid and refetch the JWKS, instead of failing signature checks with a stale key.
+        return generate("ephemeral-" + java.util.UUID.randomUUID().toString().substring(0, 8));
     }
 
     public static ECKey generate(String keyId) {

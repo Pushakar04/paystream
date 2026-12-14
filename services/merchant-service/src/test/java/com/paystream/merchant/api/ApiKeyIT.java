@@ -2,10 +2,10 @@ package com.paystream.merchant.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.paystream.common.apikey.ApiKeyFormat;
 import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
 import com.paystream.merchant.infrastructure.ApiKeyCacheInvalidator;
-import com.paystream.merchant.security.ApiKeyFormat;
 import com.paystream.merchant.support.AbstractIntegrationTest;
 import com.paystream.merchant.support.TestPassports;
 import java.nio.charset.StandardCharsets;
@@ -73,7 +73,7 @@ class ApiKeyIT extends AbstractIntegrationTest {
 
         assertThat(verify("ps_test_garbage").status()).isEqualTo(401);
         String otherWithSamePrefix =
-                ApiKeyFormat.generate(com.paystream.merchant.domain.ApiKey.Mode.TEST).plaintext();
+                ApiKeyFormat.generate(com.paystream.common.apikey.ApiKeyMode.TEST).plaintext();
         assertThat(verify(otherWithSamePrefix).status()).isEqualTo(401);
         assertThat(verify(secret).status()).isEqualTo(200);
     }

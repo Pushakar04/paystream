@@ -46,6 +46,27 @@ class PassportSecurityIT extends AbstractIntegrationTest {
     }
 
     @Test
+    void anonymousPassportWorksOnPublicRoutesAndRecordsTheClientIp() {
+        String email = uniqueEmail();
+        Response r =
+                post("/v1/merchants", TestPassports.anonymous("203.0.113.7"), registerBody(email));
+        assertThat(r.status()).isEqualTo(201);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT a.ip_address FROM audit_events a JOIN merchant_users u"
+                                        + " ON u.merchant_id = a.merchant_id WHERE u.email = ?",
+                                String.class,
+                                email))
+                .isEqualTo("203.0.113.7");
+    }
+
+    @Test
+    void anonymousPassportGrantsNothingOnProtectedRoutes() {
+        assertThat(get("/v1/merchants/me", TestPassports.anonymous("203.0.113.7")).status())
+                .isEqualTo(403);
+    }
+
+    @Test
     void jwksIsPublicAndContainsNoPrivateKeyMaterial() {
         Response r = get("/.well-known/jwks.json", null);
         assertThat(r.status()).isEqualTo(200);

@@ -1,5 +1,6 @@
 package com.paystream.merchant.api;
 
+import com.paystream.common.apikey.ApiKeyMode;
 import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
 import com.paystream.merchant.api.Dtos.ApiKeyResponse;
@@ -8,7 +9,6 @@ import com.paystream.merchant.api.Dtos.CreatedApiKeyResponse;
 import com.paystream.merchant.api.Dtos.ListResponse;
 import com.paystream.merchant.api.Dtos.RotateApiKeyRequest;
 import com.paystream.merchant.application.ApiKeyService;
-import com.paystream.merchant.domain.ApiKey;
 import com.paystream.merchant.security.Caller;
 import jakarta.validation.Valid;
 import java.net.URI;
@@ -46,7 +46,7 @@ public class ApiKeyController {
             @AuthenticationPrincipal Caller caller,
             @Valid @RequestBody CreateApiKeyRequest request) {
         return created(
-                apiKeys.create(caller, request.name(), ApiKey.Mode.fromLower(request.mode())));
+                apiKeys.create(caller, request.name(), ApiKeyMode.fromLower(request.mode())));
     }
 
     @GetMapping

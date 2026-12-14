@@ -1,5 +1,6 @@
 package com.paystream.merchant.domain;
 
+import com.paystream.common.apikey.ApiKeyMode;
 import com.paystream.common.error.ErrorCode;
 import com.paystream.common.error.PaystreamException;
 import com.paystream.common.id.IdPrefix;
@@ -10,7 +11,6 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 import java.time.Instant;
-import java.util.Locale;
 import java.util.UUID;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
@@ -26,25 +26,6 @@ import org.hibernate.type.SqlTypes;
 @Table(name = "api_keys")
 public class ApiKey extends BaseEntity {
 
-    public enum Mode {
-        TEST,
-        LIVE;
-
-        public String lower() {
-            return name().toLowerCase(Locale.ROOT);
-        }
-
-        public static Mode fromLower(String value) {
-            return switch (value) {
-                case "test" -> TEST;
-                case "live" -> LIVE;
-                default ->
-                        throw new PaystreamException(
-                                ErrorCode.VALIDATION_FAILED, "mode must be 'test' or 'live'");
-            };
-        }
-    }
-
     public enum Status {
         ACTIVE,
         EXPIRING,
@@ -57,7 +38,7 @@ public class ApiKey extends BaseEntity {
     @Enumerated(EnumType.STRING)
     @JdbcTypeCode(SqlTypes.VARCHAR)
     @Column(name = "mode", nullable = false, length = 4, updatable = false)
-    private Mode mode;
+    private ApiKeyMode mode;
 
     @Column(name = "key_prefix", nullable = false, columnDefinition = "char(12)", updatable = false)
     private String keyPrefix;
@@ -101,7 +82,7 @@ public class ApiKey extends BaseEntity {
 
     public ApiKey(
             UUID merchantId,
-            Mode mode,
+            ApiKeyMode mode,
             String keyPrefix,
             String secretHash,
             int pepperVersion,
@@ -163,7 +144,7 @@ public class ApiKey extends BaseEntity {
         return merchantId;
     }
 
-    public Mode getMode() {
+    public ApiKeyMode getMode() {
         return mode;
     }
 

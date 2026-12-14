@@ -1,8 +1,8 @@
 package com.paystream.merchant.security;
 
+import com.paystream.common.apikey.ApiKeyMode;
 import com.paystream.common.error.ErrorCode;
 import com.paystream.common.error.PaystreamException;
-import com.paystream.merchant.domain.ApiKey;
 import com.paystream.merchant.domain.Permission;
 import com.paystream.merchant.domain.Role;
 import java.util.UUID;
@@ -16,20 +16,25 @@ import java.util.UUID;
  * @param merchantId the tenant; null for SERVICE callers
  * @param role the user's role; null unless {@code type == USER}
  * @param mode API key mode; null unless {@code type == API_KEY}
+ * @param clientIp the end client's IP as seen by the gateway (passport claim {@code cip}); null for
+ *     SERVICE callers
  */
-public record Caller(Type type, UUID subjectId, UUID merchantId, Role role, ApiKey.Mode mode) {
+public record Caller(
+        Type type, UUID subjectId, UUID merchantId, Role role, ApiKeyMode mode, String clientIp) {
 
     public enum Type {
         USER,
         API_KEY,
-        SERVICE
+        SERVICE,
+        /** Passport for a public endpoint (register, login): carries only the client IP. */
+        ANONYMOUS
     }
 
     public boolean can(Permission permission) {
         return switch (type) {
             case USER -> role.can(permission);
             case API_KEY -> permission == Permission.VIEW_MERCHANT; // keys can't manage anything
-            case SERVICE -> false;
+            case SERVICE, ANONYMOUS -> false;
         };
     }
 

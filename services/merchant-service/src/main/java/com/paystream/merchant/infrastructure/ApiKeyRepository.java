@@ -1,5 +1,6 @@
 package com.paystream.merchant.infrastructure;
 
+import com.paystream.common.apikey.ApiKeyMode;
 import com.paystream.merchant.domain.ApiKey;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
@@ -31,7 +32,7 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, UUID> {
                     + " and k.expiresAt > :now))")
     long countUsable(
             @Param("merchantId") UUID merchantId,
-            @Param("mode") ApiKey.Mode mode,
+            @Param("mode") ApiKeyMode mode,
             @Param("now") Instant now);
 
     /**
