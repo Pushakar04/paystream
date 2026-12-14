@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | DESIGN: awaiting review of decisions P4-1..9 (§11) |
+| **Status** | DESIGN approved (P4-1..9). **4a** implemented, awaiting PR review · 4b not started |
 | **Branch** | `phase/04-idempotency` |
 | **Blueprint sections** | §7.4 (error model), §8 (`idempotency_records`), §10.1–10.2 (Redis use, algorithm), §12.2 (sequence) |
 | **Exit criteria (blueprint §19.2)** | Concurrency test: **50 parallel identical requests → exactly 1 payment**; **Redis-killed test still correct** |
@@ -128,6 +128,7 @@ Same key + different request is a client bug, and we must not guess which reques
 
 ```
 SHA-256( "POST" \n "/v1/payments" \n canonical JSON of the parsed request )
+          method and path are written as quoted JSON strings, as shown (§12.2)
 ```
 
 - **Method and path are included.** Reusing a key from `POST /v1/payments` on `POST /v1/payments/pay_X/cancel` is a 422, not a replay of a payment as if it were a cancel.
@@ -212,13 +213,15 @@ CREATE TABLE idempotency_records (
   resource_type        VARCHAR(32)  NOT NULL,          -- 'payment' (Phase 9: 'refund')
   resource_id          BINARY(16)   NOT NULL,
   response_status      SMALLINT     NOT NULL,
-  response_body        JSON         NOT NULL,
+  response_body        TEXT         CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,  -- not JSON: §12.2
   created_at           DATETIME(6)  NOT NULL,
   expires_at           DATETIME(6)  NOT NULL,          -- created_at + 7 days
   PRIMARY KEY (merchant_id, livemode, idempotency_key),
   KEY idx_idem_expires (expires_at),
   CONSTRAINT chk_idem_status CHECK (response_status BETWEEN 200 AND 299),
   CONSTRAINT chk_idem_fp     CHECK (REGEXP_LIKE(request_fingerprint, '^[0-9a-f]{64}$', 'c')),
+  CONSTRAINT chk_idem_key    CHECK (REGEXP_LIKE(idempotency_key, '^[A-Za-z0-9_-]{1,64}$', 'c')),
+  CONSTRAINT chk_idem_body   CHECK (JSON_VALID(response_body)),
   CONSTRAINT chk_idem_expiry CHECK (expires_at > created_at)
 ) ENGINE=InnoDB;
 ```
@@ -318,17 +321,17 @@ sequenceDiagram
 services/payment-service/src/main/java/com/paystream/payment/
   idempotency/                         (no imports from payment.*; extractable later)
     IdempotencyScope        record(merchantId, livemode, key)
-    RequestFingerprint      SHA-256 over method, path, canonical JSON
-    StoredResponse          record(status, body, resourceType, resourceId)
-    IdempotencyRecord       JPA entity (insert-only, @Immutable)
-    IdempotencyRecordRepository
-    IdempotentExecutor      the algorithm of §2.2 (TransactionTemplate inside)
-    IdempotencyLeases       interface: tryAcquire / complete / release / peek
-    RedisIdempotencyLeases  (PR 4b) SET NX PX, Lua release, 200 ms timeout → "unavailable"
-    NoLeases                (PR 4a) always "unavailable": MySQL path only
-    IdempotencyPurgeJob     (PR 4b)
-  application/PaymentService   create/cancel return results the executor can store
-  api/PaymentController        builds scope + fingerprint, sets Idempotency-Replayed
+    IdempotentCall          record(key, method, path, fingerprint)
+    RequestFingerprint      SHA-256 over quoted method, quoted path, canonical JSON
+    StoredResponse          record(status 2xx only, body, resourceType, resourceId)
+    IdempotentResult        record(response, replayed)
+    IdempotencyRecordStore  plain SQL via JdbcClient (insert-only; not a JPA entity, §12.2)
+    IdempotentExecutor      the algorithm of §2.2, MySQL path (TransactionTemplate inside)
+    IdempotencyProperties   paystream.idempotency.retention (7d)
+    IdempotencyLeases, RedisIdempotencyLeases, IdempotencyPurgeJob   (PR 4b)
+  application/PaymentService   authorizes, then runs create/cancel through the executor
+  api/PaymentController        builds the call + fingerprint, renders the stored response,
+                               sets Idempotency-Replayed
   resources/db/migration/V3__idempotency_records.sql
 ```
 
@@ -391,3 +394,43 @@ What "idempotent" means (and why HTTP POST isn't) · at-most-once vs at-least-on
 | **P4-7** | Redis unavailable → MySQL-only path, never refuse the request | **Yes** (§2.7). Blueprint F9 |
 | **P4-8** | Build inside payment-service (`…payment.idempotency`), not a shared starter yet | **Yes** (§2.11). No second consumer exists |
 | **P4-9** | Two PRs: **4a** MySQL-only (already meets "exactly once"), **4b** Redis fast path + purge + E2E | **Yes**. 4a proves the guarantee without Redis, so 4b can only make it faster, never more correct |
+
+---
+
+## 12. Implementation notes (PR 4a: MySQL-only idempotency)
+
+### 12.1 What was built
+
+- **`V3__idempotency_records.sql`**: the table of §4, primary key `(merchant_id, livemode, idempotency_key)` with a case-sensitive `ascii_bin` key column, and five `CHECK`s (2xx status only, fingerprint shape, key shape, body is valid JSON, expiry after creation).
+- **`idempotency` package** in payment-service (§7), with no dependency on payment classes.
+- **`IdempotentExecutor`**: look up → run the work and insert the record in one transaction → on any failure, look up again and replay the winner if a same-key request committed first. Metric `paystream_idempotency_requests_total{outcome=executed|replayed|lost_race|reused}`.
+- **create and cancel** run through it. Authorization (`requireApiKey`) runs **before** the lookup, so a dashboard user who sends an existing key gets 403, never someone else's replay. The Phase 3 optimistic-lock retry in cancel now wraps the whole idempotent execution.
+- **Responses**: the controller returns the stored JSON text for the first response and for every replay, with `Idempotency-Replayed: false|true`. `Location` is rebuilt from the stored resource id.
+- No Redis yet: the 409 `REQUEST_IN_PROGRESS` path, the purge job and the E2E script are PR 4b.
+
+### 12.2 Changes from the design (and why)
+
+| Change | Why |
+|---|---|
+| `response_body` is `TEXT` + `CHECK (JSON_VALID(...))`, not `JSON` | Found while testing through the gateway: MySQL's `JSON` type **normalises** stored documents (reorders keys, writes `"id": "…"` with a space). A replay was valid JSON but not byte-identical to the first response, and a naive client parser (our own E2E helper) read the two differently. `TEXT` returns the exact bytes; `JSON_VALID` keeps the guarantee that it's JSON. We never query inside the body, so the `JSON` type bought nothing |
+| Fingerprint writes method and path as JSON strings | `method \n path` is ambiguous: `"POST\n/a" + "b"` and `"POST" + "/a\nb"` join to the same text. Our method is always `POST`, but a path variable decodes `%0A`. Quoting escapes newlines, so the field boundaries can't move. Caught by `RequestFingerprintTest.separatorsCannotBeForgedAcrossFields` |
+| The executor re-checks the record after **any** failure, not only a duplicate key | Two cancels with the same key: the loser's work fails *before* its insert, with "already CANCELLED" from the state machine (or an optimistic-lock conflict). Without the re-check, the second client gets a 409 for a cancel that succeeded. With it, both get the same 200 |
+| Records written with `JdbcClient`, not a JPA entity | Spring Data's `save()` on an entity with an assigned key does `merge`: SELECT, then UPDATE an existing row. This table must never be updated; a failing `INSERT` *is* the guarantee. `JdbcClient` joins the JPA transaction on the same connection |
+| The `IdempotencyLeases` interface is not in 4a | Nothing would implement it but a no-op. It arrives with its Redis implementation in 4b |
+| Added `chk_idem_key` | Same rule as the header validation, enforced again by the database |
+
+### 12.3 Evidence
+
+| Check | Result |
+|---|---|
+| `./mvnw clean spotless:check verify` (whole repo) | ✅ **375 tests**, 0 failures (346 before + 15 unit + 14 IT): payment 198 unit + 41 IT |
+| **Exit criterion: 50 parallel identical creates → exactly 1 payment, with no Redis** | ✅ `IdempotencyApiIT`: 1 payment row, 1 record, 1 history row; 50 × `201` with one id; exactly 1 `executed` and 49 `replayed` + `lost_race` |
+| The lost race, made deterministic | ✅ The test holds an uncommitted record. The request blocks on the primary key (still blocked after 700 ms); after the commit it replays the winner, and its own payment is rolled back (0 rows). 3 of 3 runs green. The parallel test alone hit the race in 4 of 5 runs (0 lost races in one run), which is why this test exists |
+| Mutation check | ✅ With the re-check after failure disabled, the race test and both parallel tests fail: the losers get **500**, not a replay. There was still only one payment (the primary key held); the clients just got wrong answers |
+| 20 parallel identical cancels | ✅ all `200`, identical bodies, exactly 1 `CANCELLED` history row |
+| Contract | ✅ byte-identical replay with the same `Location`; formatting and property order don't matter; different body or endpoint → 422, nothing runs and the key isn't echoed; a rejected request leaves no record and the key then works; a retried cancel replays 200; a replay shows the original `CREATED` after a later cancel; scope per merchant and mode; `Order-1` ≠ `order-1`; a user with an existing key → 403 |
+| Real stack (Compose MySQL, all three services, through the gateway) | ✅ V3 applied over the Phase 3 schema; retry → `Idempotency-Replayed: true`, body byte-identical (`cmp`); different body → 422; 20 concurrent curls with one key → 1 record, all `201`; Phase 3 E2E 21/21; Phase 2 E2E 13/13 |
+| gitleaks | ✅ no leaks |
+
+No performance figures: nothing was load-tested.
+
