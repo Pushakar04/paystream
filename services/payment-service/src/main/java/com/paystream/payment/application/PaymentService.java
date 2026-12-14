@@ -9,15 +9,20 @@ import com.paystream.payment.domain.CaptureMethod;
 import com.paystream.payment.domain.Currency;
 import com.paystream.payment.domain.Money;
 import com.paystream.payment.domain.Payment;
+import com.paystream.payment.idempotency.IdempotencyScope;
+import com.paystream.payment.idempotency.IdempotentCall;
+import com.paystream.payment.idempotency.IdempotentExecutor;
+import com.paystream.payment.idempotency.IdempotentResult;
+import com.paystream.payment.idempotency.StoredResponse;
 import com.paystream.payment.infrastructure.PaymentRepository;
 import com.paystream.security.Caller;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -28,6 +33,11 @@ import tools.jackson.databind.ObjectMapper;
  *   <li>retrieve: API keys (same mode) and dashboard users of the merchant (any mode);
  *   <li>another merchant's payment is "not found", never "forbidden" (no existence leak).
  * </ul>
+ *
+ * <p>Mutations run through {@link IdempotentExecutor} (Phase 4): authorization first, so a key can
+ * never replay a response to a caller who may not make the request; then the executor, which runs
+ * the work and records its response in one transaction. The HTTP layer supplies {@code render},
+ * because what a response looks like is its business, not this class's.
  */
 @Service
 public class PaymentService {
@@ -37,7 +47,7 @@ public class PaymentService {
     static final int MAX_METADATA_VALUE_LENGTH = 500;
 
     private final PaymentRepository payments;
-    private final TransactionTemplate tx;
+    private final IdempotentExecutor idempotency;
     private final PaymentProperties properties;
     private final ObjectMapper json;
     private final Clock clock;
@@ -45,21 +55,42 @@ public class PaymentService {
 
     public PaymentService(
             PaymentRepository payments,
-            TransactionTemplate tx,
+            IdempotentExecutor idempotency,
             PaymentProperties properties,
             ObjectMapper json,
             Clock clock,
             MeterRegistry meters) {
         this.payments = payments;
-        this.tx = tx;
+        this.idempotency = idempotency;
         this.properties = properties;
         this.json = json;
         this.clock = clock;
         this.meters = meters;
     }
 
-    public Payment create(Caller caller, CreatePayment request) {
+    public IdempotentResult create(
+            Caller caller,
+            CreatePayment request,
+            IdempotentCall call,
+            Function<Payment, StoredResponse> render) {
         caller.requireApiKey();
+        IdempotentResult result =
+                idempotency.execute(
+                        scope(caller, call),
+                        call,
+                        () -> {
+                            Payment payment = newPayment(caller, request);
+                            payments.save(payment);
+                            return payment;
+                        },
+                        render);
+        if (!result.replayed()) {
+            meters.counter("paystream.payments.transitions", "to", "CREATED").increment();
+        }
+        return result;
+    }
+
+    private Payment newPayment(Caller caller, CreatePayment request) {
         Currency currency =
                 Currency.fromCode(request.currency())
                         .filter(properties::accepts)
@@ -82,17 +113,13 @@ public class PaymentService {
                         request.description(),
                         request.customerReference(),
                         metadataJson(request.metadata()));
-        Payment payment =
-                Payment.create(
-                        caller.merchantId(),
-                        caller.mode() == ApiKeyMode.LIVE,
-                        details,
-                        actor(caller),
-                        clock.instant(),
-                        properties.expireAfter());
-        tx.executeWithoutResult(status -> payments.save(payment));
-        meters.counter("paystream.payments.transitions", "to", "CREATED").increment();
-        return payment;
+        return Payment.create(
+                caller.merchantId(),
+                caller.mode() == ApiKeyMode.LIVE,
+                details,
+                actor(caller),
+                clock.instant(),
+                properties.expireAfter());
     }
 
     public Payment get(Caller caller, UUID paymentId) {
@@ -106,19 +133,34 @@ public class PaymentService {
      * Optimistic locking: no row lock while deciding. If the ExpirySweeper (or another request)
      * changed the payment meanwhile, our {@code UPDATE ... WHERE version = ?} matches nothing; we
      * re-read once and re-apply the rule, which now answers truthfully ("payment is EXPIRED").
+     *
+     * <p>The retry wraps the whole idempotent execution, so a second attempt re-runs the work
+     * <i>and</i> the record insert, and first checks whether a same-key request has meanwhile
+     * committed (then it replays that instead).
      */
-    public Payment cancel(Caller caller, UUID paymentId, CancellationReason reason) {
+    public IdempotentResult cancel(
+            Caller caller,
+            UUID paymentId,
+            CancellationReason reason,
+            IdempotentCall call,
+            Function<Payment, StoredResponse> render) {
         caller.requireApiKey();
         for (int attempt = 1; ; attempt++) {
             try {
-                Payment cancelled =
-                        tx.execute(status -> {
-                            Payment p = loadOwned(caller, paymentId);
-                            p.cancel(reason, actor(caller), clock.instant());
-                            return p;
-                        });
-                meters.counter("paystream.payments.transitions", "to", "CANCELLED").increment();
-                return cancelled;
+                IdempotentResult result =
+                        idempotency.execute(
+                                scope(caller, call),
+                                call,
+                                () -> {
+                                    Payment p = loadOwned(caller, paymentId);
+                                    p.cancel(reason, actor(caller), clock.instant());
+                                    return p;
+                                },
+                                render);
+                if (!result.replayed()) {
+                    meters.counter("paystream.payments.transitions", "to", "CANCELLED").increment();
+                }
+                return result;
             } catch (ObjectOptimisticLockingFailureException e) {
                 meters.counter("paystream.payments.optimistic.conflicts", "operation", "cancel")
                         .increment();
@@ -129,6 +171,11 @@ public class PaymentService {
                 }
             }
         }
+    }
+
+    private static IdempotencyScope scope(Caller caller, IdempotentCall call) {
+        return new IdempotencyScope(
+                caller.merchantId(), caller.mode() == ApiKeyMode.LIVE, call.key());
     }
 
     private Payment loadOwned(Caller caller, UUID paymentId) {
