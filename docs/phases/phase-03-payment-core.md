@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | DESIGN approved (P3-1..8). **3a** merged (Pushakar04/paystream#14) · **3b** implemented, awaiting PR review |
+| **Status** | DESIGN approved (P3-1..8). **DONE.** 3a merged (Pushakar04/paystream#14) · 3b merged (Pushakar04/paystream#15) · tagged `phase-03` |
 | **Branch** | `phase/03-payment-core` |
 | **Blueprint sections** | §7.2–7.4 (API), §8.1–8.2 (payment_db), §11.1 (state machine) |
 | **Exit criteria (blueprint §19.2)** | State-machine unit tests cover every legal **and** illegal transition; repository ITs run on real MySQL |
