@@ -15,3 +15,4 @@ scrape_configs:
     static_configs:
       - targets:
           - host.docker.internal:8081   # merchant-service
+          - host.docker.internal:8180   # api-gateway (management port; 8080 serves only the public API)

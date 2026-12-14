@@ -3,7 +3,7 @@
 COMPOSE      = docker compose --project-directory deploy/docker-compose -f deploy/docker-compose/compose.yml
 COMPOSE_FULL = $(COMPOSE) -f deploy/docker-compose/compose.kafka-cluster.yml
 
-.PHONY: help up up-lite down reset ps logs build test fmt run-merchant
+.PHONY: help up up-lite down reset ps logs build test fmt run-merchant run-gateway e2e
 
 help:           ## Show targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -38,3 +38,10 @@ fmt:            ## Auto-format all Java code
 run-merchant:   ## Run merchant-service against local infra
 	./mvnw -B -pl services/merchant-service -am -DskipTests install && \
 	java -jar services/merchant-service/target/merchant-service-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
+
+run-gateway:    ## Run api-gateway against local infra (needs merchant-service on :8081)
+	./mvnw -B -pl services/api-gateway -am -DskipTests install && \
+	java -jar services/api-gateway/target/api-gateway-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
+
+e2e:            ## End-to-end check of Phase 2 (infra + both services running)
+	bash scripts/e2e/phase-02.sh

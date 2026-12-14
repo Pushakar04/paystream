@@ -1,0 +1,79 @@
+# api-gateway: the only component reachable from the internet.
+# Same rules as every service: no secrets here; environment-specific values are ${PLACEHOLDERS}.
+
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+
+spring:
+  application:
+    name: api-gateway
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  data:
+    redis:
+      host: ${REDIS_HOST}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD}
+      timeout: 200ms            # Redis is an optimization here: if slow, skip it, don't wait
+  cloud:
+    gateway:
+      server:
+        webflux:
+          httpclient:
+            connect-timeout: 1000
+            response-timeout: 10s
+
+# Actuator on its own port: it must never be reachable through the public port 8080.
+management:
+  server:
+    port: ${MANAGEMENT_PORT:8180}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+
+paystream:
+  gateway:
+    merchant-service-url: ${MERCHANT_SERVICE_URL}
+    passport:
+      issuer: paystream-gateway
+      audience: paystream-services
+      ttl: 60s
+      signing-jwk: ${PASSPORT_SIGNING_JWK:}   # private EC P-256 JWK; required unless ephemeral
+      allow-ephemeral-key: false
+    user-token:
+      issuer: paystream-merchant-service
+      audience: paystream-dashboard
+      clock-skew: 30s
+    api-key-cache:
+      local-ttl: 10s            # bounds revocation delay if a pub/sub message is missed
+      local-max-size: 100000
+      shared-ttl: 5m            # Redis; bounds how stale last_used_at gets
+      negative-ttl: 30s         # how long a rejected key is remembered
+      verify-timeout: 2s
+    rate-limits:                # token buckets: capacity = burst, refill = sustained rate
+      auth-ip:
+        capacity: 10
+        refill-tokens: 5
+        refill-period: 1m
+      dashboard:
+        capacity: 40
+        refill-tokens: 20
+        refill-period: 1s
+
+logging:
+  structured:
+    format:
+      console: logstash

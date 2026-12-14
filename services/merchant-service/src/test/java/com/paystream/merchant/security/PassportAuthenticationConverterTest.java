@@ -3,9 +3,9 @@ package com.paystream.merchant.security;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.paystream.common.apikey.ApiKeyMode;
 import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
-import com.paystream.merchant.domain.ApiKey;
 import com.paystream.merchant.domain.Role;
 import java.time.Instant;
 import java.util.List;
@@ -37,8 +37,19 @@ class PassportAuthenticationConverterTest {
                 PassportAuthenticationConverter.toCaller(
                         jwt(KEY, Map.of("typ", "API_KEY", "mer", MER, "mode", "live")));
         assertThat(c.type()).isEqualTo(Caller.Type.API_KEY);
-        assertThat(c.mode()).isEqualTo(ApiKey.Mode.LIVE);
+        assertThat(c.mode()).isEqualTo(ApiKeyMode.LIVE);
         assertThat(c.role()).isNull();
+    }
+
+    @Test
+    void anonymousPassportCarriesOnlyTheClientIp() {
+        Caller c =
+                PassportAuthenticationConverter.toCaller(
+                        jwt("anonymous", Map.of("typ", "ANONYMOUS", "cip", "203.0.113.7")));
+        assertThat(c.type()).isEqualTo(Caller.Type.ANONYMOUS);
+        assertThat(c.clientIp()).isEqualTo("203.0.113.7");
+        assertThat(c.merchantId()).isNull();
+        assertThat(c.can(com.paystream.merchant.domain.Permission.VIEW_MERCHANT)).isFalse();
     }
 
     @Test

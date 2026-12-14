@@ -1,8 +1,8 @@
 package com.paystream.merchant.security;
 
+import com.paystream.common.apikey.ApiKeyMode;
 import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
-import com.paystream.merchant.domain.ApiKey;
 import com.paystream.merchant.domain.Role;
 import java.util.Collection;
 import java.util.List;
@@ -35,6 +35,7 @@ public class PassportAuthenticationConverter
     static Caller toCaller(Jwt jwt) {
         try {
             String typ = required(jwt, "typ");
+            String clientIp = jwt.getClaimAsString("cip");
             return switch (typ) {
                 case "USER" -> {
                     List<String> roles = jwt.getClaimAsStringList("roles");
@@ -46,7 +47,8 @@ public class PassportAuthenticationConverter
                             PublicIds.decode(IdPrefix.MERCHANT_USER, jwt.getSubject()),
                             PublicIds.decode(IdPrefix.MERCHANT, required(jwt, "mer")),
                             Role.valueOf(roles.getFirst()),
-                            null);
+                            null,
+                            clientIp);
                 }
                 case "API_KEY" ->
                         new Caller(
@@ -54,13 +56,16 @@ public class PassportAuthenticationConverter
                                 PublicIds.decode(IdPrefix.API_KEY, jwt.getSubject()),
                                 PublicIds.decode(IdPrefix.MERCHANT, required(jwt, "mer")),
                                 null,
-                                ApiKey.Mode.fromLower(required(jwt, "mode")));
+                                ApiKeyMode.fromLower(required(jwt, "mode")),
+                                clientIp);
                 case "SERVICE" -> {
                     if (jwt.getSubject() == null || !jwt.getSubject().startsWith("svc_")) {
                         throw invalid("sub");
                     }
-                    yield new Caller(Caller.Type.SERVICE, null, null, null, null);
+                    yield new Caller(Caller.Type.SERVICE, null, null, null, null, null);
                 }
+                case "ANONYMOUS" ->
+                        new Caller(Caller.Type.ANONYMOUS, null, null, null, null, clientIp);
                 default -> throw invalid("typ");
             };
         } catch (InvalidBearerTokenException e) {

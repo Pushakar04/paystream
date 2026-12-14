@@ -1,0 +1,11 @@
+# Profile "it": Redis comes from Testcontainers (@ServiceConnection); merchant-service is a stub
+# whose URL is set by AbstractGatewayIT (@DynamicPropertySource).
+REDIS_HOST: replaced-by-service-connection
+REDIS_PASSWORD: ""
+management:
+  server:
+    port: 0                          # random, like server.port
+paystream:
+  gateway:
+    passport:
+      allow-ephemeral-key: true

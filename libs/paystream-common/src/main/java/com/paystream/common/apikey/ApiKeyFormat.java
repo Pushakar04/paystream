@@ -1,6 +1,5 @@
-package com.paystream.merchant.security;
+package com.paystream.common.apikey;
 
-import com.paystream.merchant.domain.ApiKey;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Arrays;
@@ -44,7 +43,7 @@ public final class ApiKeyFormat {
     private ApiKeyFormat() {}
 
     /** A parsed key. {@code secret} is the 43-char base64url text that gets HMAC-ed. */
-    public record ParsedKey(ApiKey.Mode mode, String prefix, String secret) {
+    public record ParsedKey(ApiKeyMode mode, String prefix, String secret) {
         @Override
         public String toString() { // never print the secret, even by accident in a log line
             return "ParsedKey[" + displayPrefix(mode, prefix) + "]";
@@ -59,7 +58,7 @@ public final class ApiKeyFormat {
         }
     }
 
-    public static GeneratedKey generate(ApiKey.Mode mode) {
+    public static GeneratedKey generate(ApiKeyMode mode) {
         char[] prefix = new char[PREFIX_LENGTH];
         for (int i = 0; i < PREFIX_LENGTH; i++) {
             prefix[i] = CROCKFORD.charAt(RANDOM.nextInt(32));
@@ -88,11 +87,11 @@ public final class ApiKeyFormat {
         if (key == null || key.length() != KEY_LENGTH || !key.startsWith("ps_")) {
             return Optional.empty();
         }
-        ApiKey.Mode mode;
+        ApiKeyMode mode;
         if (key.startsWith("ps_test_")) {
-            mode = ApiKey.Mode.TEST;
+            mode = ApiKeyMode.TEST;
         } else if (key.startsWith("ps_live_")) {
-            mode = ApiKey.Mode.LIVE;
+            mode = ApiKeyMode.LIVE;
         } else {
             return Optional.empty();
         }
@@ -110,7 +109,7 @@ public final class ApiKeyFormat {
     }
 
     /** The non-secret part merchants see in listings, e.g. {@code ps_test_4K7QZ2M9XWAB}. */
-    public static String displayPrefix(ApiKey.Mode mode, String prefix) {
+    public static String displayPrefix(ApiKeyMode mode, String prefix) {
         return "ps_" + mode.lower() + "_" + prefix;
     }
 

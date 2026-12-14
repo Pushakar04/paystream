@@ -33,7 +33,13 @@ make up          # infra with 3 Kafka brokers; or `make up-lite` for 1 broker
 make build       # format check + all tests (Testcontainers needs Docker)
 ```
 ```bash
-make run-merchant
+make run-merchant   # terminal 1: merchant-service on :8081
+```
+```bash
+make run-gateway    # terminal 2: api-gateway on :8080, the public entry point
+```
+```bash
+make e2e            # terminal 3: end-to-end check (register, login, API key, revoke)
 ```
 
 Without `make` (e.g. Windows):
@@ -49,6 +55,8 @@ docker compose --project-directory deploy/docker-compose -f deploy/docker-compos
 
 | URL | What |
 |---|---|
+| http://localhost:8080 | **api-gateway**: the public API (`/v1/...`). Clients call this, not the services |
+| http://localhost:8180/actuator/health | api-gateway health (management port, never public) |
 | http://localhost:8081/actuator/health | merchant-service health |
 | http://localhost:3000 | Grafana (admin / `GRAFANA_ADMIN_PASSWORD` from `.env`) → *Paystream / Service Overview* |
 | http://localhost:9090 | Prometheus |

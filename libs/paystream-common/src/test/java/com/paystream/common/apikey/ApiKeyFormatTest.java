@@ -1,8 +1,7 @@
-package com.paystream.merchant.security;
+package com.paystream.common.apikey;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.paystream.merchant.domain.ApiKey;
 import java.util.HashSet;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -13,8 +12,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 class ApiKeyFormatTest {
 
     @ParameterizedTest
-    @EnumSource(ApiKey.Mode.class)
-    void generatedKeyParsesBackToItsParts(ApiKey.Mode mode) {
+    @EnumSource(ApiKeyMode.class)
+    void generatedKeyParsesBackToItsParts(ApiKeyMode mode) {
         ApiKeyFormat.GeneratedKey key = ApiKeyFormat.generate(mode);
 
         assertThat(key.plaintext())
@@ -30,7 +29,7 @@ class ApiKeyFormatTest {
         Set<String> prefixes = new HashSet<>();
         Set<String> secrets = new HashSet<>();
         for (int i = 0; i < 1_000; i++) {
-            ApiKeyFormat.GeneratedKey key = ApiKeyFormat.generate(ApiKey.Mode.TEST);
+            ApiKeyFormat.GeneratedKey key = ApiKeyFormat.generate(ApiKeyMode.TEST);
             prefixes.add(key.parts().prefix());
             secrets.add(key.parts().secret());
         }
@@ -44,14 +43,14 @@ class ApiKeyFormatTest {
         // until we hit a secret with '_' (≈ 50% of keys have one).
         ApiKeyFormat.GeneratedKey key;
         do {
-            key = ApiKeyFormat.generate(ApiKey.Mode.LIVE);
+            key = ApiKeyFormat.generate(ApiKeyMode.LIVE);
         } while (!key.parts().secret().contains("_"));
         assertThat(ApiKeyFormat.parse(key.plaintext())).contains(key.parts());
     }
 
     @Test
     void checksumRejectsEverySingleCharacterChange() {
-        String key = ApiKeyFormat.generate(ApiKey.Mode.TEST).plaintext();
+        String key = ApiKeyFormat.generate(ApiKeyMode.TEST).plaintext();
         for (int i = 8; i < key.length(); i++) { // after "ps_test_"
             if (i == 20) {
                 continue; // the separator
@@ -78,14 +77,14 @@ class ApiKeyFormatTest {
     @Test
     void rejectsNullAndModeSwap() {
         assertThat(ApiKeyFormat.parse(null)).isEmpty();
-        String key = ApiKeyFormat.generate(ApiKey.Mode.TEST).plaintext();
+        String key = ApiKeyFormat.generate(ApiKeyMode.TEST).plaintext();
         // A test key relabelled as live fails the checksum: mode is covered by it.
         assertThat(ApiKeyFormat.parse(key.replace("ps_test_", "ps_live_"))).isEmpty();
     }
 
     @Test
     void toStringNeverContainsTheSecret() {
-        ApiKeyFormat.GeneratedKey key = ApiKeyFormat.generate(ApiKey.Mode.TEST);
+        ApiKeyFormat.GeneratedKey key = ApiKeyFormat.generate(ApiKeyMode.TEST);
         assertThat(key.toString()).doesNotContain(key.parts().secret());
         assertThat(key.parts().toString()).doesNotContain(key.parts().secret());
     }

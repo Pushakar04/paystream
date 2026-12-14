@@ -2,10 +2,12 @@ package com.paystream.merchant.application;
 
 import com.paystream.merchant.domain.AuditEvent;
 import com.paystream.merchant.infrastructure.AuditEventRepository;
+import com.paystream.merchant.security.Caller;
 import com.paystream.web.RequestIdFilter;
 import java.time.Clock;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -63,10 +65,18 @@ public class AuditLog {
     }
 
     /**
-     * The TCP peer address. Behind the gateway this will be the gateway's address until Phase 2b
-     * forwards the client IP in the passport; forwarded headers are never trusted blindly.
+     * The client IP from the gateway-signed passport ({@code cip}), so behind the gateway the audit
+     * log shows the real client, not the gateway. Without a passport (direct calls in tests/local
+     * runs) it falls back to the TCP peer. A plain {@code X-Forwarded-For} header is never trusted:
+     * anyone can send one.
      */
     private static String clientIp() {
+        if (SecurityContextHolder.getContext().getAuthentication() != null
+                && SecurityContextHolder.getContext().getAuthentication().getPrincipal()
+                        instanceof Caller caller
+                && caller.clientIp() != null) {
+            return caller.clientIp();
+        }
         if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes a) {
             return a.getRequest().getRemoteAddr();
         }

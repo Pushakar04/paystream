@@ -35,6 +35,7 @@
         <module>libs/paystream-web-starter</module>
         <module>libs/paystream-test-support</module>
         <module>services/merchant-service</module>
+        <module>services/api-gateway</module>
     </modules>
 
     <properties>
