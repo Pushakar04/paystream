@@ -10,7 +10,24 @@ spring:
   flyway:
     password: ${DB_MIGRATOR_PASSWORD:local-migrator-pw-change-me}
 
+  data:
+    redis:
+      password: ${REDIS_PASSWORD:local-redis-pw-change-me}
+
+paystream:
+  security:
+    api-key:
+      peppers:
+        1: ${API_KEY_PEPPER_V1:bG9jYWwtb25seS1wZXBwZXItbm90LWEtc2VjcmV0LTMyYg==}
+    access-token:
+      allow-ephemeral-key: true     # tokens die on restart; fine on a laptop
+    passport:
+      # Phase 2b: the gateway publishes its passport-signing public keys here. Fetched lazily, so
+      # merchant-service starts even when the gateway isn't running.
+      jwk-set-uri: ${PASSPORT_JWKS_URI:http://localhost:8080/.well-known/passport-jwks.json}
+
 DB_HOST: localhost
+REDIS_HOST: localhost
 DB_SSL_MODE: PREFERRED
 
 logging:

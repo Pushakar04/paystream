@@ -16,6 +16,7 @@ public enum IdPrefix {
     PAYMENT("pay"),
     REFUND("re"),
     EVENT("evt"),
+    AUDIT_EVENT("aud"),
     WEBHOOK_ENDPOINT("whe"),
     REQUEST("req");
 

@@ -1,9 +1,20 @@
-# Profile "it" (integration tests). The DataSource itself is wired to the Testcontainers MySQL by
+# Profile "it" (integration tests). MySQL and Redis are wired to Testcontainers by
 # @ServiceConnection. These values only satisfy the required placeholders, and they point Flyway at
 # the container's single test user (the two-user split is verified against Docker Compose instead).
 DB_HOST: replaced-by-service-connection
 DB_APP_PASSWORD: unused
+REDIS_HOST: replaced-by-service-connection
+REDIS_PASSWORD: ""
 spring:
   flyway:
     user: test
     password: test
+
+paystream:
+  security:
+    api-key:
+      peppers:
+        1: dGVzdC1vbmx5LXBlcHBlci10aGlydHktdHdvLWJ5dGVzIQ==
+    access-token:
+      allow-ephemeral-key: true
+    # passport.public-jwk is set per test run by AbstractIntegrationTest (@DynamicPropertySource)

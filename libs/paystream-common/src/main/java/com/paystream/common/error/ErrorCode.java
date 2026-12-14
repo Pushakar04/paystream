@@ -20,6 +20,8 @@ public enum ErrorCode {
     AUTHENTICATION_FAILED(401, "Authentication failed"),
     FORBIDDEN(403, "Forbidden"),
     MODE_MISMATCH(403, "Test/live mode mismatch"),
+    INSUFFICIENT_ROLE(403, "Your role does not allow this action"),
+    LIVE_MODE_NOT_ENABLED(403, "Live mode is not enabled for this merchant"),
     // 404 / 405 / 406 / 413 / 415
     RESOURCE_NOT_FOUND(404, "Resource not found"),
     METHOD_NOT_ALLOWED(405, "Method not allowed"),
@@ -31,11 +33,14 @@ public enum ErrorCode {
     INVALID_STATE_TRANSITION(409, "Invalid state transition"),
     CONCURRENT_MODIFICATION(409, "Concurrent modification"),
     CONFLICT(409, "Conflict"),
+    EMAIL_ALREADY_REGISTERED(409, "Email already registered"),
+    LAST_OWNER(409, "A merchant must keep at least one active owner"),
     // 422
     IDEMPOTENCY_KEY_REUSED(422, "Idempotency key reused with a different request"),
     AMOUNT_EXCEEDS_CAPTURABLE(422, "Amount exceeds capturable amount"),
     REFUND_EXCEEDS_AVAILABLE(422, "Refund exceeds available amount"),
     PAYMENT_EXPIRED(422, "Payment expired"),
+    API_KEY_LIMIT_REACHED(422, "Active API key limit reached"),
     // 429
     RATE_LIMITED(429, "Too many requests"),
     // 5xx
