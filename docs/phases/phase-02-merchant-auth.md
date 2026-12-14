@@ -717,6 +717,7 @@ The gateway authenticates whichever credential it gets; it does **not** decide "
 - A user token whose JWKS can't be fetched (merchant-service down *and* keys not cached yet) gets 401, not 503. Nimbus reports both cases as the same exception type.
 - `cip` is the TCP peer. Correct for Compose and a single EC2 host; behind a load balancer, trusted forwarded headers are configured in Phase 17.
 - Flood of distinct checksum-valid fake keys: one verify call each (§13.5). Phase 11.
+- Revocation is a dual write (MySQL, then Redis) without a durable retry. If merchant-service can't reach Redis while Redis itself keeps its data (a network blip), the revoke commits, `DEL` fails three times, and the caller gets 503. Gateways may then accept the revoked key from the stale L2 entry for up to `shared-ttl` (5 min). Mitigation today: the 503 is honest and revoking again is idempotent and re-runs the invalidation. Fix: transactional outbox in Phase 5. Found while reviewing the Phase 2b self-check.
 
 ### 14.3 Evidence
 
