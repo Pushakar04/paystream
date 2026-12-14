@@ -1,4 +1,4 @@
-package com.paystream.merchant.security;
+package com.paystream.security;
 
 import com.paystream.common.error.ErrorCode;
 import com.paystream.web.RequestIdFilter;
@@ -18,9 +18,9 @@ import tools.jackson.databind.ObjectMapper;
  * <p>The 401 detail is deliberately vague: "missing", "expired" and "bad signature" all look the
  * same to the caller (the reason is logged by Spring Security at DEBUG).
  */
-public final class ProblemResponses {
+public final class SecurityProblemResponses {
 
-    private ProblemResponses() {}
+    private SecurityProblemResponses() {}
 
     public static AuthenticationEntryPoint entryPoint(ObjectMapper mapper) {
         return (request, response, ex) ->

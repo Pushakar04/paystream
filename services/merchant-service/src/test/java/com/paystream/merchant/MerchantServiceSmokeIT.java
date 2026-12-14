@@ -3,7 +3,7 @@ package com.paystream.merchant;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.paystream.merchant.support.AbstractIntegrationTest;
-import com.paystream.merchant.support.TestPassports;
+import com.paystream.test.passport.TestPassports;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;

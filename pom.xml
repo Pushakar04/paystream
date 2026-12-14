@@ -33,6 +33,7 @@
     <modules>
         <module>libs/paystream-common</module>
         <module>libs/paystream-web-starter</module>
+        <module>libs/paystream-security-starter</module>
         <module>libs/paystream-test-support</module>
         <module>services/merchant-service</module>
         <module>services/api-gateway</module>
@@ -78,6 +79,11 @@
             <dependency>
                 <groupId>com.paystream</groupId>
                 <artifactId>paystream-web-starter</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.paystream</groupId>
+                <artifactId>paystream-security-starter</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

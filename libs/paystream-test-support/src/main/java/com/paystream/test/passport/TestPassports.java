@@ -1,14 +1,16 @@
-package com.paystream.merchant.support;
+package com.paystream.test.passport;
 
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.ECDSASigner;
+import com.nimbusds.jose.jwk.Curve;
 import com.nimbusds.jose.jwk.ECKey;
+import com.nimbusds.jose.jwk.KeyUse;
+import com.nimbusds.jose.jwk.gen.ECKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
-import com.paystream.merchant.security.SigningKeys;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
@@ -16,15 +18,25 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Mints gateway passports for tests, standing in for the gateway (Phase 2b). The service under test
- * trusts {@link #GATEWAY_KEY}'s public half; {@link #ROGUE_KEY} is an attacker's key.
+ * Mints gateway passports for service tests, standing in for the api-gateway. The service under
+ * test trusts {@link #GATEWAY_KEY}'s public half (set {@code
+ * paystream.security.passport.public-jwk} to {@link #publicJwkJson()}); {@link #ROGUE_KEY} is an
+ * attacker's key with the same {@code kid}.
  */
 public final class TestPassports {
 
-    public static final ECKey GATEWAY_KEY = SigningKeys.generate("test-gateway");
-    public static final ECKey ROGUE_KEY = SigningKeys.generate("test-gateway"); // same kid!
+    public static final ECKey GATEWAY_KEY = generate("test-gateway");
+    public static final ECKey ROGUE_KEY = generate("test-gateway"); // same kid!
 
     private TestPassports() {}
+
+    private static ECKey generate(String keyId) {
+        try {
+            return new ECKeyGenerator(Curve.P_256).keyID(keyId).keyUse(KeyUse.SIGNATURE).generate();
+        } catch (JOSEException e) {
+            throw new IllegalStateException(e);
+        }
+    }
 
     public static String publicJwkJson() {
         return GATEWAY_KEY.toPublicJWK().toJSONString();

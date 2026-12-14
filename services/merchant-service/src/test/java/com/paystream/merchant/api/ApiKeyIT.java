@@ -7,7 +7,7 @@ import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
 import com.paystream.merchant.infrastructure.ApiKeyCacheInvalidator;
 import com.paystream.merchant.support.AbstractIntegrationTest;
-import com.paystream.merchant.support.TestPassports;
+import com.paystream.test.passport.TestPassports;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;

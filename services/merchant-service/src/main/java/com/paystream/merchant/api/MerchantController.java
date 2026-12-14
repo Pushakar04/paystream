@@ -14,7 +14,7 @@ import com.paystream.merchant.application.RegistrationService;
 import com.paystream.merchant.application.UserService;
 import com.paystream.merchant.domain.MerchantUser;
 import com.paystream.merchant.domain.Role;
-import com.paystream.merchant.security.Caller;
+import com.paystream.security.Caller;
 import jakarta.validation.Valid;
 import java.net.URI;
 import org.springframework.http.ResponseEntity;

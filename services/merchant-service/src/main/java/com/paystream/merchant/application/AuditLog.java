@@ -2,7 +2,7 @@ package com.paystream.merchant.application;
 
 import com.paystream.merchant.domain.AuditEvent;
 import com.paystream.merchant.infrastructure.AuditEventRepository;
-import com.paystream.merchant.security.Caller;
+import com.paystream.security.Caller;
 import com.paystream.web.RequestIdFilter;
 import java.time.Clock;
 import java.util.Map;

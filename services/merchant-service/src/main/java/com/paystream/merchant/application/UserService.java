@@ -9,9 +9,10 @@ import com.paystream.merchant.domain.Role;
 import com.paystream.merchant.infrastructure.MerchantRepository;
 import com.paystream.merchant.infrastructure.MerchantUserRepository;
 import com.paystream.merchant.infrastructure.RefreshTokenRepository;
-import com.paystream.merchant.security.Caller;
+import com.paystream.merchant.security.MerchantAccess;
 import com.paystream.merchant.security.PasswordHasher;
 import com.paystream.merchant.security.PasswordPolicy;
+import com.paystream.security.Caller;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -65,13 +66,13 @@ public class UserService {
 
     public List<MerchantUser> list(Caller caller) {
         caller.requireUser();
-        caller.require(Permission.MANAGE_USERS);
+        MerchantAccess.require(caller, Permission.MANAGE_USERS);
         return users.findByMerchantIdOrderByCreatedAtAsc(caller.merchantId());
     }
 
     public MerchantUser add(Caller caller, AddCommand c) {
         caller.requireUser();
-        caller.require(Permission.MANAGE_USERS);
+        MerchantAccess.require(caller, Permission.MANAGE_USERS);
         requireCanAssign(caller, c.role());
         PasswordPolicy.check(c.password());
         String email = Emails.normalize(c.email());
@@ -109,7 +110,7 @@ public class UserService {
     public MerchantUser update(
             Caller caller, UUID userId, Role newRole, MerchantUser.Status newStatus) {
         caller.requireUser();
-        caller.require(Permission.MANAGE_USERS);
+        MerchantAccess.require(caller, Permission.MANAGE_USERS);
         if (newRole != null) {
             requireCanAssign(caller, newRole);
         }
@@ -168,7 +169,7 @@ public class UserService {
     }
 
     private static void requireCanAssign(Caller caller, Role target) {
-        if (!caller.role().canAssign(target)) {
+        if (!MerchantAccess.role(caller).canAssign(target)) {
             throw new PaystreamException(
                     ErrorCode.INSUFFICIENT_ROLE, "Only an OWNER can manage OWNER accounts.");
         }

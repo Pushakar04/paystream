@@ -9,7 +9,7 @@ import com.paystream.merchant.api.Dtos.CreatedApiKeyResponse;
 import com.paystream.merchant.api.Dtos.ListResponse;
 import com.paystream.merchant.api.Dtos.RotateApiKeyRequest;
 import com.paystream.merchant.application.ApiKeyService;
-import com.paystream.merchant.security.Caller;
+import com.paystream.security.Caller;
 import jakarta.validation.Valid;
 import java.net.URI;
 import java.time.Clock;
