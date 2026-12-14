@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | 🟨 IN PROGRESS: design approved (§11); **2a merchant-service implemented** (§12); 2b api-gateway next |
+| **Status** | 🟨 IMPLEMENTED: 2a merchant-service merged (§12); **2b api-gateway implemented** (§13–§14), awaiting PR review |
 | **Branch** | `phase/02-merchant-auth` |
 | **Builds on** | Blueprint §6, §7, §10.1, §13.5, §15; [Phase 1](phase-01-foundation.md) |
 | **Delivered as** | Two PRs: **2a** merchant-service, **2b** api-gateway (decision P2-3) |
@@ -598,7 +598,7 @@ Password vs key hashing (salt vs pepper, entropy) · JWT anatomy and why `alg: n
 
 ## 13. PR 2b design: api-gateway
 
-Builds on §2–§6 (approved). This section fixes the remaining detail before code. Status: **awaiting review** (decisions P2b-1..6 below).
+Builds on §2–§6 (approved). This section fixed the remaining detail before code. Status: **approved** (P2b-1..6); implementation notes in §14.
 
 ### 13.1 Request pipeline
 
@@ -686,3 +686,49 @@ The gateway authenticates whichever credential it gets; it does **not** decide "
 | **P2b-4** | Negative cache, 30 s, keyed by full-key hash | **Yes** |
 | **P2b-5** | Stub merchant-service in tests with the JDK `HttpServer` (no WireMock) | **Yes**: no new dependency for ~40 lines of stub |
 | **P2b-6** | End-to-end check as a script now, in CI in Phase 14 | **Yes** |
+
+---
+
+## 14. Implementation notes (PR 2b: api-gateway)
+
+### 14.1 What was built
+
+| Package | Contents |
+|---|---|
+| `config/` | `GatewayProperties`, `RoutesConfig` (3 routes, metadata `access` + `rate-limit`, no catch-all), `GatewayConfig` (wiring, passport JWKS endpoint) |
+| `edge/` | `RequestIdWebFilter`, `HeaderSanitizingWebFilter`, `Problems` (problem+json writer), `ProblemJsonErrorHandler` (404, upstream down → 503, bugs → 500 without details) |
+| `auth/` | `AuthenticationFilter` (-300), `ApiKeyAuthenticator` (L1/L2/verify), `UserTokenAuthenticator` (JWKS), `PassportMinter` + `PassportFilter` (-100), `RevocationListener` |
+| `ratelimit/` | `TokenBucketRateLimiter` (Lua in Redis), `RateLimitFilter` (-200, fails open) |
+| merchant-service | Accepts `typ: ANONYMOUS` passports; audit IP from the `cip` claim; random `kid` for ephemeral keys; `ApiKeyFormat` + `ApiKeyMode` moved to `paystream-common` |
+| Ops | Actuator on a separate management port **8180** (never public); Prometheus target; `make run-gateway`, `make e2e`; `scripts/e2e/phase-02.sh` |
+
+### 14.2 Changes from the design (and why)
+
+| Design said | Implemented | Why |
+|---|---|---|
+| Wrap Spring Cloud Gateway's `RedisRateLimiter`, 5/min as "1 token/s, cost 12, capacity 120" | Own 20-line Lua token bucket with a **fractional** refill rate (5/min = 0.0833 tokens/s) and Redis server time | Using `RedisRateLimiter` outside its own filter needs internal wiring; the stock script can't express rates below 1/s without the cost trick. Same algorithm, simpler config (`capacity`, `refill-tokens`, `refill-period`) |
+| L1 keyed by prefix + a separate negative cache keyed by full-key hash | **One** L1 cache keyed by `SHA-256(full key)` holding valid and invalid entries, with per-entry expiry | Single-flight must group requests for the *same key*, not the same prefix: otherwise one request with a wrong secret would make the concurrent correct requests fail too. Revocation evicts by scanning for the prefix (rare, cheap) |
+| L2 hit with a different verifier → ask merchant-service | → **rejected without a call** | The prefix is unique per key, so a different verifier can only mean a wrong secret. Stops "real prefix + garbage" floods at Redis |
+| Revocation evicts L1 only | Evicts L1 **and** deletes L2 again | Closes the race where a verify that started before the revoke committed re-writes the old L2 entry after merchant-service's `DEL` |
+| Actuator on the gateway port | Separate management port 8180 | `/actuator/**` must never be reachable through the public port, not even by mistake |
+
+**Known limitations, accepted for now**
+
+- A user token whose JWKS can't be fetched (merchant-service down *and* keys not cached yet) gets 401, not 503. Nimbus reports both cases as the same exception type.
+- `cip` is the TCP peer. Correct for Compose and a single EC2 host; behind a load balancer, trusted forwarded headers are configured in Phase 17.
+- Flood of distinct checksum-valid fake keys: one verify call each (§13.5). Phase 11.
+
+### 14.3 Evidence
+
+| Check | Result |
+|---|---|
+| `./mvnw clean verify` (whole repo) | ✅ **121 tests**: common 29, web-starter 9, merchant-service 18 unit + 43 IT, api-gateway 6 unit + 16 IT |
+| Bad checksum | ✅ 401, **zero** calls to merchant-service |
+| 5 requests with one valid key | ✅ 1 verify call (cache) |
+| Real prefix + forged secret (checksum-valid) | ✅ 401 from the L2 verifier, no verify call, real key unaffected |
+| Revocation via pub/sub (IT) | ✅ rejected in < 2 s |
+| merchant-service down | ✅ uncached key → 503; cached key keeps working; outage not cached as "invalid" |
+| Rotated key with expiry | ✅ rejected at its expiry even while cached |
+| Login burst | ✅ exactly 10 allowed, then 429 problem+json with `Retry-After` |
+| E2E `scripts/e2e/phase-02.sh` on Compose, both services (`local` profile) | ✅ 14/14: register → login → dashboard → create key → call with key → key can't create keys → `/internal` 404 → revoke → **rejected after 38 ms** → audit shows revocation and client IP |
+| Gateway restart (new ephemeral key) | ✅ merchant-service accepted new passports immediately (new `kid` → JWKS refetch) |
