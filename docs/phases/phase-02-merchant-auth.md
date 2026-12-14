@@ -593,3 +593,96 @@ Password vs key hashing (salt vs pepper, entropy) · JWT anatomy and why `alg: n
 | Refresh-token reuse | ✅ replaying a used token revokes the whole family, including the newest token |
 | Revocation broadcast | ✅ `DEL` of the cache key and a pub/sub message received by a subscriber |
 | Docker Compose run (`local` profile) | ✅ readiness UP; Flyway V1–V5 `installed_by = merchant_migrator`; register + login + JWKS work as `merchant_app`; Redis with password |
+
+---
+
+## 13. PR 2b design: api-gateway
+
+Builds on §2–§6 (approved). This section fixes the remaining detail before code. Status: **awaiting review** (decisions P2b-1..6 below).
+
+### 13.1 Request pipeline
+
+```mermaid
+flowchart TB
+    IN["Incoming request :8080"] --> RID["1 RequestIdFilter<br/>accept a valid X-Request-Id or create req_..."]
+    RID --> SAN["2 HeaderSanitizer<br/>drop X-Paystream-*, X-Forwarded-*"]
+    SAN --> ROUTE{"3 route match?"}
+    ROUTE -->|"no route (incl. /internal/**, /actuator/**)"| NF["404 problem+json"]
+    ROUTE -->|"public route"| ANON["4a identity = ANONYMOUS"]
+    ROUTE -->|"protected route"| CRED{"4b Bearer token?"}
+    CRED -->|"ps_test_ / ps_live_"| KEY["API key: format + checksum,<br/>L1 Caffeine, L2 Redis, else verify call"]
+    CRED -->|"JWT"| JWT["user token: ES256 via merchant JWKS,<br/>iss/aud/exp"]
+    CRED -->|"none / invalid"| U401["401 problem+json"]
+    KEY --> RL
+    JWT --> RL
+    ANON --> RL["5 rate limit (Redis token bucket)<br/>key: IP, user or merchant"]
+    RL -->|"bucket empty"| R429["429 problem+json + Retry-After"]
+    RL --> PASS["6 mint passport (60 s, ES256)<br/>replaces Authorization"]
+    PASS --> SVC["merchant-service (later: payment-service, ...)"]
+```
+
+Every forwarded request carries a passport, **including anonymous ones** (P2b-1). The passport is the only identity a service trusts, and its `cip` claim is the only client IP it trusts.
+
+### 13.2 Routes
+
+| Route | Methods | Identity | Rate-limit key | Limit |
+|---|---|---|---|---|
+| `/v1/merchants` | POST | anonymous | client IP | 5/min, burst 10 |
+| `/v1/auth/**` | POST | anonymous | client IP | 5/min, burst 10 |
+| `/v1/merchants/me/**`, `/v1/api-keys/**`, `/v1/audit-events/**` | any | user **or** API key | user id / merchant id | 20/s, burst 40 |
+| `/.well-known/passport-jwks.json` | GET | served by the gateway itself | — | — |
+| anything else (incl. `/internal/**`, `/actuator/**` of services) | — | — | — | **404** |
+
+The gateway authenticates whichever credential it gets; it does **not** decide "API keys can't manage keys". That rule is enforced in merchant-service (§6.5), so a gateway misconfiguration can't open it up.
+
+**How 5/min fits a token bucket that counts per second:** Spring Cloud Gateway's `RedisRateLimiter` refills a whole number of tokens per second. 5/min is 1 token every 12 s, which it can't express directly. So: refill 1 token/s, each request costs 12 tokens, bucket capacity 120. Sustained: 1 request per 12 s = 5/min. Burst: 120 / 12 = 10.
+
+### 13.3 API-key cache entry
+
+| Field | Source |
+|---|---|
+| `verifier` | `SHA-256(full presented key)`, computed by the gateway after merchant-service said "valid" |
+| `key_id`, `merchant_id`, `mode`, `expires_at` | verify response |
+
+- **L1** Caffeine `AsyncCache` keyed by prefix: TTL 10 s, max 100k entries. Concurrent misses for one prefix share **one** load (single-flight), so a cold start doesn't send 500 identical verify calls.
+- **L2** Redis hash `apikey:<prefix>`: TTL = min(5 min, time until `expires_at`).
+- Every hit re-checks: `MessageDigest.isEqual(SHA-256(presented), verifier)` and `expires_at > now`.
+- **Negative cache** (P2b-4): Caffeine keyed by `SHA-256(full key)`, 30 s. A repeated bad key costs merchant-service one call, not one per request. Keyed by the full key, **not** the prefix: otherwise an attacker sending `<real prefix>_<garbage>` would get the real merchant's key blocked.
+- Revocation listener: subscribes to `apikey-revocations` and evicts L1 for the prefix (L2 was already deleted by merchant-service).
+
+### 13.4 Changes to merchant-service in 2b
+
+| Change | Why |
+|---|---|
+| `ApiKeyFormat` and the key mode enum move to `paystream-common` (P2b-2) | The gateway checks the checksum too. One implementation, or the two could disagree about what a valid key looks like |
+| Passport `typ: ANONYMOUS` accepted on public endpoints; `cip` claim feeds the audit `ip_address` (P2b-1) | Login failures are the audit events where the real client IP matters most |
+| Ephemeral signing keys get a random `kid` | With a fixed `kid` ("ephemeral"), a restarted gateway signs with a new key under the old `kid`. merchant-service would keep using its cached old key and reject every passport for up to 5 min. A new `kid` makes it refetch the JWKS immediately |
+
+### 13.5 Failure scenarios (gateway)
+
+| Scenario | Behaviour |
+|---|---|
+| merchant-service down | Cached keys keep working (≤ 5 min). Uncached keys and login → `503`. User JWTs still verify while the JWKS is cached |
+| Redis down | L1 + direct verification (correct, slower). Rate limiting **fails open**, counted in a metric `paystream_ratelimit_fail_open_total` |
+| Gateway restart | L1 empty, L2 still warm: no verify storm |
+| Flood of distinct, checksum-valid fake keys | Each costs one verify call (CRC32 is public, so the checksum doesn't stop a deliberate attacker). Accepted risk for now; Phase 11 adds per-IP throttling of failed authentications |
+| Passport signing key leaked | Rotate: new `kid` in the gateway JWKS, then remove the old one |
+
+### 13.6 Test plan
+
+| Level | Tests |
+|---|---|
+| Unit | Rate-limit cost arithmetic; cache entry TTL capping; verifier compare; header sanitizer |
+| Integration (Redis container + stub merchant-service built on the JDK `HttpServer`, P2b-5) | Valid key → downstream sees a passport, not the key; bad checksum → 401 with **zero** stub calls; valid prefix + wrong secret on a cache hit → 401; second request served from cache (one stub call); revocation message → next request re-verifies; user JWT → passport with roles; expired/foreign JWT → 401; spoofed `X-Paystream-*` stripped; `/internal/**` → 404; rate limit → 429 problem+json; merchant-service down → 503 for uncached keys |
+| End-to-end (P2b-6) | `scripts/e2e/phase-02.sh` against Compose + both services: register → login → create key → call with key → revoke → 401 within 2 s. Run and recorded as evidence; automated in CI in Phase 14 |
+
+### 13.7 Decisions (please review)
+
+| ID | Decision | Recommendation |
+|---|---|---|
+| **P2b-1** | Anonymous requests also get a passport (`typ: ANONYMOUS`, `cip`) | **Yes**: one trust model; the client IP is signed, not a spoofable header |
+| **P2b-2** | Move `ApiKeyFormat` to `paystream-common` | **Yes** |
+| **P2b-3** | A small own rate-limit filter around `RedisRateLimiter` instead of the stock filter | **Yes**: the stock one returns an empty 429 body; ours returns problem+json, `Retry-After` and counts fail-open |
+| **P2b-4** | Negative cache, 30 s, keyed by full-key hash | **Yes** |
+| **P2b-5** | Stub merchant-service in tests with the JDK `HttpServer` (no WireMock) | **Yes**: no new dependency for ~40 lines of stub |
+| **P2b-6** | End-to-end check as a script now, in CI in Phase 14 | **Yes** |
