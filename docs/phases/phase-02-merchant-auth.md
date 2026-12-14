@@ -731,5 +731,5 @@ The gateway authenticates whichever credential it gets; it does **not** decide "
 | merchant-service down | ✅ uncached key → 503; cached key keeps working; outage not cached as "invalid" |
 | Rotated key with expiry | ✅ rejected at its expiry even while cached |
 | Login burst | ✅ exactly 10 allowed, then 429 problem+json with `Retry-After` |
-| E2E `scripts/e2e/phase-02.sh` on Compose, both services (`local` profile) | ✅ 14/14: register → login → dashboard → create key → call with key → key can't create keys → `/internal` 404 → revoke → **rejected after 38 ms** → audit shows revocation and client IP |
+| E2E `scripts/e2e/phase-02.sh` on Compose, both services (`local` profile) | ✅ 13/13: register → login → dashboard → create key → call with key → key can't create keys → `/internal` 404 → revoke → **rejected after 38 ms** → audit shows revocation and client IP |
 | Gateway restart (new ephemeral key) | ✅ merchant-service accepted new passports immediately (new `kid` → JWKS refetch) |

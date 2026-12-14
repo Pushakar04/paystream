@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | DESIGN: awaiting review (decisions in §11) |
+| **Status** | DESIGN approved (P3-1..8). **3a** implemented, awaiting PR review · 3b not started |
 | **Branch** | `phase/03-payment-core` |
 | **Blueprint sections** | §7.2–7.4 (API), §8.1–8.2 (payment_db), §11.1 (state machine) |
 | **Exit criteria (blueprint §19.2)** | State-machine unit tests cover every legal **and** illegal transition; repository ITs run on real MySQL |
@@ -523,3 +523,43 @@ Money representation (floating point, minor units, currency exponents) · value 
 | **P3-6** | Schema deviations from the blueprint (added columns, only the indexes Phase 3 queries use, status `CHECK`) | **Yes** (§4) |
 | **P3-7** | Dashboard users: read-only (`GET`) in Phase 3; create/cancel via API key only | **Yes** |
 | **P3-8** | Two PRs: 3a (starter refactor) then 3b (payment-service) | **Yes**. A pure refactor reviews fast; mixing it with features hides regressions |
+
+---
+
+## 12. Implementation notes (PR 3a: paystream-security-starter)
+
+### 12.1 What was built
+
+- **`libs/paystream-security-starter`** (package `com.paystream.security`):
+  - `Caller`, with `requireUser()` / `requireApiKey()`;
+  - `PassportAuthenticationConverter`;
+  - `PassportClaims` (the claim names and `KNOWN_ROLES`);
+  - `PassportProperties`;
+  - `PublicEndpoints`;
+  - `SecurityProblemResponses`;
+  - `PassportSecurityAutoConfiguration`. It's ordered before Spring Boot's servlet-security, user-details, management-security and resource-server auto-configurations, so theirs back off.
+- **merchant-service:**
+  - Its passport classes are deleted. `SecurityConfig` now only declares `PublicEndpoints` and its own token, key and password beans.
+  - Role → permission rules moved from the old `Caller.can()` into `MerchantAccess`.
+- **`TestPassports`** moved to `paystream-test-support` (`com.paystream.test.passport`), so payment-service tests mint passports the same way.
+
+### 12.2 Changes from the design (and why)
+
+| Change | Why |
+|---|---|
+| `Caller.role` is a `String`, validated against `PassportClaims.KNOWN_ROLES` in the converter | A passport with an unknown role must still be a 401, as before. A merchant-service test (`RoleTest.roleNamesMatchThePassportContract`) keeps the two lists identical, so the role *names* are a shared contract while their *meaning* stays in merchant-service |
+| The default chain's `anyRequest()` needs `CALLER_USER`, `CALLER_API_KEY` or `CALLER_SERVICE` (it used to be `authenticated()`) | An ANONYMOUS passport on a protected endpoint is now refused by the filter (403 `FORBIDDEN`) instead of relying on each service's own check (merchant-service used to answer 403 `INSUFFICIENT_ROLE`). **Same status, different `code`**: the only visible change. Safer default for services that forget a check |
+| `PassportProperties` defaults: issuer `paystream-gateway`, audience `paystream-services`, clock skew 30 s | Every service would otherwise repeat the same three lines. The key source (`jwk-set-uri` or `public-jwk`) has no default: startup fails without exactly one |
+
+### 12.3 Evidence
+
+| Check | Result |
+|---|---|
+| `./mvnw clean verify` (whole repo) | ✅ 125 tests, 0 failures: common 29, web-starter 9, security-starter 6 unit + 7 IT, merchant 16 unit + 43 IT, gateway 6 unit + 16 IT |
+| merchant-service ITs after the refactor | ✅ all 43 unchanged and green (the "no behaviour change" proof) |
+| Starter with no `PublicEndpoints` | ✅ no passport → 401 problem+json with `WWW-Authenticate: Bearer`; ANONYMOUS → 403; USER/API_KEY → 200 with a `Caller`; `/internal/**` only for SERVICE; forged, expired, wrong-audience or wrong-issuer passports → 401; health open |
+| Misconfiguration | ✅ startup fails with "Set exactly one of …" for no key source and for both |
+| Spring Boot's default security backs off | ✅ no "generated security password" in any test log |
+| `scripts/e2e/phase-02.sh` on Compose with both services | ✅ 13/13; revoked key rejected after 40 ms |
+
+**Correction:** earlier Phase 2 docs said the E2E script had "14/14" checks. It has 13 (9 status checks + 4 content checks). All 13 passed then and pass now. Fixed in the Phase 2 doc and `PROGRESS.md`.
