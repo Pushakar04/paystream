@@ -2,6 +2,8 @@
 # values only satisfy the required placeholders.
 DB_HOST: replaced-by-service-connection
 DB_APP_PASSWORD: unused
+REDIS_HOST: replaced-by-service-connection
+REDIS_PASSWORD: ""
 spring:
   flyway:
     user: test
@@ -14,4 +16,7 @@ paystream:
   payments:
     sweeper:
       enabled: false   # tests drive ExpirySweeper directly, with their own "now"
+  idempotency:
+    purge:
+      enabled: false   # tests drive IdempotencyPurgeJob directly
   # security.passport.public-jwk is set per test run by AbstractPaymentIT (@DynamicPropertySource)

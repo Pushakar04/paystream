@@ -7,6 +7,9 @@ spring:
     password: ${DB_APP_PASSWORD:local-app-pw-change-me}
   flyway:
     password: ${DB_MIGRATOR_PASSWORD:local-migrator-pw-change-me}
+  data:
+    redis:
+      password: ${REDIS_PASSWORD:local-redis-pw-change-me}
 
 paystream:
   security:
@@ -16,6 +19,7 @@ paystream:
       jwk-set-uri: ${PASSPORT_JWKS_URI:http://localhost:8080/.well-known/passport-jwks.json}
 
 DB_HOST: localhost
+REDIS_HOST: localhost
 DB_SSL_MODE: PREFERRED
 
 logging:

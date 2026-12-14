@@ -63,7 +63,14 @@ public class ProblemDetailsExceptionHandler extends ResponseEntityExceptionHandl
         ProblemDetail problem =
                 ProblemDetail.forStatusAndDetail(
                         HttpStatus.valueOf(code.httpStatus()), ex.getMessage());
-        return ResponseEntity.status(code.httpStatus()).body(enrich(problem, code));
+        ResponseEntity.BodyBuilder response = ResponseEntity.status(code.httpStatus());
+        // Whole seconds, rounded up: "Retry-After: 0" would invite an immediate retry storm.
+        ex.retryAfter()
+                .ifPresent(d ->
+                        response.header(
+                                HttpHeaders.RETRY_AFTER,
+                                Long.toString(Math.max(1, (d.toMillis() + 999) / 1000))));
+        return response.body(enrich(problem, code));
     }
 
     @ExceptionHandler(Exception.class)

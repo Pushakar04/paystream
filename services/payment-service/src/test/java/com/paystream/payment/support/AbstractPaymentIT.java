@@ -3,15 +3,24 @@ package com.paystream.payment.support;
 import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
 import com.paystream.test.containers.MySqlContainerConfig;
+import com.paystream.test.containers.RedisContainerConfig;
 import com.paystream.test.passport.TestPassports;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -26,12 +35,12 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Base for payment-service integration tests: real MySQL (Testcontainers, READ COMMITTED like
- * production), the full HTTP and security stack on a random port, gateway passports from {@link
- * TestPassports}. One shared context: tests never assume an empty database, each uses fresh
+ * production) and Redis, the full HTTP and security stack on a random port, gateway passports from
+ * {@link TestPassports}. One shared context: tests never assume an empty database, each uses fresh
  * merchant ids.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@Import(MySqlContainerConfig.class)
+@Import({MySqlContainerConfig.class, RedisContainerConfig.class})
 @ActiveProfiles("it")
 public abstract class AbstractPaymentIT {
 
@@ -46,6 +55,26 @@ public abstract class AbstractPaymentIT {
 
     @LocalServerPort protected int port;
     @Autowired protected JdbcTemplate jdbc;
+    @Autowired protected MeterRegistry meters;
+
+    /** Total of {@code paystream.idempotency.requests} for one outcome so far (compare deltas). */
+    protected double outcome(String o) {
+        return meters.counter("paystream.idempotency.requests", "outcome", o).count();
+    }
+
+    protected int payments(Merchant m) {
+        return jdbc.queryForObject(
+                "SELECT COUNT(*) FROM payments WHERE merchant_id = ?",
+                Integer.class,
+                bytes(m.uuid()));
+    }
+
+    protected int records(Merchant m) {
+        return jdbc.queryForObject(
+                "SELECT COUNT(*) FROM idempotency_records WHERE merchant_id = ?",
+                Integer.class,
+                bytes(m.uuid()));
+    }
 
     public record Response(int status, JsonNode body, HttpResponse<String> raw) {
         public String header(String name) {
@@ -173,6 +202,30 @@ public abstract class AbstractPaymentIT {
             return new Response(r.statusCode(), parsed, r);
         } catch (Exception e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    /** Starts {@code n} copies of {@code request} at the same instant and waits for all. */
+    protected static List<Response> parallel(int n, Callable<Response> request) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(n);
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<Response>> futures = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                futures.add(
+                        pool.submit(() -> {
+                            start.await();
+                            return request.call();
+                        }));
+            }
+            start.countDown();
+            List<Response> responses = new ArrayList<>();
+            for (Future<Response> f : futures) {
+                responses.add(f.get());
+            }
+            return responses;
+        } finally {
+            pool.shutdownNow();
         }
     }
 }

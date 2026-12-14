@@ -85,6 +85,18 @@ public class IdempotencyRecordStore {
                 .update();
     }
 
+    /**
+     * Deletes up to {@code limit} records that expired before {@code now}, oldest first, via {@code
+     * idx_idem_expires}. A short statement: it never holds locks on more than one batch.
+     */
+    public int deleteExpired(Instant now, int limit) {
+        return jdbc.sql(
+                        "DELETE FROM idempotency_records WHERE expires_at < ?"
+                                + " ORDER BY expires_at LIMIT ?")
+                .params(utc(now), limit)
+                .update();
+    }
+
     private static LocalDateTime utc(Instant instant) {
         return LocalDateTime.ofInstant(instant, ZoneOffset.UTC);
     }

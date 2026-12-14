@@ -26,6 +26,14 @@ spring:
       connection-timeout: 2000 # fail fast (503) instead of queueing requests forever
       max-lifetime: 1800000
 
+  data:
+    redis:                     # idempotency fast path (Phase 4 design §2.7); MySQL is the guarantee
+      host: ${REDIS_HOST}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD}
+      timeout: 200ms           # slow Redis = no Redis: fall back to MySQL instead of waiting
+      connect-timeout: 200ms
+
   flyway:                      # DDL as a separate privileged user (ADR-0014)
     user: ${DB_MIGRATOR_USER:payment_migrator}
     password: ${DB_MIGRATOR_PASSWORD}
@@ -46,6 +54,13 @@ spring:
 paystream:
   idempotency:
     retention: 7d          # MySQL keeps a key this long; then it counts as new (blueprint §7.1)
+    lease-ttl: 60s         # Redis IN_PROGRESS lease; a crashed request frees its key after this
+    completed-ttl: 24h     # Redis remembers completed keys this long; MySQL remains the authority
+    purge:
+      enabled: true
+      interval: 1h
+      batch-size: 1000
+      max-batches-per-run: 50
   security:
     passport:
       jwk-set-uri: ${PASSPORT_JWKS_URI:}

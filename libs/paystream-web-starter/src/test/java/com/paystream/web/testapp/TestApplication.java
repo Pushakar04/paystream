@@ -5,6 +5,7 @@ import com.paystream.common.error.PaystreamException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Positive;
+import java.time.Duration;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -32,6 +33,12 @@ public class TestApplication {
         @GetMapping("/business-error")
         String businessError() {
             throw new PaystreamException(ErrorCode.PAYMENT_EXPIRED, "Payment expired at 10:45.");
+        }
+
+        @GetMapping("/in-progress")
+        String inProgress() {
+            throw PaystreamException.retryLater(
+                    ErrorCode.REQUEST_IN_PROGRESS, "Still working.", Duration.ofMillis(200));
         }
 
         @GetMapping("/bug")

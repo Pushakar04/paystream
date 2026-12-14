@@ -42,7 +42,7 @@ make run-payment    # terminal 2: payment-service on :8082
 make run-gateway    # terminal 3: api-gateway on :8080, the public entry point
 ```
 ```bash
-make e2e            # terminal 4: end-to-end check (merchant, API key, create/read/cancel payment)
+make e2e            # terminal 4: end-to-end check of idempotency, incl. a Redis outage
 ```
 
 Without `make` (e.g. Windows):
