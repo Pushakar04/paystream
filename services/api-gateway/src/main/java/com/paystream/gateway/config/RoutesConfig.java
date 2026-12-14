@@ -1,0 +1,66 @@
+package com.paystream.gateway.config;
+
+import org.springframework.cloud.gateway.route.RouteLocator;
+import org.springframework.cloud.gateway.route.builder.RouteLocatorBuilder;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+
+/**
+ * The public API surface. Anything not listed here gets 404: there is deliberately no catch-all
+ * route, so services' {@code /internal/**} and {@code /actuator/**} are unreachable from outside.
+ *
+ * <p>Each route carries two pieces of metadata read by the gateway filters:
+ *
+ * <ul>
+ *   <li>{@value #ACCESS}: {@value #PUBLIC} (no credential; an ANONYMOUS passport is sent) or
+ *       {@value #PROTECTED} (an API key or a user access token is required).
+ *   <li>{@value #RATE_LIMIT}: the name of a policy under {@code paystream.gateway.rate-limits}.
+ * </ul>
+ */
+@Configuration(proxyBeanMethods = false)
+public class RoutesConfig {
+
+    public static final String ACCESS = "access";
+    public static final String PUBLIC = "public";
+    public static final String PROTECTED = "protected";
+    public static final String RATE_LIMIT = "rate-limit";
+
+    @Bean
+    RouteLocator routes(RouteLocatorBuilder builder, GatewayProperties properties) {
+        String merchant = properties.merchantServiceUrl().toString();
+        return builder.routes()
+                .route(
+                        "merchant-register",
+                        r ->
+                                r.path("/v1/merchants")
+                                        .and()
+                                        .method(HttpMethod.POST)
+                                        .metadata(ACCESS, PUBLIC)
+                                        .metadata(RATE_LIMIT, "auth-ip")
+                                        .uri(merchant))
+                .route(
+                        "merchant-auth",
+                        r ->
+                                r.path("/v1/auth/**")
+                                        .and()
+                                        .method(HttpMethod.POST)
+                                        .metadata(ACCESS, PUBLIC)
+                                        .metadata(RATE_LIMIT, "auth-ip")
+                                        .uri(merchant))
+                .route(
+                        "merchant-dashboard",
+                        r ->
+                                r.path(
+                                                "/v1/merchants/me",
+                                                "/v1/merchants/me/**",
+                                                "/v1/api-keys",
+                                                "/v1/api-keys/**",
+                                                "/v1/audit-events",
+                                                "/v1/audit-events/**")
+                                        .metadata(ACCESS, PROTECTED)
+                                        .metadata(RATE_LIMIT, "dashboard")
+                                        .uri(merchant))
+                .build();
+    }
+}

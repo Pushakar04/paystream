@@ -1,0 +1,19 @@
+# Profile "local": IDE / mvn spring-boot:run against Docker Compose + merchant-service on :8081.
+# Local-only values matching deploy/docker-compose/.env.example.
+spring:
+  data:
+    redis:
+      password: ${REDIS_PASSWORD:local-redis-pw-change-me}
+
+paystream:
+  gateway:
+    passport:
+      allow-ephemeral-key: true     # passports die on restart; merchant-service refetches the JWKS
+
+MERCHANT_SERVICE_URL: http://localhost:8081
+REDIS_HOST: localhost
+
+logging:
+  structured:
+    format:
+      console: ""
