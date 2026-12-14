@@ -9,6 +9,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties("paystream.gateway")
 public record GatewayProperties(
         URI merchantServiceUrl,
+        URI paymentServiceUrl,
         Passport passport,
         UserToken userToken,
         ApiKeyCache apiKeyCache,

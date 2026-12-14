@@ -17,6 +17,7 @@ import com.paystream.gateway.support.AbstractGatewayIT;
 import com.paystream.gateway.support.StubMerchantService.KeyInfo;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class ApiKeyGatewayIT extends AbstractGatewayIT {
@@ -157,6 +158,32 @@ class ApiKeyGatewayIT extends AbstractGatewayIT {
         // An outage is not remembered as "invalid": once it's back, the key works.
         STUB.down = false;
         assertThat(get("/v1/api-keys", uncached).status()).isEqualTo(200);
+    }
+
+    @Test
+    void paymentsAreRoutedWithAPassportAndTheIdempotencyKeyIntact() throws Exception {
+        String merchant = PublicIds.newId(IdPrefix.MERCHANT);
+        String key = newKey(PublicIds.newId(IdPrefix.API_KEY), merchant, null);
+
+        Response created =
+                send(
+                        "POST",
+                        "/v1/payments",
+                        Map.of("Authorization", "Bearer " + key, "Idempotency-Key", "order-42"));
+        assertThat(created.status()).isEqualTo(200);
+        assertThat(created.body().path("path").asString()).isEqualTo("/v1/payments");
+        assertThat(created.forwarded("Idempotency-Key")).isEqualTo("order-42");
+        SignedJWT passport = SignedJWT.parse(created.forwarded("Authorization").substring(7));
+        assertThat(passport.getJWTClaimsSet().getStringClaim("mer")).isEqualTo(merchant);
+
+        Response cancel =
+                send("POST", "/v1/payments/pay_x/cancel", Map.of("Authorization", "Bearer " + key));
+        assertThat(cancel.body().path("path").asString()).isEqualTo("/v1/payments/pay_x/cancel");
+
+        // Protected: no credential never reaches payment-service.
+        assertThat(send("POST", "/v1/payments", Map.of()).status()).isEqualTo(401);
+        // Path matching is exact: a lookalike prefix is not routed.
+        assertThat(get("/v1/paymentsx", key).status()).isEqualTo(404);
     }
 
     private static String newKey(String keyId, String merchantId, Instant expiresAt) {

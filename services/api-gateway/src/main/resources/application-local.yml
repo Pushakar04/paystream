@@ -11,6 +11,7 @@ paystream:
       allow-ephemeral-key: true     # passports die on restart; merchant-service refetches the JWKS
 
 MERCHANT_SERVICE_URL: http://localhost:8081
+PAYMENT_SERVICE_URL: http://localhost:8082
 REDIS_HOST: localhost
 
 logging:
