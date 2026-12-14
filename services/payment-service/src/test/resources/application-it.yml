@@ -1,0 +1,17 @@
+# Profile "it" (integration tests). MySQL is wired to Testcontainers by @ServiceConnection; these
+# values only satisfy the required placeholders.
+DB_HOST: replaced-by-service-connection
+DB_APP_PASSWORD: unused
+spring:
+  flyway:
+    user: test
+    password: test
+  jpa:
+    properties:
+      hibernate.generate_statistics: true   # PaymentRepositoryIT counts collection loads
+
+paystream:
+  payments:
+    sweeper:
+      enabled: false   # tests drive ExpirySweeper directly, with their own "now"
+  # security.passport.public-jwk is set per test run by AbstractPaymentIT (@DynamicPropertySource)
