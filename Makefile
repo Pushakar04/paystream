@@ -3,7 +3,7 @@
 COMPOSE      = docker compose --project-directory deploy/docker-compose -f deploy/docker-compose/compose.yml
 COMPOSE_FULL = $(COMPOSE) -f deploy/docker-compose/compose.kafka-cluster.yml
 
-.PHONY: help up up-lite down reset ps logs build test fmt run-merchant run-gateway e2e
+.PHONY: help up up-lite down reset ps logs build test fmt run-merchant run-payment run-gateway e2e e2e-02
 
 help:           ## Show targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -39,9 +39,16 @@ run-merchant:   ## Run merchant-service against local infra
 	./mvnw -B -pl services/merchant-service -am -DskipTests install && \
 	java -jar services/merchant-service/target/merchant-service-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 
-run-gateway:    ## Run api-gateway against local infra (needs merchant-service on :8081)
+run-payment:    ## Run payment-service against local infra
+	./mvnw -B -pl services/payment-service -am -DskipTests install && \
+	java -jar services/payment-service/target/payment-service-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
+
+run-gateway:    ## Run api-gateway against local infra (needs merchant :8081, payment :8082)
 	./mvnw -B -pl services/api-gateway -am -DskipTests install && \
 	java -jar services/api-gateway/target/api-gateway-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 
-e2e:            ## End-to-end check of Phase 2 (infra + both services running)
+e2e:            ## End-to-end check of the latest phase (infra + all services running)
+	bash scripts/e2e/phase-03.sh
+
+e2e-02:         ## End-to-end check of Phase 2 only
 	bash scripts/e2e/phase-02.sh

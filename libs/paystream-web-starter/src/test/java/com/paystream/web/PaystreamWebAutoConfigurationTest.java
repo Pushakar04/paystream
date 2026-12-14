@@ -1,5 +1,6 @@
 package com.paystream.web;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
@@ -12,14 +13,20 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.paystream.web.testapp.TestApplication;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
-@SpringBootTest(classes = TestApplication.class)
+@SpringBootTest(
+        classes = TestApplication.class,
+        properties = "spring.jackson.deserialization.fail-on-unknown-properties=true")
 @AutoConfigureMockMvc
+@ExtendWith(OutputCaptureExtension.class)
 class PaystreamWebAutoConfigurationTest {
 
     @Autowired MockMvc mvc;
@@ -94,5 +101,43 @@ class PaystreamWebAutoConfigurationTest {
                 .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
                 .andExpect(content().string(not(containsString("hunter2"))))
                 .andExpect(content().string(not(containsString("IllegalStateException"))));
+    }
+
+    @Test
+    void unknownFieldIsNamedButItsValueIsNeverEchoed(CapturedOutput output) throws Exception {
+        mvc.perform(
+                        post("/things")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        "{\"merchantReference\":\"r\",\"amount\":5,"
+                                                + "\"cardNumber\":\"4242424242424242\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.errors[0].field").value("cardNumber"))
+                .andExpect(jsonPath("$.errors[0].message").value("is not a recognized field"))
+                .andExpect(content().string(not(containsString("4242"))));
+        assertThat(output.getAll()).doesNotContain("4242424242424242");
+    }
+
+    @Test
+    void wrongTypeIsNamed() throws Exception {
+        mvc.perform(
+                        post("/things")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"merchantReference\":\"r\",\"amount\":\"lots\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("amount"))
+                .andExpect(jsonPath("$.errors[0].message").value("has an invalid value"))
+                .andExpect(content().string(not(containsString("lots"))));
+    }
+
+    @Test
+    void rejectedValuesAreNotLogged(CapturedOutput output) throws Exception {
+        mvc.perform(
+                        post("/things")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"merchantReference\":\"\",\"amount\":-987654321}"))
+                .andExpect(status().isBadRequest());
+        assertThat(output.getAll()).contains("invalid fields").doesNotContain("-987654321");
     }
 }

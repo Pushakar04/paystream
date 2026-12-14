@@ -47,6 +47,7 @@ management:
 paystream:
   gateway:
     merchant-service-url: ${MERCHANT_SERVICE_URL}
+    payment-service-url: ${PAYMENT_SERVICE_URL}
     passport:
       issuer: paystream-gateway
       audience: paystream-services
@@ -71,6 +72,10 @@ paystream:
       dashboard:
         capacity: 40
         refill-tokens: 20
+        refill-period: 1s
+      payments:                 # per merchant (API keys) or per user. Laptop starting values,
+        capacity: 100           # not capacity claims: Phase 15 measures and tunes them.
+        refill-tokens: 50
         refill-period: 1s
 
 logging:

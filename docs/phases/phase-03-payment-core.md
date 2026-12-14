@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | DESIGN approved (P3-1..8). **3a** implemented, awaiting PR review · 3b not started |
+| **Status** | DESIGN approved (P3-1..8). **3a** merged (Pushakar04/paystream#14) · **3b** implemented, awaiting PR review |
 | **Branch** | `phase/03-payment-core` |
 | **Blueprint sections** | §7.2–7.4 (API), §8.1–8.2 (payment_db), §11.1 (state machine) |
 | **Exit criteria (blueprint §19.2)** | State-machine unit tests cover every legal **and** illegal transition; repository ITs run on real MySQL |
@@ -460,11 +460,11 @@ libs/paystream-security-starter/            (PR 3a)
   PassportAuthenticationConverter, Caller, SecurityProblemHandlers
 
 services/payment-service/                   (PR 3b)
-  api/            PaymentController, PaymentDtos, IdempotencyKeyHeader
-  application/    PaymentService, ExpirySweeper, PaymentProperties
+  api/            PaymentController, PaymentDtos, IdempotencyKeys, RequestBodyLimitFilter, WebConfig
+  application/    PaymentService, CreatePayment, ExpirySweeper, ExpirySweeperSchedule, PaymentProperties
   domain/         Money, Currency, Payment, PaymentStatus, PaymentStateMachine,
                   StatusChange, CaptureMethod, CancellationReason, Actor
-  infrastructure/ PaymentRepository (incl. native claim query), ClockConfig
+  infrastructure/ PaymentRepository (incl. native claim query), InfrastructureConfig (clock, strict JSON)
   resources/db/migration/V1__baseline.sql, V2__payments.sql
 
 services/api-gateway/   RoutesConfig + application.yml (route `payments`, policy `payments`)
@@ -485,7 +485,7 @@ scripts/e2e/phase-03.sh
 | IT (HTTP) | `PaymentApiIT`: validation matrix; idempotency header missing/malformed; auth matrix of §2.7 (other merchant 404, mode mismatch 403, user create 403, anonymous 403); unknown field `confirm` 400; card-number-looking token rejected | API contract |
 | IT | merchant-service suite unchanged after PR 3a | No behaviour change |
 | IT (gateway) | route + `payments` rate-limit policy | Edge wiring |
-| E2E | `scripts/e2e/phase-03.sh`: register → login → create key → create payment → get → cancel → cancel again 409 → test key reads live 403 | Whole path |
+| E2E | `scripts/e2e/phase-03.sh`: register → login → create key → create payment → get → cancel → cancel again 409 → another merchant gets 404 (see §13.2: live keys can't be created yet, so mode mismatch is covered by `PaymentApiIT`) | Whole path |
 
 ---
 
@@ -563,3 +563,56 @@ Money representation (floating point, minor units, currency exponents) · value 
 | `scripts/e2e/phase-02.sh` on Compose with both services | ✅ 13/13; revoked key rejected after 40 ms |
 
 **Correction:** earlier Phase 2 docs said the E2E script had "14/14" checks. It has 13 (9 status checks + 4 content checks). All 13 passed then and pass now. Fixed in the Phase 2 doc and `PROGRESS.md`.
+
+---
+
+## 13. Implementation notes (PR 3b: payment-service + gateway route)
+
+### 13.1 What was built
+
+- **`services/payment-service`** (port 8082, `payment_db`, Flyway as `payment_migrator`, runtime as `payment_app` with DML only):
+  - `V2__payments.sql`: `payments` with 8 `CHECK` constraints and `idx_pay_status_expires (status, expires_at)`; `payment_status_history` with an FK and an actor `CHECK`.
+  - **Domain:** `Money` (minor units, `addExact`, no negatives, no mixed currencies), `Currency` (exponents), `PaymentStatus` + `PaymentStateMachine` (21 legal transitions as data), `Payment` aggregate (`create`, `cancel`, `expire`; every transition appends a `StatusChange`), `@Version` optimistic locking.
+  - **Application:** `PaymentService` (create, get, cancel; one retry on an optimistic-lock conflict, then 409 `CONCURRENT_MODIFICATION`), `ExpirySweeper` (`FOR UPDATE SKIP LOCKED` batches) and `ExpirySweeperSchedule` (switchable with `paystream.payments.sweeper.enabled`).
+  - **API:** `POST /v1/payments`, `GET /v1/payments/{id}`, `POST /v1/payments/{id}/cancel`; `Idempotency-Key` required and validated; 16 KB body limit; metric `paystream_payments_transitions_total{to}`.
+- **api-gateway:** route `payments` (`/v1/payments`, `/v1/payments/**`, protected) to `PAYMENT_SERVICE_URL`, and rate-limit policy `payments` (100, 50 per second).
+- **web-starter:** unreadable request bodies now name the bad field (`errors[].field`) without echoing its value; 4xx logging never includes rejected values.
+- **Ops:** `make run-payment`, `make e2e` now runs Phase 3 (`make e2e-02` for Phase 2), Prometheus scrapes `:8082`, README updated.
+
+### 13.2 Changes from the design (and why)
+
+| Change | Why |
+|---|---|
+| Strict JSON for payment-service: unknown fields, `12.5`, `"125000"` and `1e3` for `amount` are all 400 | Jackson's defaults would silently round `12.5` to `12` or accept a string. For money, a silent conversion is a wrong charge. Unknown fields are refused so a client sending `confirm: true` today learns it does nothing |
+| web-starter: field-level errors for unreadable bodies; safe logging | Before, a type error gave only "body is not valid JSON". The value is never echoed or logged because the field might be a card number |
+| Token regex rejects any run of 13+ digits (`tok_4242424242424242` → 400) | A cheap guard against a merchant pasting a real card number into `token`. Neither the response nor the logs contain it (checked in `PaymentApiIT` and the E2E) |
+| `RequestBodyLimitFilter` (16 KB) instead of a Tomcat setting | Tomcat's `max-swallow-size`/`max-http-form-post-size` don't cover JSON bodies. The filter also counts chunked bodies without a `Content-Length` |
+| MySQL `CHECK` violations surface as `UncategorizedSQLException` (error 3819), not `DataIntegrityViolationException` | Spring's MySQL error-code table doesn't list 3819. Tests assert `DataAccessException` + the constraint name. In production such a violation is a bug, so the generic 500 is right |
+| History collection is a Hibernate "bag" (`List`, `mappedBy`, no order column) | Appending a `StatusChange` doesn't load the existing history. Proven in `PaymentRepositoryIT` with Hibernate statistics (0 collection loads), so a payment with 20 transitions doesn't read 20 rows to add a 21st |
+| E2E uses a second merchant instead of "test key reads live payment" | Live keys need `live_mode_enabled`, which has no API yet (P2-5). `MODE_MISMATCH` is covered by `PaymentApiIT` with a live passport |
+| No gateway IT for the `payments` rate-limit *numbers* | The limiter itself is tested in Phase 2; a test of the configured numbers would only restate the YAML. The new IT checks the route, the passport and that `Idempotency-Key` passes through the gateway unchanged |
+
+### 13.3 Evidence
+
+| Check | Result |
+|---|---|
+| `./mvnw clean spotless:check verify` (whole repo) | ✅ **346 tests**, 0 failures: common 29, web-starter 12, security-starter 6 + 7 IT, merchant 16 + 43 IT, **payment 183 unit + 27 IT**, gateway 6 + 17 IT |
+| Exit criterion 1: every legal **and** illegal transition | ✅ `PaymentStateMachineTest`: all 169 pairs; the 21 legal ones are written out independently of the production table |
+| Exit criterion 2: repository ITs on real MySQL | ✅ `PaymentRepositoryIT` (5) and `ExpirySweeperIT` (3) on MySQL 8.4 via Testcontainers |
+| Lost update | ✅ two overlapping transactions on one payment: the second commit fails with `ObjectOptimisticLockingFailureException`; history has exactly one entry from the winner |
+| Two sweepers in parallel (batch 5, 60 due payments) | ✅ every payment expired exactly once; `ExpirySweeperIT` repeated 3×, stable |
+| Cancel racing the sweeper | ✅ cancel blocks on the row lock, then gets 409 `INVALID_STATE_TRANSITION` naming `EXPIRED`; history is `CREATED → EXPIRED` only |
+| `scripts/e2e/phase-03.sh` (Compose MySQL + Redis, all three services, profile `local`) | ✅ **21/21** (15 status checks + 6 content checks) |
+| `scripts/e2e/phase-02.sh` on the same stack | ✅ 13/13 (revoked key rejected after 40 ms) |
+| Real database | ✅ history rows `null→CREATED` and `CREATED→CANCELLED` with actor `API_KEY`; `payment_app` has only `SELECT, INSERT, UPDATE, DELETE` on `payment_db` |
+| Logs | ✅ only expected 4xx at INFO; no card number, no rejected value |
+| gitleaks | ✅ no leaks |
+
+No performance figures: nothing here was load-tested (Phase 15).
+
+### 13.4 Known limitations (carried forward)
+
+- **Retried creates make duplicates** until Phase 4 deduplicates `Idempotency-Key`. Harmless while no money moves. **Phase 4 must merge before Phase 6 adds `confirm`.**
+- Currency list and amount limits are platform config, not per merchant, until merchant events arrive (Phase 5).
+- No list endpoint (`GET /v1/payments?…`): it needs cursor pagination and the reporting read model (Phase 12).
+

@@ -13,12 +13,15 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+import tools.jackson.databind.DatabindException;
+import tools.jackson.databind.exc.UnrecognizedPropertyException;
 
 /**
  * Turns every exception into an RFC 9457 {@code application/problem+json} response that follows
@@ -90,6 +93,44 @@ public class ProblemDetailsExceptionHandler extends ResponseEntityExceptionHandl
         return handleExceptionInternal(ex, problem, headers, status, request);
     }
 
+    /**
+     * Unparseable bodies. For a field-level problem (unknown field, wrong type) report the field,
+     * in the client's snake_case, but never the value: it could be anything the client pasted,
+     * including a card number.
+     */
+    @Override
+    protected ResponseEntity<Object> handleHttpMessageNotReadable(
+            HttpMessageNotReadableException ex,
+            HttpHeaders headers,
+            HttpStatusCode status,
+            WebRequest request) {
+        ProblemDetail problem;
+        DatabindException bind = findCause(ex, DatabindException.class);
+        String field = bind == null ? "" : fieldPath(bind);
+        if (!field.isEmpty()) {
+            boolean unknown = bind instanceof UnrecognizedPropertyException;
+            problem =
+                    ProblemDetail.forStatusAndDetail(
+                            HttpStatus.BAD_REQUEST, "One or more fields are invalid.");
+            problem.setProperty(
+                    "errors",
+                    List.of(
+                            Map.of(
+                                    "field",
+                                    field,
+                                    "message",
+                                    unknown
+                                            ? "is not a recognized field"
+                                            : "has an invalid value")));
+        } else {
+            problem =
+                    ProblemDetail.forStatusAndDetail(
+                            HttpStatus.BAD_REQUEST,
+                            "The request body is missing or not valid JSON.");
+        }
+        return handleExceptionInternal(ex, problem, headers, status, request);
+    }
+
     /** Single choke point every framework-generated problem passes through. */
     @Override
     protected ResponseEntity<Object> handleExceptionInternal(
@@ -106,11 +147,60 @@ public class ProblemDetailsExceptionHandler extends ResponseEntityExceptionHandl
                 log.error("Framework error {}", statusCode, ex);
                 problem.setDetail("An unexpected error occurred.");
             } else {
-                log.info("Request rejected with {}: {}", code, ex.getMessage());
+                log.info("Request rejected with {}: {}", code, safeDescription(ex));
             }
             enrich(problem, code);
         }
         return response;
+    }
+
+    /**
+     * What to log about a rejected request. Spring's messages for these two exceptions include the
+     * rejected <i>values</i> (a password, a pasted card number...), so only field names are logged.
+     */
+    static String safeDescription(Exception ex) {
+        if (ex instanceof MethodArgumentNotValidException invalid) {
+            return "invalid fields "
+                    + invalid.getBindingResult().getFieldErrors().stream()
+                            .map(e -> JsonNames.toSnakeCase(e.getField()))
+                            .distinct()
+                            .toList();
+        }
+        if (ex instanceof HttpMessageNotReadableException) {
+            DatabindException bind = findCause(ex, DatabindException.class);
+            return bind == null
+                    ? "unreadable body"
+                    : "unreadable body ("
+                            + bind.getClass().getSimpleName()
+                            + " at '"
+                            + fieldPath(bind)
+                            + "')";
+        }
+        return ex.getMessage();
+    }
+
+    private static String fieldPath(DatabindException ex) {
+        StringBuilder path = new StringBuilder();
+        for (DatabindException.Reference ref : ex.getPath()) {
+            if (ref.getPropertyName() != null) {
+                if (!path.isEmpty()) {
+                    path.append('.');
+                }
+                path.append(ref.getPropertyName());
+            } else if (ref.getIndex() >= 0) {
+                path.append('[').append(ref.getIndex()).append(']');
+            }
+        }
+        return path.toString();
+    }
+
+    private static <T extends Throwable> T findCause(Throwable t, Class<T> type) {
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            if (type.isInstance(c)) {
+                return type.cast(c);
+            }
+        }
+        return null;
     }
 
     private ProblemDetail enrich(ProblemDetail problem, ErrorCode code) {

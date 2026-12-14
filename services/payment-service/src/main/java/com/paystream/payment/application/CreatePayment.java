@@ -1,0 +1,15 @@
+package com.paystream.payment.application;
+
+import java.util.Map;
+
+/** A create request after HTTP-level validation; business rules are checked by PaymentService. */
+public record CreatePayment(
+        long amount,
+        String currency,
+        String captureMethod,
+        String paymentMethodType,
+        String paymentMethodToken,
+        String merchantReference,
+        String description,
+        String customerReference,
+        Map<String, String> metadata) {}

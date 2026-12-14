@@ -29,6 +29,7 @@ public class RoutesConfig {
     @Bean
     RouteLocator routes(RouteLocatorBuilder builder, GatewayProperties properties) {
         String merchant = properties.merchantServiceUrl().toString();
+        String payment = properties.paymentServiceUrl().toString();
         return builder.routes()
                 .route(
                         "merchant-register",
@@ -61,6 +62,13 @@ public class RoutesConfig {
                                         .metadata(ACCESS, PROTECTED)
                                         .metadata(RATE_LIMIT, "dashboard")
                                         .uri(merchant))
+                .route(
+                        "payments",
+                        r ->
+                                r.path("/v1/payments", "/v1/payments/**")
+                                        .metadata(ACCESS, PROTECTED)
+                                        .metadata(RATE_LIMIT, "payments")
+                                        .uri(payment))
                 .build();
     }
 }

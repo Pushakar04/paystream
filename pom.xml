@@ -36,6 +36,7 @@
         <module>libs/paystream-security-starter</module>
         <module>libs/paystream-test-support</module>
         <module>services/merchant-service</module>
+        <module>services/payment-service</module>
         <module>services/api-gateway</module>
     </modules>
 
