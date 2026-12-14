@@ -34,6 +34,37 @@ spring:
       timeout: 200ms           # slow Redis = no Redis: fall back to MySQL instead of waiting
       connect-timeout: 200ms
 
+  # Kafka (Phase 5, design §5). Producer and consumer settings are part of the delivery contract:
+  # change them only with the design doc. Values are bytes produced by EventCodec (event-contracts),
+  # never Spring's JSON (de)serializer: no __TypeId__ headers (decision P5-9).
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
+    client-id: ${spring.application.name}
+    producer:
+      acks: all                # counted only when every in-sync replica has it
+      compression-type: lz4    # cheap CPU, JSON compresses well (not benchmarked)
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      properties:
+        enable.idempotence: true                  # broker drops duplicates from producer retries
+        max.in.flight.requests.per.connection: 5  # the most that keeps per-partition order with idempotence
+        linger.ms: 5
+    consumer:
+      enable-auto-commit: false      # commit the offset AFTER the DB transaction commits
+      auto-offset-reset: earliest    # a new group must not silently skip existing events
+      isolation-level: read-committed
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+    listener:
+      ack-mode: record
+    admin:
+      # Topic provisioning must never block startup for long: nothing in a request path needs
+      # Kafka yet. If the broker is down, KafkaAdmin logs an error and the service starts anyway.
+      fail-fast: false
+      operation-timeout: 5s
+      close-timeout: 2s
+      modify-topic-configs: false    # never change an existing topic's config from application code
+
   flyway:                      # DDL as a separate privileged user (ADR-0014)
     user: ${DB_MIGRATOR_USER:payment_migrator}
     password: ${DB_MIGRATOR_PASSWORD}
@@ -52,6 +83,15 @@ spring:
     # infrastructure/JsonConfig: some of it has no property.
 
 paystream:
+  kafka:
+    # Create this service's topics at startup (decision P5-8). true locally; false in AWS, where
+    # IaC creates the same TopicSpecs (Phase 17) and the app has no topic-create rights.
+    provision-topics: ${KAFKA_PROVISION_TOPICS:false}
+    topics:
+      # Empty = the broker's default.replication.factor / min.insync.replicas (Compose: 1/1 lite,
+      # 3/2 full). Set explicitly wherever the broker defaults can't be trusted.
+      replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:}
+      min-insync-replicas: ${KAFKA_TOPIC_MIN_INSYNC_REPLICAS:}
   idempotency:
     retention: 7d          # MySQL keeps a key this long; then it counts as new (blueprint §7.1)
     lease-ttl: 60s         # Redis IN_PROGRESS lease; a crashed request frees its key after this
