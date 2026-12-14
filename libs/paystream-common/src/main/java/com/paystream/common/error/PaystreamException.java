@@ -1,6 +1,8 @@
 package com.paystream.common.error;
 
+import java.time.Duration;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Base class for expected, client-facing errors. The web layer turns it into an RFC 9457 problem
@@ -29,5 +31,25 @@ public class PaystreamException extends RuntimeException {
 
     public ErrorCode errorCode() {
         return errorCode;
+    }
+
+    /**
+     * When the client may usefully retry, sent as the {@code Retry-After} header (e.g. {@code 409
+     * REQUEST_IN_PROGRESS}). Empty by default: most errors don't go away by waiting.
+     */
+    public Optional<Duration> retryAfter() {
+        return Optional.empty();
+    }
+
+    /** A {@link PaystreamException} the client should retry after {@code retryAfter}. */
+    public static PaystreamException retryLater(
+            ErrorCode errorCode, String detail, Duration retryAfter) {
+        Objects.requireNonNull(retryAfter, "retryAfter");
+        return new PaystreamException(errorCode, detail) {
+            @Override
+            public Optional<Duration> retryAfter() {
+                return Optional.of(retryAfter);
+            }
+        };
     }
 }

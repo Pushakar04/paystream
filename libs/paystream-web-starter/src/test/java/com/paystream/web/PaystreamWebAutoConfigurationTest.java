@@ -51,6 +51,15 @@ class PaystreamWebAutoConfigurationTest {
     }
 
     @Test
+    void retryLaterErrorsCarryRetryAfterInWholeSecondsRoundedUp() throws Exception {
+        mvc.perform(get("/in-progress"))
+                .andExpect(status().isConflict())
+                .andExpect(header().string("Retry-After", "1"))
+                .andExpect(jsonPath("$.code").value("REQUEST_IN_PROGRESS"));
+        mvc.perform(get("/business-error")).andExpect(header().doesNotExist("Retry-After"));
+    }
+
+    @Test
     void businessErrorBecomesProblemJson() throws Exception {
         mvc.perform(get("/business-error"))
                 .andExpect(status().isUnprocessableContent())
