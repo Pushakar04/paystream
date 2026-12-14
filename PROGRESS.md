@@ -8,8 +8,8 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done (tested + documented)
 | 1 | Project setup & foundation | ✅ merged, tagged `phase-01` | ✅ local (30 tests, Compose healthy, broker-kill test) | ✅ `docs/phases/phase-01-foundation.md` |
 | 2 | Merchant & authentication | ✅ merged, tagged `phase-02` | ✅ local: 121 tests, E2E 13/13 (revocation in 38 ms) | ✅ `docs/phases/phase-02-merchant-auth.md`, `docs/learning/phase-02-concepts.md` |
 | 3 | Payment service & DB design | ✅ merged, tagged `phase-03` | ✅ local: 346 tests (169-pair state-machine test, MySQL repository + sweeper ITs), E2E 21/21, Phase 2 E2E 13/13 | ✅ `docs/phases/phase-03-payment-core.md`, `docs/learning/phase-03-concepts.md` |
-| 4 | Redis-based idempotency | 🟨 4a merged; 4b in review | ✅ local: 392 tests; 50 parallel identical creates → 1 payment (Redis up, and Redis paused); E2E 19/19 incl. Redis stopped | ✅ `docs/phases/phase-04-idempotency.md`, `docs/learning/phase-04-concepts.md` |
-| 5 | Kafka integration & event contracts | ⬜ | ⬜ | ⬜ |
+| 4 | Redis-based idempotency | ✅ merged (#16, #17); tag `phase-04` pending | ✅ local: 392 tests; 50 parallel identical creates → 1 payment (Redis up, and Redis paused); E2E 19/19 incl. Redis stopped | ✅ `docs/phases/phase-04-idempotency.md`, `docs/learning/phase-04-concepts.md` |
+| 5 | Kafka integration & event contracts | 🟨 design in review (P5-1..11) | ⬜ | 🟨 `docs/phases/phase-05-kafka-contracts.md` |
 | 6 | Authorization & saga orchestration | ⬜ | ⬜ | ⬜ |
 | 7 | Double-entry ledger | ⬜ | ⬜ | ⬜ |
 | 8 | Transactional outbox & reliable consumers | ⬜ | ⬜ | ⬜ |

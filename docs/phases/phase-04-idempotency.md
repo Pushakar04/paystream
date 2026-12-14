@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | DESIGN approved (P4-1..9). **4a** merged (Pushakar04/paystream#16) · **4b** implemented, awaiting PR review |
+| **Status** | DESIGN approved (P4-1..9). **DONE.** **4a** merged (Pushakar04/paystream#16) · **4b** merged (Pushakar04/paystream#17) |
 | **Branch** | `phase/04-idempotency` |
 | **Blueprint sections** | §7.4 (error model), §8 (`idempotency_records`), §10.1–10.2 (Redis use, algorithm), §12.2 (sequence) |
 | **Exit criteria (blueprint §19.2)** | Concurrency test: **50 parallel identical requests → exactly 1 payment**; **Redis-killed test still correct** |
