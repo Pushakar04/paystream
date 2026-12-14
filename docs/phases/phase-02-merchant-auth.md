@@ -107,7 +107,7 @@ The simpler alternative (signed `X-Merchant-Id` headers) is compared in decision
 | **HMAC-SHA256 + pepper for API keys** | Fast (every request), and safe because the keys are high-entropy. The pepper (a server secret, not in the DB) means a stolen DB alone can't even confirm a guessed key | BCrypt: slow, salted (no lookup by hash) |
 | **Redis token bucket** (SCG `RedisRateLimiter`) | Atomic Lua script shared by all gateway instances; allows bursts | In-memory limiter: each instance has its own count, so N instances allow N× the limit |
 | **Caffeine** (in-process cache) in the gateway | Microsecond lookups for hot keys; shields Redis | Redis only: a network hop per request |
-| **Redis pub/sub** for revocation broadcast | Instant fan-out to every gateway instance, already in our stack | Kafka `api_key.revoked`: added in Phase 5 for durability |
+| **Redis pub/sub** for revocation broadcast | Instant fan-out to every gateway instance, already in our stack | Kafka `api_key.revoked`: added in Phase 6 (outbox) for durability |
 
 ---
 
@@ -456,7 +456,7 @@ sequenceDiagram
 | Redis DEL failed | merchant-service retries 3×, then answers `503` and logs an alert. The revoke is committed in the DB, so the merchant retries the call (idempotent) |
 | Redis completely down | Gateways can't read Redis either, so every local miss goes to merchant-service (DB = truth): ≤ 10 s |
 
-Phase 5 adds a durable Kafka `api_key.revoked` event on top (pub/sub is fire-and-forget).
+Phase 6 adds a durable Kafka `api_key.revoked` event on top, published through the outbox (pub/sub is fire-and-forget).
 
 ### 6.5 Authorization matrix (enforced in the services, not only the gateway)
 
@@ -520,7 +520,7 @@ Gateway: `ApiKeyAuthenticationFilter`, `UserTokenAuthenticationFilter`, `ApiKeyC
 |---|---|---|
 | merchant-service down | Cached keys keep working (≤ 5 min); new/unknown keys → 503; login unavailable | Payments keep flowing for existing integrations. Blast radius limited |
 | Redis down | Gateway: local cache + direct verification; rate limiting fails open | Correct but slower; abuse risk accepted, with a Phase 11 local fallback |
-| Revocation broadcast lost | Local TTL bounds exposure to 10 s | Kafka durability in Phase 5 |
+| Revocation broadcast lost | Local TTL bounds exposure to 10 s | Kafka durability via the outbox in Phase 6 |
 | Clock skew between hosts | JWT validation allows 30 s skew | NTP on all hosts (AWS time sync) |
 | Signing key compromised | Rotate: publish a new `kid` in the JWKS, then remove the old one | JWKS supports multiple keys at once |
 | Pepper rotation | `pepper_version` on each key; verify with the matching pepper; re-hash on rotation | No forced key reissue |
@@ -717,7 +717,7 @@ The gateway authenticates whichever credential it gets; it does **not** decide "
 - A user token whose JWKS can't be fetched (merchant-service down *and* keys not cached yet) gets 401, not 503. Nimbus reports both cases as the same exception type.
 - `cip` is the TCP peer. Correct for Compose and a single EC2 host; behind a load balancer, trusted forwarded headers are configured in Phase 17.
 - Flood of distinct checksum-valid fake keys: one verify call each (§13.5). Phase 11.
-- Revocation is a dual write (MySQL, then Redis) without a durable retry. If merchant-service can't reach Redis while Redis itself keeps its data (a network blip), the revoke commits, `DEL` fails three times, and the caller gets 503. Gateways may then accept the revoked key from the stale L2 entry for up to `shared-ttl` (5 min). Mitigation today: the 503 is honest and revoking again is idempotent and re-runs the invalidation. Fix: transactional outbox in Phase 5. Found while reviewing the Phase 2b self-check.
+- Revocation is a dual write (MySQL, then Redis) without a durable retry. If merchant-service can't reach Redis while Redis itself keeps its data (a network blip), the revoke commits, `DEL` fails three times, and the caller gets 503. Gateways may then accept the revoked key from the stale L2 entry for up to `shared-ttl` (5 min). Mitigation today: the 503 is honest and revoking again is idempotent and re-runs the invalidation. Fix: transactional outbox in Phase 6 (moved from Phase 5 by decision P5-10). Found while reviewing the Phase 2b self-check.
 
 ### 14.3 Evidence
 

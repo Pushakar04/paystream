@@ -881,7 +881,7 @@ erDiagram
 | `paystream.authorization.replies.v1` | `payment_id` | 12 / 48 | authorization-service | payment-service, reconciliation | 7 d |
 | `paystream.ledger.events.v1` | `payment_id` | 6 / 24 | ledger-service | payment-service (saga completion), reporting | 7 d |
 | `paystream.reconciliation.events.v1` | `payment_id` | 3 / 12 | reconciliation-service | payment-service, reporting | 7 d |
-| `paystream.merchant.events.v1` | `merchant_id` | 3 / 12 | merchant-service | api-gateway, reporting | compacted + 7 d |
+| `paystream.merchant.events.v1` | `merchant_id` | 3 / 12 | merchant-service | api-gateway, reporting | 7 d (delete, **not** compacted: Phase 5 §2.7) |
 | `<topic>.<group>.retry-{n}` | same | same as source | Spring Kafka retry | same group | 1 d |
 | `<topic>.<group>.dlt` | same | same as source | Spring Kafka | ops tooling | 30 d |
 
@@ -893,17 +893,17 @@ erDiagram
 
 ```json
 {
-  "event_id": "0193b6c4-7a1e-7c3d-9a51-2f0c8e7d1b42",
+  "event_id": "evt_01JF3Z9A6M2K7V9T1B6X5N0C3R",
   "event_type": "payment.captured",
   "event_version": 1,
   "aggregate_type": "payment",
-  "aggregate_id": "0193b6c4-6f00-7a10-8b11-5d2e9c0a7f33",
+  "aggregate_id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R",
   "aggregate_version": 5,
-  "merchant_id": "0193a1...",
+  "merchant_id": "mer_01JF2A1B2C3D4E5F6G7H8J9K0M",
   "occurred_at": "2026-12-13T10:15:31.402Z",
   "producer": "payment-service",
   "correlation_id": "req_01JF3Z...",
-  "causation_id": "0193b6c4-79ff-...",
+  "causation_id": "evt_01JF3Z99ZZ0K7V9T1B6X5N0C3R",
   "livemode": false,
   "data": {
     "payment_id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R",
@@ -915,6 +915,7 @@ erDiagram
   }
 }
 ```
+- IDs are **public IDs** (`evt_`, `pay_`, `mer_`, `key_`), the same strings merchants and logs use (Phase 5, P5-4). `occurred_at` always has exactly 3 fractional digits, UTC. Full contract: `libs/paystream-event-contracts`.
 - `event_id`: the consumer dedupe key (inbox table).
 - `aggregate_version`: a monotonically increasing per-payment sequence. Consumers that keep state (reporting, recon) **ignore events with a version ≤ the one they have already applied**. This handles out-of-order delivery across retries and replays.
 - `correlation_id` / `causation_id`: reconstruct the full causal chain of a saga.
@@ -1732,9 +1733,9 @@ Each phase delivers the 11 items you specified (problem, design, diagram, tech c
 | 3 | Payment service & DB | Payment aggregate, `Money`, state machine, Flyway schema, create/get/cancel APIs | State-machine unit tests cover every legal and illegal transition; repository ITs on real MySQL |
 | 4 | Idempotency | Redis + DB idempotency, fingerprinting, replay | Concurrency test: 50 parallel identical requests → exactly 1 payment; Redis-killed test still correct |
 | 5 | Kafka & contracts | `event-contracts`, topic provisioning, producer/consumer config, envelope, contract tests | Round-trip and schema-compat tests pass |
-| 6 | Authorization & saga | acquirer-simulator, authorization-service, orchestrator, saga table, timeout sweeper | E2E: success, decline, timeout→UNKNOWN→inquiry resolves; duplicate/out-of-order reply tests |
-| 7 | Ledger | Accounts, posting engine, balances, invariant job | Property-based test: random postings always balance; duplicate events post once |
-| 8 | Outbox & reliable consumers | outbox-starter relay (SKIP LOCKED, batching), inbox-starter, retry topics, DLT | Chaos test: kill service after commit → event still delivered; Kafka-down test |
+| 6 | Outbox & reliable consumers | outbox-starter relay (SKIP LOCKED, batching), inbox-starter, retry topics, DLT. First producers: merchant-service (`api_key.revoked`, `merchant.registered`), payment-service (`payment.*`). First consumers: api-gateway (durable revocation), payment-service (merchant settings) | Chaos test: kill service after commit → event still delivered; Kafka-down test |
+| 7 | Authorization & saga | acquirer-simulator, authorization-service, orchestrator, saga table, timeout sweeper | E2E: success, decline, timeout→UNKNOWN→inquiry resolves; duplicate/out-of-order reply tests |
+| 8 | Ledger | Accounts, posting engine, balances, invariant job | Property-based test: random postings always balance; duplicate events post once |
 | 9 | Refunds & reconciliation | Refund aggregate, concurrent refund safety, settlement-file ingestion, three-way match | Concurrent partial refunds never exceed captured; UNKNOWN auto-resolved from file |
 | 10 | Webhooks | Endpoint mgmt, signing, scheduler, backoff, SSRF guard, redelivery | Failing endpoint test follows the schedule; signature verification sample in README |
 | 11 | Reliability | Resilience4j tuning, bulkheads, load shedding, graceful shutdown | Fault-injection suite (Toxiproxy) passes |
@@ -1745,6 +1746,8 @@ Each phase delivers the 11 items you specified (problem, design, diagram, tech c
 | 16 | Docker & CI/CD | Hardened multi-stage images, multi-arch builds, full GitHub Actions pipeline | Push to main → images in ECR |
 | 17 | Cloud deployment | Terraform A (EC2) + B (ECS), HTTPS, backups, deploy + rollback runbook | Public demo URL; rollback performed once; restore drill performed once |
 | 18 | Monitoring, optimization, docs | Final dashboards, alerts, README, demo video, interview notes | A fresh developer can run it from the README alone |
+
+**Order change (Phase 5, decision P5-10).** The outbox and inbox were Phase 8, after the saga and the ledger. Both of those depend on reliable publishing; without an outbox the saga is a dual write on the money path (state committed, command never sent). They now come first: outbox 6, saga 7, ledger 8. Details: `docs/phases/phase-05-kafka-contracts.md` §2.9.
 
 ---
 

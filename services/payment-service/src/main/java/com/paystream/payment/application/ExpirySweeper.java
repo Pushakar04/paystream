@@ -17,7 +17,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>Safe with any number of instances: each batch is claimed with {@code FOR UPDATE SKIP LOCKED}
  * and expired in one transaction (Phase 3 design §2.4). A crash mid-batch rolls back and the next
  * run retries: expiry can be late, never lost or doubled. Correctness never depends on it running
- * on time: from Phase 6, {@code confirm} checks {@code expires_at} itself.
+ * on time: from Phase 7, {@code confirm} checks {@code expires_at} itself.
  */
 @Component
 public class ExpirySweeper {

@@ -183,7 +183,7 @@ class PaymentApiIT extends AbstractPaymentIT {
     @Test
     void unknownFieldsAreRejectedNotIgnored() {
         Merchant m = Merchant.random();
-        Response r = createPayment(m.testKey(), with("confirm", true)); // Phase 6, not yet
+        Response r = createPayment(m.testKey(), with("confirm", true)); // Phase 7, not yet
         assertThat(r.status()).isEqualTo(400);
         assertThat(r.body().path("errors").get(0).path("field").asString()).isEqualTo("confirm");
     }
