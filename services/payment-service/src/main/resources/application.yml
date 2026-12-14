@@ -44,6 +44,8 @@ spring:
     # infrastructure/JsonConfig: some of it has no property.
 
 paystream:
+  idempotency:
+    retention: 7d          # MySQL keeps a key this long; then it counts as new (blueprint §7.1)
   security:
     passport:
       jwk-set-uri: ${PASSPORT_JWKS_URI:}

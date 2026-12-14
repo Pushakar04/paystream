@@ -9,9 +9,17 @@ import com.paystream.payment.application.CreatePayment;
 import com.paystream.payment.application.PaymentService;
 import com.paystream.payment.domain.CancellationReason;
 import com.paystream.payment.domain.Payment;
+import com.paystream.payment.idempotency.IdempotentCall;
+import com.paystream.payment.idempotency.IdempotentResult;
+import com.paystream.payment.idempotency.RequestFingerprint;
+import com.paystream.payment.idempotency.StoredResponse;
 import com.paystream.security.Caller;
 import jakarta.validation.Valid;
 import java.net.URI;
+import java.util.Map;
+import java.util.function.Function;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,7 +31,12 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.ObjectMapper;
 
-/** HTTP mapping only: parsing, status codes and DTOs. Rules live in {@link PaymentService}. */
+/**
+ * HTTP mapping only: parsing, status codes and DTOs. Rules live in {@link PaymentService}.
+ *
+ * <p>Mutations answer with the JSON text the idempotency layer stored, so a first response and its
+ * replays carry the same body; {@code Idempotency-Replayed} tells them apart.
+ */
 @RestController
 @RequestMapping("/v1/payments")
 public class PaymentController {
@@ -36,13 +49,16 @@ public class PaymentController {
         this.json = json;
     }
 
+    static final String REPLAYED_HEADER = "Idempotency-Replayed";
+    private static final String PAYMENTS = "/v1/payments";
+
     @PostMapping
-    public ResponseEntity<PaymentResponse> create(
+    public ResponseEntity<String> create(
             @AuthenticationPrincipal Caller caller,
             @RequestHeader(value = IdempotencyKeys.HEADER, required = false) String idempotencyKey,
             @Valid @RequestBody CreatePaymentRequest request) {
-        IdempotencyKeys.require(idempotencyKey);
-        Payment payment =
+        IdempotentCall call = call(idempotencyKey, PAYMENTS, request);
+        IdempotentResult result =
                 payments.create(
                         caller,
                         new CreatePayment(
@@ -54,9 +70,10 @@ public class PaymentController {
                                 request.merchantReference(),
                                 request.description(),
                                 request.customer() == null ? null : request.customer().reference(),
-                                request.metadata()));
-        return ResponseEntity.created(URI.create("/v1/payments/" + payment.publicId()))
-                .body(PaymentResponse.of(payment, json));
+                                request.metadata()),
+                        call,
+                        render(HttpStatus.CREATED));
+        return respond(result);
     }
 
     @GetMapping("/{paymentId}")
@@ -67,19 +84,57 @@ public class PaymentController {
     }
 
     @PostMapping("/{paymentId}/cancel")
-    public PaymentResponse cancel(
+    public ResponseEntity<String> cancel(
             @AuthenticationPrincipal Caller caller,
             @PathVariable String paymentId,
             @RequestHeader(value = IdempotencyKeys.HEADER, required = false) String idempotencyKey,
             @Valid @RequestBody(required = false) CancelPaymentRequest request) {
-        IdempotencyKeys.require(idempotencyKey);
+        IdempotentCall call = call(idempotencyKey, PAYMENTS + "/" + paymentId + "/cancel", request);
         CancellationReason reason =
                 request == null || request.cancellationReason() == null
                         ? CancellationReason.REQUESTED_BY_CUSTOMER
                         : CancellationReason.fromApiValue(request.cancellationReason())
                                 .orElseThrow(); // the @Pattern above already rejected others
-        return PaymentResponse.of(
-                payments.cancel(caller, PublicIds.decode(IdPrefix.PAYMENT, paymentId), reason),
-                json);
+        return respond(
+                payments.cancel(
+                        caller,
+                        PublicIds.decode(IdPrefix.PAYMENT, paymentId),
+                        reason,
+                        call,
+                        render(HttpStatus.OK)));
+    }
+
+    /** The key's format is checked first; the fingerprint covers method, path and parsed body. */
+    private IdempotentCall call(String idempotencyKey, String path, Object request) {
+        String key = IdempotencyKeys.require(idempotencyKey);
+        return new IdempotentCall(
+                key,
+                "POST",
+                path,
+                RequestFingerprint.of(
+                        "POST", path, json.valueToTree(request == null ? Map.of() : request)));
+    }
+
+    private Function<Payment, StoredResponse> render(HttpStatus status) {
+        return payment ->
+                new StoredResponse(
+                        status.value(),
+                        json.writeValueAsString(PaymentResponse.of(payment, json)),
+                        "payment",
+                        payment.getId());
+    }
+
+    private static ResponseEntity<String> respond(IdempotentResult result) {
+        StoredResponse r = result.response();
+        ResponseEntity.BodyBuilder b =
+                ResponseEntity.status(r.status())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header(REPLAYED_HEADER, Boolean.toString(result.replayed()));
+        if (r.status() == HttpStatus.CREATED.value()) {
+            b.location(
+                    URI.create(
+                            PAYMENTS + "/" + PublicIds.encode(IdPrefix.PAYMENT, r.resourceId())));
+        }
+        return b.body(r.body());
     }
 }

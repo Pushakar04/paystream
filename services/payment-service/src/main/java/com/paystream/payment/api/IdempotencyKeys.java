@@ -8,9 +8,8 @@ import java.util.regex.Pattern;
  * The {@code Idempotency-Key} header contract (blueprint §7.1): required on every mutating payment
  * call, 1-64 characters of {@code [A-Za-z0-9_-]}.
  *
- * <p><b>Phase 3: validated, not yet enforced.</b> Retries are not deduplicated until Phase 4. That
- * is safe only because nothing in Phase 3 can move money (design §2.6); Phase 4 must ship before
- * {@code confirm} does.
+ * <p>Enforced since Phase 4 by {@link com.paystream.payment.idempotency.IdempotentExecutor}: the
+ * work runs at most once per (merchant, mode, key), and retries replay the first response.
  */
 final class IdempotencyKeys {
 
