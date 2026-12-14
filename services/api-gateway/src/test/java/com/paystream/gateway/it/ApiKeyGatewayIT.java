@@ -1,0 +1,195 @@
+package com.paystream.gateway.it;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.nimbusds.jose.crypto.ECDSAVerifier;
+import com.nimbusds.jose.jwk.ECKey;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
+import com.paystream.common.apikey.ApiKeyFormat;
+import com.paystream.common.apikey.ApiKeyMode;
+import com.paystream.common.id.IdPrefix;
+import com.paystream.common.id.PublicIds;
+import com.paystream.gateway.auth.ApiKeyAuthenticator;
+import com.paystream.gateway.auth.RevocationListener;
+import com.paystream.gateway.support.AbstractGatewayIT;
+import com.paystream.gateway.support.StubMerchantService.KeyInfo;
+import java.time.Duration;
+import java.time.Instant;
+import org.junit.jupiter.api.Test;
+
+class ApiKeyGatewayIT extends AbstractGatewayIT {
+
+    @Test
+    void validKeyIsExchangedForAPassportAndNeverForwarded() throws Exception {
+        String merchant = PublicIds.newId(IdPrefix.MERCHANT);
+        String keyId = PublicIds.newId(IdPrefix.API_KEY);
+        String key = newKey(keyId, merchant, null);
+
+        Response r = get("/v1/merchants/me", key);
+
+        assertThat(r.status()).isEqualTo(200);
+        String forwardedAuth = r.forwarded("Authorization");
+        assertThat(forwardedAuth).startsWith("Bearer ey").doesNotContain(key);
+        assertThat(r.raw().body()).doesNotContain(key); // nowhere in what the service received
+
+        // The passport verifies with the gateway's published key and says who called.
+        SignedJWT passport = SignedJWT.parse(forwardedAuth.substring(7));
+        JWKSet jwks = JWKSet.parse(get("/.well-known/passport-jwks.json", null).raw().body());
+        ECKey publicKey = (ECKey) jwks.getKeyByKeyId(passport.getHeader().getKeyID());
+        assertThat(passport.verify(new ECDSAVerifier(publicKey))).isTrue();
+        JWTClaimsSet c = passport.getJWTClaimsSet();
+        assertThat(c.getIssuer()).isEqualTo("paystream-gateway");
+        assertThat(c.getAudience()).containsExactly("paystream-services");
+        assertThat(c.getStringClaim("typ")).isEqualTo("API_KEY");
+        assertThat(c.getSubject()).isEqualTo(keyId);
+        assertThat(c.getStringClaim("mer")).isEqualTo(merchant);
+        assertThat(c.getStringClaim("mode")).isEqualTo("test");
+        assertThat(c.getStringClaim("cip")).isEqualTo("127.0.0.1");
+        assertThat(c.getStringClaim("rid")).isEqualTo(r.header("X-Request-Id"));
+        assertThat(
+                        Duration.between(
+                                c.getIssueTime().toInstant(), c.getExpirationTime().toInstant()))
+                .isEqualTo(Duration.ofSeconds(60));
+
+        // The gateway called verify with its own SERVICE passport.
+        SignedJWT service = SignedJWT.parse(STUB.lastVerifyAuthorization.substring(7));
+        assertThat(service.getJWTClaimsSet().getStringClaim("typ")).isEqualTo("SERVICE");
+    }
+
+    @Test
+    void secondRequestIsServedFromCache() {
+        String key =
+                newKey(PublicIds.newId(IdPrefix.API_KEY), PublicIds.newId(IdPrefix.MERCHANT), null);
+
+        for (int i = 0; i < 5; i++) {
+            assertThat(get("/v1/api-keys", key).status()).isEqualTo(200);
+        }
+        assertThat(STUB.verifyCalls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void malformedKeysAreRejectedWithoutAnyBackendCall() {
+        String key = ApiKeyFormat.generate(ApiKeyMode.TEST).plaintext();
+        String typo =
+                key.substring(0, 30) + (key.charAt(30) == 'a' ? 'b' : 'a') + key.substring(31);
+
+        for (String bad : new String[] {typo, "ps_test_nope", "ps_live_" + "x".repeat(62)}) {
+            Response r = get("/v1/api-keys", bad);
+            assertThat(r.status()).isEqualTo(401);
+            assertThat(r.code()).isEqualTo("AUTHENTICATION_FAILED");
+            assertThat(r.header("Content-Type")).startsWith("application/problem+json");
+        }
+        assertThat(STUB.verifyCalls.get()).isZero();
+    }
+
+    @Test
+    void knownPrefixWithWrongSecretIsRejectedFromTheSharedCache() {
+        ApiKeyFormat.GeneratedKey real = ApiKeyFormat.generate(ApiKeyMode.TEST);
+        STUB.registerKey(real.plaintext(), info(null));
+        assertThat(get("/v1/api-keys", real.plaintext()).status()).isEqualTo(200);
+
+        // Same (public) prefix, someone else's guess at the secret, valid checksum.
+        String forged = forgeWithPrefix(real.parts().prefix());
+        assertThat(get("/v1/api-keys", forged).status()).isEqualTo(401);
+
+        assertThat(STUB.verifyCalls.get()).isEqualTo(1); // decided by the L2 verifier, no call
+        assertThat(get("/v1/api-keys", real.plaintext()).status()).isEqualTo(200); // not poisoned
+    }
+
+    @Test
+    void rejectedKeysAreRememberedBriefly() {
+        String unknown = ApiKeyFormat.generate(ApiKeyMode.TEST).plaintext();
+
+        for (int i = 0; i < 5; i++) {
+            assertThat(get("/v1/api-keys", unknown).status()).isEqualTo(401);
+        }
+        assertThat(STUB.verifyCalls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void revocationBroadcastTakesEffectWithinTwoSeconds() throws Exception {
+        ApiKeyFormat.GeneratedKey key = ApiKeyFormat.generate(ApiKeyMode.TEST);
+        STUB.registerKey(key.plaintext(), info(null));
+        assertThat(get("/v1/api-keys", key.plaintext()).status()).isEqualTo(200);
+
+        // What merchant-service does on DELETE /v1/api-keys/{id}, after its commit:
+        STUB.validKeys.remove(key.plaintext());
+        Instant revokedAt = Instant.now();
+        redis.delete(ApiKeyAuthenticator.CACHE_KEY_PREFIX + key.parts().prefix());
+        redis.convertAndSend(RevocationListener.CHANNEL, key.parts().prefix());
+
+        int status = 200;
+        while (status == 200 && Duration.between(revokedAt, Instant.now()).toMillis() < 5_000) {
+            Thread.sleep(50);
+            status = get("/v1/api-keys", key.plaintext()).status();
+        }
+        assertThat(status).isEqualTo(401);
+        assertThat(Duration.between(revokedAt, Instant.now())).isLessThan(Duration.ofSeconds(2));
+    }
+
+    @Test
+    void rotatedKeyStopsAtItsExpiryEvenWhenCached() throws Exception {
+        ApiKeyFormat.GeneratedKey key = ApiKeyFormat.generate(ApiKeyMode.TEST);
+        STUB.registerKey(key.plaintext(), info(Instant.now().plusMillis(1_500)));
+        assertThat(get("/v1/api-keys", key.plaintext()).status()).isEqualTo(200);
+
+        Thread.sleep(1_700);
+
+        assertThat(get("/v1/api-keys", key.plaintext()).status()).isEqualTo(401);
+    }
+
+    @Test
+    void merchantServiceDownMeans503ForUncachedKeysButCachedKeysKeepWorking() {
+        String cached =
+                newKey(PublicIds.newId(IdPrefix.API_KEY), PublicIds.newId(IdPrefix.MERCHANT), null);
+        assertThat(get("/v1/api-keys", cached).status()).isEqualTo(200);
+
+        STUB.down = true;
+        String uncached =
+                newKey(PublicIds.newId(IdPrefix.API_KEY), PublicIds.newId(IdPrefix.MERCHANT), null);
+
+        Response r = get("/v1/api-keys", uncached);
+        assertThat(r.status()).isEqualTo(503);
+        assertThat(r.code()).isEqualTo("SERVICE_UNAVAILABLE");
+        assertThat(get("/v1/api-keys", cached).status()).isEqualTo(200);
+        // An outage is not remembered as "invalid": once it's back, the key works.
+        STUB.down = false;
+        assertThat(get("/v1/api-keys", uncached).status()).isEqualTo(200);
+    }
+
+    private static String newKey(String keyId, String merchantId, Instant expiresAt) {
+        String key = ApiKeyFormat.generate(ApiKeyMode.TEST).plaintext();
+        STUB.registerKey(key, new KeyInfo(keyId, merchantId, "test", expiresAt));
+        return key;
+    }
+
+    private static KeyInfo info(Instant expiresAt) {
+        return new KeyInfo(
+                PublicIds.newId(IdPrefix.API_KEY),
+                PublicIds.newId(IdPrefix.MERCHANT),
+                "test",
+                expiresAt);
+    }
+
+    /**
+     * A checksum-valid key reusing a given prefix. CRC32 is a public algorithm, so an attacker can
+     * do exactly this: the checksum stops typos, not people.
+     */
+    private static String forgeWithPrefix(String prefix) {
+        String body =
+                "ps_test_" + prefix + "_" + ApiKeyFormat.generate(ApiKeyMode.TEST).parts().secret();
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        crc.update(body.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        long value = crc.getValue() & ((1L << 30) - 1);
+        char[] out = new char[6];
+        for (int i = 5; i >= 0; i--) {
+            out[i] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ".charAt((int) (value & 31));
+            value >>>= 5;
+        }
+        String key = body + new String(out);
+        assertThat(ApiKeyFormat.parse(key)).isPresent();
+        return key;
+    }
+}
