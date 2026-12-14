@@ -3,15 +3,11 @@ package com.paystream.payment.idempotency;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.paystream.payment.support.AbstractPaymentIT;
-import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.Callable;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -22,36 +18,16 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Phase 4 contract over HTTP on real MySQL, with no Redis at all (PR 4a): the database primary key
- * alone must keep every mutation exactly-once. Counts are taken from the tables, not from
- * responses.
+ * Phase 4 contract over HTTP on real MySQL and Redis. Counts are taken from the tables, not from
+ * responses. The Redis-specific paths (409, leases, Redis down) are in {@link IdempotencyRedisIT}.
  */
 class IdempotencyApiIT extends AbstractPaymentIT {
 
-    @Autowired MeterRegistry meters;
     @Autowired IdempotencyRecordStore store;
     @Autowired TransactionTemplate tx;
 
-    private double outcome(String o) {
-        return meters.counter("paystream.idempotency.requests", "outcome", o).count();
-    }
-
     private Response create(String passport, String key, Object body) {
         return send("POST", "/v1/payments", passport, key, body);
-    }
-
-    private int payments(Merchant m) {
-        return jdbc.queryForObject(
-                "SELECT COUNT(*) FROM payments WHERE merchant_id = ?",
-                Integer.class,
-                bytes(m.uuid()));
-    }
-
-    private int records(Merchant m) {
-        return jdbc.queryForObject(
-                "SELECT COUNT(*) FROM idempotency_records WHERE merchant_id = ?",
-                Integer.class,
-                bytes(m.uuid()));
     }
 
     private static String key() {
@@ -214,19 +190,28 @@ class IdempotencyApiIT extends AbstractPaymentIT {
         String key = key();
 
         double executed = outcome("executed");
-        double replayed = outcome("replayed");
-        double lostRace = outcome("lost_race");
+        double others = outcome("replayed") + outcome("lost_race") + outcome("in_progress");
 
         List<Response> responses = parallel(50, () -> create(passport, key, paymentBody()));
 
-        // One request did the work; the other 49 either found the record committed before they
-        // started (replayed) or ran concurrently and lost the primary-key race (lost_race).
+        // One request did the work. Each of the other 49 got 409 while it ran (Redis lease), a
+        // replay once it had committed, or lost the primary-key race in MySQL.
         assertThat(outcome("executed") - executed).isEqualTo(1);
-        assertThat((outcome("replayed") - replayed) + (outcome("lost_race") - lostRace))
+        assertThat(outcome("replayed") + outcome("lost_race") + outcome("in_progress") - others)
                 .isEqualTo(49);
 
-        assertThat(responses).allSatisfy(r -> assertThat(r.status()).isEqualTo(201));
-        assertThat(responses.stream().map(r -> r.body().path("id").asString()).distinct())
+        assertThat(responses)
+                .allSatisfy(r -> assertThat(r.status()).isIn(201, 409))
+                .filteredOn(r -> r.status() == 409)
+                .allSatisfy(r -> {
+                    assertThat(r.code()).isEqualTo("REQUEST_IN_PROGRESS");
+                    assertThat(r.header("Retry-After")).isEqualTo("1");
+                });
+        assertThat(
+                        responses.stream()
+                                .filter(r -> r.status() == 201)
+                                .map(r -> r.body().path("id").asString())
+                                .distinct())
                 .hasSize(1);
         assertThat(responses.stream().filter(r -> "false".equals(r.header("Idempotency-Replayed"))))
                 .hasSize(1);
@@ -299,7 +284,7 @@ class IdempotencyApiIT extends AbstractPaymentIT {
     }
 
     @Test
-    void twentyParallelIdenticalCancelsCancelOnceAndAllSucceed() throws Exception {
+    void twentyParallelIdenticalCancelsCancelOnce() throws Exception {
         Merchant m = Merchant.random();
         String passport = m.testKey();
         String id = createdPaymentId(m);
@@ -310,9 +295,16 @@ class IdempotencyApiIT extends AbstractPaymentIT {
                         20,
                         () -> send("POST", "/v1/payments/" + id + "/cancel", passport, key, null));
 
-        assertThat(responses).allSatisfy(r -> assertThat(r.status()).isEqualTo(200));
-        assertThat(responses.stream().map(Response::body).distinct()).hasSize(1);
+        assertThat(responses).allSatisfy(r -> assertThat(r.status()).isIn(200, 409));
+        assertThat(responses.stream().filter(r -> r.status() == 200).map(Response::body).distinct())
+                .hasSize(1);
+        assertThat(responses.stream().filter(r -> r.status() == 409))
+                .allSatisfy(r -> assertThat(r.code()).isEqualTo("REQUEST_IN_PROGRESS"));
         assertThat(cancelledHistoryRows(id)).isOne();
+        // Every client that got 409 retries and gets the replay: the cancel succeeded once.
+        Response retry = send("POST", "/v1/payments/" + id + "/cancel", passport, key, null);
+        assertThat(retry.status()).isEqualTo(200);
+        assertThat(retry.header("Idempotency-Replayed")).isEqualTo("true");
     }
 
     private int cancelledHistoryRows(String id) {
@@ -321,28 +313,5 @@ class IdempotencyApiIT extends AbstractPaymentIT {
                         + " AND to_status = 'CANCELLED'",
                 Integer.class,
                 bytes(paymentUuid(id)));
-    }
-
-    private static List<Response> parallel(int n, Callable<Response> request) throws Exception {
-        ExecutorService pool = Executors.newFixedThreadPool(n);
-        try {
-            CountDownLatch start = new CountDownLatch(1);
-            List<Future<Response>> futures = new ArrayList<>();
-            for (int i = 0; i < n; i++) {
-                futures.add(
-                        pool.submit(() -> {
-                            start.await();
-                            return request.call();
-                        }));
-            }
-            start.countDown();
-            List<Response> responses = new ArrayList<>();
-            for (Future<Response> f : futures) {
-                responses.add(f.get());
-            }
-            return responses;
-        } finally {
-            pool.shutdownNow();
-        }
     }
 }

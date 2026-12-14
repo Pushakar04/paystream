@@ -27,7 +27,10 @@ import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** Every branch of the MySQL path (design §2.2), with the store mocked. */
+/**
+ * Every branch of design §2.2 with the store mocked. The first group runs with Redis unavailable
+ * (the MySQL path alone); the second covers each answer the Redis fast path can give.
+ */
 class IdempotentExecutorTest {
 
     private static final Instant NOW = Instant.parse("2026-12-14T10:00:00Z");
@@ -39,13 +42,25 @@ class IdempotentExecutorTest {
             new StoredResponse(201, "{\"id\":\"pay_1\"}", "payment", UUID.randomUUID());
 
     private final IdempotencyRecordStore store = mock(IdempotencyRecordStore.class);
+    private final IdempotencyLeases leases = mock(IdempotencyLeases.class);
+
+    {
+        when(leases.tryAcquire(any(), any()))
+                .thenReturn(new IdempotencyLeases.Acquire.Unavailable());
+    }
+
     private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
     private final AtomicInteger transactions = new AtomicInteger();
     private final IdempotentExecutor executor =
             new IdempotentExecutor(
                     store,
+                    leases,
                     new PassThroughTransactions(transactions),
-                    new IdempotencyProperties(Duration.ofDays(7)),
+                    new IdempotencyProperties(
+                            Duration.ofDays(7),
+                            Duration.ofSeconds(60),
+                            Duration.ofHours(24),
+                            new IdempotencyProperties.Purge(true, Duration.ofHours(1), 1000, 50)),
                     Clock.fixed(NOW, ZoneOffset.UTC),
                     meters);
 
@@ -173,6 +188,115 @@ class IdempotentExecutorTest {
     void onlySuccessesCanBeStored() {
         assertThatThrownBy(() -> new StoredResponse(409, "{}", "payment", UUID.randomUUID()))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    // ---- Redis fast path ----
+
+    private void redisSays(IdempotencyLeases.Acquire answer) {
+        when(leases.tryAcquire(SCOPE, CALL.fingerprint())).thenReturn(answer);
+    }
+
+    private static IdempotencyLeases.Acquire.Held held(boolean completed, String fingerprint) {
+        return new IdempotencyLeases.Acquire.Held(completed, fingerprint);
+    }
+
+    @Test
+    void anAcquiredLeaseIsMarkedCompletedAfterTheCommit() {
+        redisSays(new IdempotencyLeases.Acquire.Acquired("t1"));
+        when(store.find(SCOPE)).thenReturn(Optional.empty());
+
+        assertThat(run(work).replayed()).isFalse();
+        verify(leases).complete(SCOPE, CALL.fingerprint());
+        verify(leases, never()).release(any(), any());
+    }
+
+    @Test
+    void anAcquiredLeaseIsReleasedWithItsTokenWhenTheRequestFails() {
+        redisSays(new IdempotencyLeases.Acquire.Acquired("t1"));
+        when(store.find(SCOPE)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() ->
+                        run(() -> {
+                            throw new PaystreamException(ErrorCode.VALIDATION_FAILED, "bad.");
+                        }))
+                .isInstanceOf(PaystreamException.class);
+        verify(leases).release(SCOPE, "t1");
+        verify(leases, never()).complete(any(), any());
+    }
+
+    @Test
+    void aLeaseHeldForADifferentRequestIs422WithoutTouchingMySql() {
+        redisSays(held(false, "b".repeat(64)));
+
+        assertThatThrownBy(() -> run(work))
+                .isInstanceOfSatisfying(
+                        PaystreamException.class,
+                        e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.IDEMPOTENCY_KEY_REUSED));
+        verify(store, never()).find(any());
+        assertThat(workRuns).hasValue(0);
+    }
+
+    @Test
+    void aLeaseInProgressWithNothingCommittedIs409RetryAfterOneSecond() {
+        redisSays(held(false, CALL.fingerprint()));
+        when(store.find(SCOPE)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> run(work))
+                .isInstanceOfSatisfying(
+                        PaystreamException.class,
+                        e -> {
+                            assertThat(e.errorCode()).isEqualTo(ErrorCode.REQUEST_IN_PROGRESS);
+                            assertThat(e.retryAfter()).contains(Duration.ofSeconds(1));
+                        });
+        assertThat(workRuns).hasValue(0);
+        assertThat(transactions).hasValue(0);
+        assertThat(count("in_progress")).isOne();
+    }
+
+    @Test
+    void aLeaseLeftInProgressByACrashAfterCommitIsReplayedAndRepaired() {
+        redisSays(held(false, CALL.fingerprint()));
+        when(store.find(SCOPE))
+                .thenReturn(
+                        Optional.of(new IdempotencyRecordStore.Found(CALL.fingerprint(), STORED)));
+
+        IdempotentResult result = run(work);
+
+        assertThat(result.replayed()).isTrue();
+        assertThat(workRuns).hasValue(0);
+        verify(leases).complete(SCOPE, CALL.fingerprint()); // no more 409s for this key
+    }
+
+    @Test
+    void aCompletedKeyIsReplayedFromMySql() {
+        redisSays(held(true, CALL.fingerprint()));
+        when(store.find(SCOPE))
+                .thenReturn(
+                        Optional.of(new IdempotencyRecordStore.Found(CALL.fingerprint(), STORED)));
+
+        assertThat(run(work).replayed()).isTrue();
+        verify(leases, never()).complete(any(), any());
+    }
+
+    @Test
+    void redisSayingCompletedWithoutAMySqlRecordIsIgnored() {
+        // MySQL is the authority: a stale Redis entry must not block the request forever.
+        redisSays(held(true, CALL.fingerprint()));
+        when(store.find(SCOPE)).thenReturn(Optional.empty());
+
+        IdempotentResult result = run(work);
+
+        assertThat(result.replayed()).isFalse();
+        assertThat(workRuns).hasValue(1);
+    }
+
+    @Test
+    void redisUnavailableMeansTheMySqlPathAloneWithNoLeaseCalls() {
+        when(store.find(SCOPE)).thenReturn(Optional.empty());
+
+        assertThat(run(work).replayed()).isFalse();
+        verify(leases, never()).complete(any(), any());
+        verify(leases, never()).release(any(), any());
     }
 
     /** Runs the callback directly; the real transaction behaviour is covered by the ITs. */
