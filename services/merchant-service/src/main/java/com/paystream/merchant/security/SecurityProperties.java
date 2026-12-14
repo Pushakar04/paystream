@@ -5,16 +5,13 @@ import java.util.Map;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
- * All {@code paystream.security.*} settings. Secrets (pepper, signing key) have no defaults in
- * {@code application.yml}: a missing one stops startup instead of running with a dev value.
+ * merchant-service's {@code paystream.security.*} settings ({@code paystream.security.passport.*}
+ * belongs to paystream-security-starter). Secrets (pepper, signing key) have no defaults in {@code
+ * application.yml}: a missing one stops startup instead of running with a dev value.
  */
 @ConfigurationProperties("paystream.security")
 public record SecurityProperties(
-        ApiKeys apiKey,
-        Password password,
-        AccessToken accessToken,
-        RefreshToken refreshToken,
-        Passport passport) {
+        ApiKeys apiKey, Password password, AccessToken accessToken, RefreshToken refreshToken) {
 
     /**
      * @param peppers pepper version to base64 value (32+ random bytes each)
@@ -44,16 +41,4 @@ public record SecurityProperties(
             boolean allowEphemeralKey) {}
 
     public record RefreshToken(Duration ttl) {}
-
-    /**
-     * The gateway-signed "passport" JWT every authenticated request carries (Phase 2 design §2.2).
-     * Exactly one of {@code jwkSetUri} (the gateway's published keys) or {@code publicJwk} (a fixed
-     * public key, for tests) must be set.
-     */
-    public record Passport(
-            String issuer,
-            String audience,
-            String jwkSetUri,
-            String publicJwk,
-            Duration clockSkew) {}
 }

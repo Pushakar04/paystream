@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  paystream-security-starter: how every servlet service behind the gateway authenticates requests
+  (Phase 3 design §2.8). Adding this dependency gives a service, with zero code:
+    - verification of the gateway "passport" JWT (ES256 only, issuer, audience, expiry)
+    - a Caller principal (@AuthenticationPrincipal Caller) built from the passport claims
+    - a stateless SecurityFilterChain: actuator health/info/prometheus and /error are open,
+      /internal/** needs a SERVICE passport, everything else a USER, API_KEY or SERVICE passport
+    - problem+json 401/403 responses
+
+  A service only declares its public endpoints, as a PublicEndpoints bean.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.paystream</groupId>
+        <artifactId>paystream-parent</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+        <relativePath>../../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>paystream-security-starter</artifactId>
+    <name>Paystream :: Lib :: Security Starter</name>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.paystream</groupId>
+            <artifactId>paystream-common</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.paystream</groupId>
+            <artifactId>paystream-web-starter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-oauth2-resource-server</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.paystream</groupId>
+            <artifactId>paystream-test-support</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

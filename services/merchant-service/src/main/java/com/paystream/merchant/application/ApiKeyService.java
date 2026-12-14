@@ -12,8 +12,9 @@ import com.paystream.merchant.infrastructure.ApiKeyCacheInvalidator;
 import com.paystream.merchant.infrastructure.ApiKeyRepository;
 import com.paystream.merchant.infrastructure.MerchantRepository;
 import com.paystream.merchant.security.ApiKeyHasher;
-import com.paystream.merchant.security.Caller;
+import com.paystream.merchant.security.MerchantAccess;
 import com.paystream.merchant.security.SecurityProperties;
+import com.paystream.security.Caller;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -71,7 +72,7 @@ public class ApiKeyService {
 
     public IssuedKey create(Caller caller, String name, ApiKeyMode mode) {
         caller.requireUser(); // a leaked API key must not be able to mint more keys
-        caller.require(Permission.manageKeys(mode));
+        MerchantAccess.require(caller, Permission.manageKeys(mode));
         return tx.execute(status -> {
             // Lock the merchant row: serializes concurrent creates for this tenant, so
             // two requests at 9 keys can't both pass the limit check.
@@ -105,7 +106,7 @@ public class ApiKeyService {
 
     public List<ApiKey> list(Caller caller) {
         caller.requireUser();
-        caller.require(Permission.VIEW_API_KEYS);
+        MerchantAccess.require(caller, Permission.VIEW_API_KEYS);
         return keys.findByMerchantIdOrderByCreatedAtDesc(caller.merchantId());
     }
 
@@ -121,7 +122,7 @@ public class ApiKeyService {
         IssuedKey issued =
                 tx.execute(status -> {
                     ApiKey current = lockOwnedKey(caller, keyId);
-                    caller.require(Permission.manageKeys(current.getMode()));
+                    MerchantAccess.require(caller, Permission.manageKeys(current.getMode()));
                     Instant now = clock.instant();
                     IssuedKey fresh =
                             newKey(
@@ -164,7 +165,7 @@ public class ApiKeyService {
         ApiKey revoked =
                 tx.execute(status -> {
                     ApiKey key = lockOwnedKey(caller, keyId);
-                    caller.require(Permission.manageKeys(key.getMode()));
+                    MerchantAccess.require(caller, Permission.manageKeys(key.getMode()));
                     if (key.revoke(caller.subjectId(), clock.instant())) {
                         auditLog.record(
                                 key.getMerchantId(),
@@ -238,8 +239,9 @@ public class ApiKeyService {
     }
 
     private static void requireAnyKeyPermission(Caller caller) {
-        if (!caller.can(Permission.MANAGE_TEST_KEYS) && !caller.can(Permission.MANAGE_LIVE_KEYS)) {
-            caller.require(Permission.MANAGE_TEST_KEYS); // throws INSUFFICIENT_ROLE
+        if (!MerchantAccess.can(caller, Permission.MANAGE_TEST_KEYS)
+                && !MerchantAccess.can(caller, Permission.MANAGE_LIVE_KEYS)) {
+            MerchantAccess.require(caller, Permission.MANAGE_TEST_KEYS); // throws INSUFFICIENT_ROLE
         }
     }
 

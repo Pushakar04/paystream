@@ -2,6 +2,7 @@ package com.paystream.merchant.support;
 
 import com.paystream.test.containers.MySqlContainerConfig;
 import com.paystream.test.containers.RedisContainerConfig;
+import com.paystream.test.passport.TestPassports;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;

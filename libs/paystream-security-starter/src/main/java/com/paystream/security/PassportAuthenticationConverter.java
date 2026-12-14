@@ -1,9 +1,8 @@
-package com.paystream.merchant.security;
+package com.paystream.security;
 
 import com.paystream.common.apikey.ApiKeyMode;
 import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
-import com.paystream.merchant.domain.Role;
 import java.util.Collection;
 import java.util.List;
 import org.springframework.core.convert.converter.Converter;
@@ -18,8 +17,11 @@ import org.springframework.security.oauth2.server.resource.InvalidBearerTokenExc
  * were already checked by the decoder; this validates the claims' <i>shape</i>. Anything unexpected
  * is a 401: a passport we can't fully understand is not trusted at all.
  *
- * <p>Passport claims: {@code typ} USER | API_KEY | SERVICE, {@code sub} usr_/key_/svc_ id, {@code
- * mer} mer_ id, {@code roles} [role] for users, {@code mode} test|live for API keys.
+ * <p>Passport claims: {@code typ} USER | API_KEY | SERVICE | ANONYMOUS, {@code sub} usr_/key_/svc_
+ * id, {@code mer} mer_ id, {@code roles} [role] for users, {@code mode} test|live for API keys,
+ * {@code cip} client IP.
+ *
+ * <p>The authority {@code CALLER_<TYPE>} lets the filter chain tell callers apart.
  */
 public class PassportAuthenticationConverter
         implements Converter<Jwt, AbstractAuthenticationToken> {
@@ -34,19 +36,22 @@ public class PassportAuthenticationConverter
 
     static Caller toCaller(Jwt jwt) {
         try {
-            String typ = required(jwt, "typ");
-            String clientIp = jwt.getClaimAsString("cip");
+            String typ = required(jwt, PassportClaims.TYPE);
+            String clientIp = jwt.getClaimAsString(PassportClaims.CLIENT_IP);
             return switch (typ) {
                 case "USER" -> {
-                    List<String> roles = jwt.getClaimAsStringList("roles");
-                    if (roles == null || roles.size() != 1) {
-                        throw invalid("roles");
+                    List<String> roles = jwt.getClaimAsStringList(PassportClaims.ROLES);
+                    if (roles == null
+                            || roles.size() != 1
+                            || !PassportClaims.KNOWN_ROLES.contains(roles.getFirst())) {
+                        throw invalid(PassportClaims.ROLES);
                     }
                     yield new Caller(
                             Caller.Type.USER,
                             PublicIds.decode(IdPrefix.MERCHANT_USER, jwt.getSubject()),
-                            PublicIds.decode(IdPrefix.MERCHANT, required(jwt, "mer")),
-                            Role.valueOf(roles.getFirst()),
+                            PublicIds.decode(
+                                    IdPrefix.MERCHANT, required(jwt, PassportClaims.MERCHANT)),
+                            roles.getFirst(),
                             null,
                             clientIp);
                 }
@@ -54,9 +59,10 @@ public class PassportAuthenticationConverter
                         new Caller(
                                 Caller.Type.API_KEY,
                                 PublicIds.decode(IdPrefix.API_KEY, jwt.getSubject()),
-                                PublicIds.decode(IdPrefix.MERCHANT, required(jwt, "mer")),
+                                PublicIds.decode(
+                                        IdPrefix.MERCHANT, required(jwt, PassportClaims.MERCHANT)),
                                 null,
-                                ApiKeyMode.fromLower(required(jwt, "mode")),
+                                ApiKeyMode.fromLower(required(jwt, PassportClaims.MODE)),
                                 clientIp);
                 case "SERVICE" -> {
                     if (jwt.getSubject() == null || !jwt.getSubject().startsWith("svc_")) {
@@ -66,11 +72,11 @@ public class PassportAuthenticationConverter
                 }
                 case "ANONYMOUS" ->
                         new Caller(Caller.Type.ANONYMOUS, null, null, null, null, clientIp);
-                default -> throw invalid("typ");
+                default -> throw invalid(PassportClaims.TYPE);
             };
         } catch (InvalidBearerTokenException e) {
             throw e;
-        } catch (RuntimeException e) { // bad id, unknown role/mode, wrong claim type...
+        } catch (RuntimeException e) { // bad id, unknown mode, wrong claim type...
             throw new InvalidBearerTokenException("Malformed passport claims");
         }
     }

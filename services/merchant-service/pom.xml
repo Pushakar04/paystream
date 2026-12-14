@@ -20,6 +20,10 @@
             <groupId>com.paystream</groupId>
             <artifactId>paystream-web-starter</artifactId>
         </dependency>
+        <dependency>
+            <groupId>com.paystream</groupId>
+            <artifactId>paystream-security-starter</artifactId>
+        </dependency>
 
         <dependency>
             <groupId>org.springframework.boot</groupId>

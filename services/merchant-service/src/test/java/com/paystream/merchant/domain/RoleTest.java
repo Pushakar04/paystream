@@ -9,11 +9,15 @@ import static com.paystream.merchant.domain.Permission.VIEW_MERCHANT;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.paystream.common.apikey.ApiKeyMode;
-import com.paystream.merchant.security.Caller;
+import com.paystream.merchant.security.MerchantAccess;
+import com.paystream.security.Caller;
+import com.paystream.security.PassportClaims;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 
 /** The authorization matrix (Phase 2 design §6.5), cell by cell. */
@@ -47,14 +51,40 @@ class RoleTest {
                         null,
                         ApiKeyMode.LIVE,
                         null);
-        assertThat(EnumSet.allOf(Permission.class).stream().filter(key::can))
+        assertThat(EnumSet.allOf(Permission.class).stream().filter(p -> MerchantAccess.can(key, p)))
                 .containsExactly(VIEW_MERCHANT);
     }
 
     @Test
     void serviceCallersHaveNoDashboardPermissions() {
         Caller svc = new Caller(Caller.Type.SERVICE, null, null, null, null, null);
-        assertThat(EnumSet.allOf(Permission.class).stream().filter(svc::can)).isEmpty();
+        assertThat(EnumSet.allOf(Permission.class).stream().filter(p -> MerchantAccess.can(svc, p)))
+                .isEmpty();
+    }
+
+    @Test
+    void userCallersGetTheirRolesPermissions() {
+        Caller dev =
+                new Caller(
+                        Caller.Type.USER,
+                        UUID.randomUUID(),
+                        UUID.randomUUID(),
+                        "DEVELOPER",
+                        null,
+                        null);
+        assertThat(MerchantAccess.role(dev)).isEqualTo(Role.DEVELOPER);
+        assertThat(EnumSet.allOf(Permission.class).stream().filter(p -> MerchantAccess.can(dev, p)))
+                .containsExactlyInAnyOrderElementsOf(EXPECTED.get(Role.DEVELOPER));
+    }
+
+    /**
+     * The passport converter (paystream-security-starter) admits only these role names. If they
+     * drift apart, a valid user is rejected (401) or {@code Role.valueOf} fails: fail here instead.
+     */
+    @Test
+    void roleNamesMatchThePassportContract() {
+        assertThat(Arrays.stream(Role.values()).map(Role::name).collect(Collectors.toSet()))
+                .isEqualTo(PassportClaims.KNOWN_ROLES);
     }
 
     @Test

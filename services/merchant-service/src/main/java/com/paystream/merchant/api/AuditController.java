@@ -3,7 +3,7 @@ package com.paystream.merchant.api;
 import com.paystream.merchant.api.Dtos.AuditEventResponse;
 import com.paystream.merchant.api.Dtos.AuditPageResponse;
 import com.paystream.merchant.application.MerchantQueryService;
-import com.paystream.merchant.security.Caller;
+import com.paystream.security.Caller;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;

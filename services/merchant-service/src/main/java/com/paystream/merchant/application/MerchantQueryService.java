@@ -9,7 +9,8 @@ import com.paystream.merchant.domain.Merchant;
 import com.paystream.merchant.domain.Permission;
 import com.paystream.merchant.infrastructure.AuditEventRepository;
 import com.paystream.merchant.infrastructure.MerchantRepository;
-import com.paystream.merchant.security.Caller;
+import com.paystream.merchant.security.MerchantAccess;
+import com.paystream.security.Caller;
 import java.util.List;
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
@@ -30,7 +31,7 @@ public class MerchantQueryService {
     }
 
     public Merchant me(Caller caller) {
-        caller.require(Permission.VIEW_MERCHANT);
+        MerchantAccess.require(caller, Permission.VIEW_MERCHANT);
         return merchants
                 .findById(caller.merchantId())
                 .orElseThrow(() ->
@@ -44,7 +45,7 @@ public class MerchantQueryService {
      */
     public AuditPage auditEvents(Caller caller, String cursor, int limit) {
         caller.requireUser();
-        caller.require(Permission.VIEW_AUDIT_LOG);
+        MerchantAccess.require(caller, Permission.VIEW_AUDIT_LOG);
         Limit fetch = Limit.of(limit + 1); // one extra row tells us whether another page exists
         List<AuditEvent> rows =
                 cursor == null
