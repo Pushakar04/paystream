@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | DESIGN approved (P5-1..11). **5a** implemented, awaiting PR review (§12) · 5b not started |
+| **Status** | DESIGN approved (P5-1..11). **5a** merged (Pushakar04/paystream#18) · **5b** implemented, awaiting PR review (§13) |
 | **Branch** | `phase/05-kafka-contracts` |
 | **Blueprint sections** | §6 (shared libraries), §9.1–9.4 (topics, envelope, catalogue, delivery semantics), §19.2 (roadmap), §20 D-4 (JSON + JSON Schema), D-13 (1 vs 3 brokers) |
 | **Exit criteria (blueprint §19.2)** | **Round-trip** and **schema-compatibility** tests pass |
@@ -492,3 +492,67 @@ Event vs command vs message · envelope and metadata · partition, key and per-k
 - `NoPersonalDataTest` is a name-based tripwire, not proof. Reviewers still own P5-6.
 - The schema evolution rule only understands flat object schemas (what we have). Nested objects in a payload will need the checker extended first.
 - Nothing publishes or consumes yet (by design). PR 5b adds the broker round-trip. The outbox (Phase 6) is the first real producer.
+
+---
+
+## 13. Implementation notes (PR 5b: Kafka plumbing, broker round trip, E2E)
+
+### 13.1 What was built
+
+- **payment-service and merchant-service:**
+  - New dependencies: `spring-boot-starter-kafka` (spring-kafka 4.2.0, kafka-clients 4.4.0) and `paystream-event-contracts`.
+  - `application.yml`: `spring.kafka.*` exactly as in §5.1 and §5.2 (producer, consumer, listener `ack-mode: record`), plus admin timeouts and `modify-topic-configs: false`.
+  - `KAFKA_BOOTSTRAP_SERVERS` is a required placeholder. The local profile sets it to `localhost:9092` and `KAFKA_PROVISION_TOPICS=true`.
+- **`infrastructure/KafkaTopicsConfig`** in each service: a `NewTopic` from the service's `TopicSpec` (payment → `payment.events`, merchant → `merchant.events`). It's active only when `paystream.kafka.provision-topics=true`.
+- **`paystream-test-support`: `kafka/EventRoundTrip`**, the broker half of the round-trip check, shared by both services. It asserts:
+  - the topic was provisioned as specified;
+  - the contracted client settings;
+  - every released sample survives the broker (key, value and headers);
+  - ordering per key.
+
+  Kafka and event-contracts are `optional` dependencies, so the gateway doesn't inherit them.
+- **Tests:**
+  - `EventRoundTripIT` in both services: Testcontainers Kafka, each service's own Spring beans.
+  - `KafkaTopicsConfigTest` in both services: no Docker; loads the real `application.yml`.
+- **E2E:** `scripts/e2e/phase-05.sh` (`make e2e`), checked against the 3-broker Compose cluster and written to adapt to lite mode. The Phase 4 E2E moved to `make e2e-04`.
+- **Learning doc:** `docs/learning/phase-05-concepts.md`, 12 lessons plus 5 self-check questions.
+
+### 13.2 Changes from the design (and why)
+
+| Design said | Implemented | Why |
+|---|---|---|
+| RF / `min.insync.replicas` from service config (`1/1` lite, `3/2` full) | **Broker defaults** unless `KAFKA_TOPIC_REPLICATION_FACTOR` / `KAFKA_TOPIC_MIN_INSYNC_REPLICAS` are set | Compose already sets `default.replication.factor` and `min.insync.replicas` correctly for each mode (1/1 lite, 3/2 full), and a service can't know which mode it's running against. One less setting to get wrong locally. Production sets them explicitly (IaC) |
+| Shared round-trip test code: unspecified | `EventRoundTrip` helper (composition), not an abstract base class | Each service's IT already extends its own base (MySQL, Redis, passports), and Java allows only one superclass |
+| "Kafka down at start: service starts" | Same, and **measured**: provisioning adds about **7 s** to startup when the broker is unreachable (5 s admin operation timeout + 2 s close timeout). `KafkaTopicsConfigTest` keeps it under 15 s | Without explicit timeouts, the admin client's defaults would block startup much longer |
+| E2E: sample "consumed byte-identical" | Byte-identical for the sample **as one line**, because the console producer is line-based. The value is still valid JSON; this run's marker goes in `correlation_id` | Lets the E2E use only Kafka's own tools on the read side |
+| — | E2E also stops one broker of three: `acks=all` still succeeds; 12 partitions report under-replicated; all are back in sync after restart | Shows `min.insync.replicas=2` doing its job on real brokers |
+
+### 13.3 Evidence
+
+| Check | Result |
+|---|---|
+| Full build `./mvnw clean spotless:check verify` | ✅ **551 tests** (535 + 16), 0 failures |
+| `EventRoundTripIT`, payment-service | ✅ 4/4: topic has 12 partitions, `delete`, 7 d; contracted settings; 3 payment samples survive the broker (key, value, headers); 100 events for one payment arrive on one partition in order |
+| `EventRoundTripIT`, merchant-service | ✅ 4/4: topic has 3 partitions; 3 merchant samples survive; 100 key events (50 keys × created+revoked) of one merchant arrive in order |
+| `KafkaTopicsConfigTest` × 2 | ✅ 4/4 each: broker down → starts in about 7 s; off by default; broker-default RF; explicit RF 3 / ISR 2 applied |
+| E2E `scripts/e2e/phase-05.sh` on the 3-broker cluster | ✅ **18/18**: both topics RF 3, `min.insync.replicas=2`, `delete`, 7 d, partitions 12/3; console-tool round trip byte-identical, keyed, same partition, in order; `kafka-3` stopped → `acks=all` succeeds, 12 under-replicated partitions, back in sync after restart |
+| Phase 4 E2E (regression) | ✅ **18/18**. The Phase 4 doc said "19/19"; the script has 18 checks, so that was my miscount. Corrected in the Phase 4 doc and `PROGRESS.md` |
+| Exit criteria | ✅ **Round-trip** (library: `CodecRoundTripTest`; broker: `EventRoundTripIT` + E2E) · ✅ **Schema-compat** (5a) |
+
+**Mutation checks (5b):**
+
+| Mutation | Caught by |
+|---|---|
+| MB1 provisioning switched off in the IT | `paymentServiceProvisionsItsTopicAsSpecified` |
+| MB2 `acks: 1` | 1 failure + 2 errors: Kafka **refuses to create** an idempotent producer without `acks=all` (`ConfigException`), and the settings test fails |
+| MB3 Spring's JSON value serializer instead of byte arrays | 3 failures (settings, samples, ordering) |
+| MB4 `retention.ms` not set on the topic | `KafkaTopicsConfigTest`. The broker IT alone would **not** catch it: the broker default retention is also 7 days. That's why the unit test checks the requested config, not just the result |
+
+**A bug in my own E2E, found and fixed:** the first run reported `retention.ms=86400000`. `grep 'retention.ms='` also matches `delete.retention.ms` (the tombstone retention, 1 day), which sorts first. The pattern is now anchored. The topics were right all along: `kafka-configs --describe` shows `retention.ms=604800000` as a `DYNAMIC_TOPIC_CONFIG`.
+
+### 13.4 Known limitations
+
+- **Two brokers down** isn't exercised. In our KRaft setup every broker is also a controller, so losing two of three loses the controller quorum, and the symptom is producer timeouts rather than a clean `NotEnoughReplicas`. Phase 14 covers broker failure scenarios with dedicated tooling.
+- No Kafka health indicator or consumer-lag metric yet: nothing consumes. Both arrive with the first consumers (Phase 6) and dashboards (Phase 18).
+- `KafkaTopicsConfig` is duplicated in the two services (about 20 lines). The outbox starter (Phase 6) will absorb it.
+- Nothing publishes from business code. That's by design (§2.9) until the outbox.

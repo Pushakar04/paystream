@@ -475,7 +475,7 @@ No performance figures: nothing was load-tested.
 | Each Redis branch, set up deterministically | ✅ in progress → 409 + `Retry-After`; held with a different body → 422; crash after commit (`IN_PROGRESS` left behind) → replay and repair; `COMPLETED` in Redis without a MySQL record → runs; failed request → lease gone, retry runs immediately; release deletes only its own lease; completed key lives 24 h |
 | Purge | ✅ batches of 2, at most 2 per run: deletes 4, then 1, then 0; an unexpired record survives |
 | Stability | ✅ both idempotency IT classes run 3× more, all green |
-| `scripts/e2e/phase-04.sh` (Compose MySQL + Redis, all three services, through the gateway) | ✅ **19/19**, including `docker stop paystream-redis`: an old retry still replays from MySQL, new payments work once, 20 identical creates → one id, Redis back → normal |
+| `scripts/e2e/phase-04.sh` (Compose MySQL + Redis, all three services, through the gateway) | ✅ **18/18** (first recorded as "19/19": a miscount, the script has 18 checks; corrected in Phase 5), including `docker stop paystream-redis`: an old retry still replays from MySQL, new payments work once, 20 identical creates → one id, Redis back → normal |
 | Phase 3 and Phase 2 E2E on the same stack | ✅ 21/21 and 13/13 |
 | Live metrics after the runs | executed 15, replayed 76, lost_race 8, in_progress 3, reused 3; Redis fallbacks 46 (two outages), 1 warning logged |
 | gitleaks | ✅ no leaks |
