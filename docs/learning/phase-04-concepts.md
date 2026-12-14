@@ -175,7 +175,7 @@ With Redis up, B would usually be stopped at t1 with `409 REQUEST_IN_PROGRESS` i
 
 ## 11. Two kinds of idempotency
 
-| | API (Phase 4) | Consumer (Phase 8, inbox) |
+| | API (Phase 4) | Consumer (Phase 6, inbox) |
 |---|---|---|
 | Duplicate comes from | A client retrying HTTP | Kafka redelivering an event |
 | Key chosen by | The client | Us (`event_id`) |

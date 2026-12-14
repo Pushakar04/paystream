@@ -216,7 +216,7 @@ In Paystream the **gateway authenticates** (it turns a key or token into an iden
 
 **"Ohh, so this is that":** events for speed, TTL for safety.
 
-**Interview answer.** "Invalidate after commit with a pub/sub broadcast for speed, and keep short TTLs as the bound for lost messages. Phase 5 adds a durable Kafka event."
+**Interview answer.** "Invalidate after commit with a pub/sub broadcast for speed, and keep short TTLs as the bound for lost messages. Phase 6 adds a durable Kafka event through the outbox."
 
 ---
 

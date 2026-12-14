@@ -2,12 +2,12 @@
 
 | | |
 |---|---|
-| **Status** | DESIGN approved (P4-1..9). **4a** merged (Pushakar04/paystream#16) · **4b** implemented, awaiting PR review |
+| **Status** | DESIGN approved (P4-1..9). **DONE.** **4a** merged (Pushakar04/paystream#16) · **4b** merged (Pushakar04/paystream#17) |
 | **Branch** | `phase/04-idempotency` |
 | **Blueprint sections** | §7.4 (error model), §8 (`idempotency_records`), §10.1–10.2 (Redis use, algorithm), §12.2 (sequence) |
 | **Exit criteria (blueprint §19.2)** | Concurrency test: **50 parallel identical requests → exactly 1 payment**; **Redis-killed test still correct** |
 | **Planned PRs** | **4a** MySQL-only idempotency (the guarantee) · **4b** Redis fast path, fallback, purge job, E2E |
-| **Hard rule carried from Phase 3** | Phase 4 merges **before** Phase 6 adds `confirm` (the first endpoint that moves money) |
+| **Hard rule carried from Phase 3** | Phase 4 merges **before** Phase 7 adds `confirm` (the first endpoint that moves money) |
 
 ---
 
@@ -15,7 +15,7 @@
 
 Acme Shoes' checkout server sends `POST /v1/payments` for order 78123. The network drops the response after Paystream has created the payment. Acme's server can't tell whether the request failed or only the reply was lost, so it does the only safe thing and **retries**.
 
-Today (Phase 3) that retry creates a **second** payment. That's harmless only because nothing moves money yet. From Phase 6 a payment can be confirmed and charged, and the same retry would **charge the customer twice**.
+Today (Phase 3) that retry creates a **second** payment. That's harmless only because nothing moves money yet. From Phase 7 a payment can be confirmed and charged, and the same retry would **charge the customer twice**.
 
 The client already sends an `Idempotency-Key` (required since Phase 3). Phase 4 makes the promise behind it real:
 
@@ -31,7 +31,7 @@ The client already sends an `Idempotency-Key` (required since Phase 3). Phase 4 
 
 **In scope.** `idempotency_records` table; request fingerprint; an idempotent executor wrapping create and cancel; replay; Redis lease and fast replay; fallback when Redis is down; purge job; tests for the exit criteria; E2E script.
 
-**Out of scope.** `confirm` (Phase 6); refunds (Phase 9, will reuse the same executor); idempotent *event consumers* (inbox, Phase 8; a different problem, see §2.8); circuit breakers around Redis (Phase 11).
+**Out of scope.** `confirm` (Phase 7); refunds (Phase 9, will reuse the same executor); idempotent *event consumers* (inbox, Phase 6; a different problem, see §2.8); circuit breakers around Redis (Phase 11).
 
 ---
 
@@ -74,7 +74,7 @@ A. Redis fast path (PR 4b; skipped if Redis is unavailable)
 
 B. Execute (always)
    BEGIN
-     ... business writes (payment, history; outbox from Phase 8) ...
+     ... business writes (payment, history; outbox from Phase 6) ...
      INSERT idempotency_records (scope, fp, resource, status, response)    ← last statement
    COMMIT
    → Redis: SET "COMPLETED|fp" PX 24h  (best effort)
@@ -94,7 +94,7 @@ D. Decide from MySQL
 
 ### 2.3 Why the record is inserted *last* (and has no IN_PROGRESS state)
 
-The blueprint inserts `IN_PROGRESS` first and updates it to `COMPLETED` at the end, **in the same transaction**. Another transaction can never see the `IN_PROGRESS` row (it's uncommitted), so the state is invisible and the update is a wasted write. Every request in Phases 4–9 is **one local transaction** (the saga makes Phase 6 asynchronous after commit), so in MySQL:
+The blueprint inserts `IN_PROGRESS` first and updates it to `COMPLETED` at the end, **in the same transaction**. Another transaction can never see the `IN_PROGRESS` row (it's uncommitted), so the state is invisible and the update is a wasted write. Every request in Phases 4–9 is **one local transaction** (the saga makes Phase 7 asynchronous after commit), so in MySQL:
 
 > **A record exists ⇔ the work committed ⇔ the response is final.**
 
@@ -168,7 +168,7 @@ The response is stored as JSON (about 1.5 KB for a payment) plus the status code
 
 ### 2.9 Two kinds of idempotency (don't mix them up)
 
-| | **API idempotency (this phase)** | **Consumer idempotency (Phase 8, inbox)** |
+| | **API idempotency (this phase)** | **Consumer idempotency (Phase 6, inbox)** |
 |---|---|---|
 | Duplicate comes from | A client retrying HTTP | Kafka redelivering an event |
 | Key chosen by | The client (`Idempotency-Key`) | Us (`event_id`) |

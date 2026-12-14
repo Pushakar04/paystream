@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:paystream:event-envelope:v1",
+  "title": "Event envelope v1",
+  "description": "Every Kafka record value on every Paystream topic. data is described by the schema of event_type + event_version.",
+  "type": "object",
+  "required": [
+    "event_id",
+    "event_type",
+    "event_version",
+    "aggregate_type",
+    "aggregate_id",
+    "aggregate_version",
+    "merchant_id",
+    "livemode",
+    "occurred_at",
+    "producer",
+    "correlation_id",
+    "causation_id",
+    "data"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "pattern": "^evt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "description": "Unique per event: the consumer dedupe key"
+    },
+    "event_type": {
+      "type": "string",
+      "pattern": "^[a-z][a-z_]*\\.[a-z][a-z_]*$"
+    },
+    "event_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "aggregate_type": {
+      "type": "string",
+      "enum": [
+        "payment",
+        "merchant",
+        "api_key"
+      ]
+    },
+    "aggregate_id": {
+      "type": "string",
+      "pattern": "^[a-z]{2,3}_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "description": "Public ID of the aggregate; also the Kafka key on payment topics"
+    },
+    "aggregate_version": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "Aggregate version after the change. Ignore events at or below the version already applied"
+    },
+    "merchant_id": {
+      "type": "string",
+      "pattern": "^mer_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "livemode": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "null exactly when the aggregate is not mode-specific (merchant)"
+    },
+    "occurred_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "description": "UTC, exactly 3 fractional digits"
+    },
+    "producer": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,63}$"
+    },
+    "correlation_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "description": "The request that started the chain; null when no request did"
+    },
+    "causation_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^evt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "description": "The event this one reacted to; null when a request caused it"
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "aggregate_type": {
+            "const": "merchant"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "livemode": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "livemode": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  ]
+}

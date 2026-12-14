@@ -25,4 +25,9 @@ paths = [
 regexes = [
     '''\.\.\.''',
     '''^order-\d+-attempt-\d+$''',
+    # Event-contract fixtures (Phase 5): example API-key PREFIXES, the public lookup part of a key
+    # that events carry on purpose. Exact values only; a real prefix is not a secret either, but a
+    # pattern here would hide real secrets that happen to look similar.
+    '''^7QX2M9KD4HZT$''',
+    '''^M4N8P2R6T0VW$''',
 ]

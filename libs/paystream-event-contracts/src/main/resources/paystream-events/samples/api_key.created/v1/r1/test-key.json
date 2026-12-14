@@ -1,0 +1,19 @@
+{
+  "event_id": "evt_01JF2000000000000000000005",
+  "event_type": "api_key.created",
+  "event_version": 1,
+  "aggregate_type": "api_key",
+  "aggregate_id": "key_01JF2A2000000000000000000K",
+  "aggregate_version": 0,
+  "merchant_id": "mer_01JF2A1B2C3D4E5F6G7H8J9K0M",
+  "livemode": false,
+  "occurred_at": "2026-12-10T08:05:00.000Z",
+  "producer": "merchant-service",
+  "correlation_id": "req_01JF2A2000000000000000000R",
+  "causation_id": null,
+  "data": {
+    "api_key_id": "key_01JF2A2000000000000000000K",
+    "key_prefix": "7QX2M9KD4HZT",
+    "created_at": "2026-12-10T08:05:00.000Z"
+  }
+}

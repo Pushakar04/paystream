@@ -194,11 +194,11 @@ Read the lessons in order; each one builds on the one before. Paths are relative
 
 ## 10. Idempotency-Key: required today, enforced in Phase 4
 
-**Paystream example.** A merchant's server sends `POST /v1/payments`, times out, and retries. Today that creates **two** CREATED payments. That's harmless now, because nothing moves money yet. Once `confirm` exists (Phase 6), two confirmed payments would mean a double charge.
+**Paystream example.** A merchant's server sends `POST /v1/payments`, times out, and retries. Today that creates **two** CREATED payments. That's harmless now, because nothing moves money yet. Once `confirm` exists (Phase 7), two confirmed payments would mean a double charge.
 
 **In simple words.** We already make every client put a "this is attempt #order-1001" label on the request, so their code is ready. The machine that recognises a repeated label arrives in Phase 4.
 
-**The concept.** Requiring the header now means merchants integrate correctly from day one, and Phase 4 changes behaviour without changing the contract. **Hard rule: Phase 4 merges before Phase 6 adds `confirm`.** Shipping a money-moving endpoint without deduplication would be a real double-charge risk.
+**The concept.** Requiring the header now means merchants integrate correctly from day one, and Phase 4 changes behaviour without changing the contract. **Hard rule: Phase 4 merges before Phase 7 adds `confirm`.** Shipping a money-moving endpoint without deduplication would be a real double-charge risk.
 
 **Where in the code.** `api/IdempotencyKeys.java`, `docs/phases/phase-03-payment-core.md` §2.6.
 
@@ -210,7 +210,7 @@ Read the lessons in order; each one builds on the one before. Paths are relative
 
 1. Why is the index `(status, expires_at)` and not `(expires_at, status)`?
 2. In the cancel vs. sweeper race, which exact SQL condition makes the cancel lose, and what does the client receive?
-3. From Phase 6, `confirm` will check `now >= expires_at` itself instead of trusting `status = 'EXPIRED'`. Why?
+3. From Phase 7, `confirm` will check `now >= expires_at` itself instead of trusting `status = 'EXPIRED'`. Why?
 4. Why does the sweeper use a pessimistic lock while cancel uses an optimistic one?
 5. A teammate proposes storing `amount` as `DECIMAL(19,4)` "to be safe". What do you say?
 

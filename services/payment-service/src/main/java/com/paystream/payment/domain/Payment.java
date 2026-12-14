@@ -192,7 +192,7 @@ public class Payment extends BaseEntity {
         return p;
     }
 
-    /** Merchant cancels a payment that hasn't been authorized (Phase 6 adds voiding AUTHORIZED). */
+    /** Merchant cancels a payment that hasn't been authorized (Phase 7 adds voiding AUTHORIZED). */
     public void cancel(CancellationReason reason, Actor actor, Instant now) {
         Objects.requireNonNull(reason, "reason");
         if (status != PaymentStatus.CREATED) {

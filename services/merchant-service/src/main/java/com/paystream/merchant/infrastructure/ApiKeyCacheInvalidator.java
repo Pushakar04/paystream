@@ -21,7 +21,7 @@ import org.springframework.stereotype.Component;
  * Called only <b>after</b> the database transaction commits: invalidating first would let a
  * concurrent request re-cache the old (still committed) state. Pub/sub is fire-and-forget: a
  * gateway that is disconnected at that moment misses the message, so its short L1 TTL (10 s) is the
- * backstop. Kafka-based durable invalidation arrives in Phase 5.
+ * backstop. Kafka-based durable invalidation arrives with the outbox in Phase 6.
  */
 @Component
 public class ApiKeyCacheInvalidator {

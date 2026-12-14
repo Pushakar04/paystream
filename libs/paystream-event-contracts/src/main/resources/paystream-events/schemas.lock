@@ -1,0 +1,22 @@
+# Released event-contract files and their SHA-256 (line endings normalised to LF).
+#
+# A file listed here is RELEASED: it may be read by a consumer deployed weeks ago, or by a replay
+# of a 7-day-old topic. Never edit it. To change a contract:
+#   - compatible change (add an OPTIONAL field): add schemas/<type>/v<n>/r<next>.json and samples
+#     under r<next>/, then add their lines here. CompatibilityTest checks r<next> against r<prev>.
+#   - breaking change: a new version v<n+1> (dual-published during the migration).
+# SchemaLockTest fails if a listed file changes, disappears, or an unlisted file appears.
+456e605192e1acc5d14c1ca569f6776e5ec1decc073272ea539cf6c1de0b0f42  samples/api_key.created/v1/r1/test-key.json
+f9b1c023a688d5da4f2a990fa57d48f2d10264a6d7ce81c239891a13e1a9baaf  samples/api_key.revoked/v1/r1/live-key-revoked.json
+e92c238c9052aa0a17fb8f7699ef01cda7cb95ff5b47e4de1814680dd54cc5c5  samples/merchant.registered/v1/r1/signup.json
+a29dca36993d991399204c581cc5661d49ba976f814fc0997e72ce558742ebc1  samples/payment.cancelled/v1/r1/requested-by-customer.json
+24c960de56ea68c706731e4add2c8cc172cd5b762f0b747fae9367f13566184b  samples/payment.created/v1/r1/automatic-capture-inr.json
+a1c5bd3e59987de20faebce571133adac5c9053d9c18a753df2a43404e900cb6  samples/payment.created/v1/r1/manual-capture-jpy-live.json
+e3dfa7ebda6f1cb66f1c660235e314455c7830c0a3cdbe11b200e6daa90d1290  samples/payment.expired/v1/r1/swept.json
+be918d485e16e0b0bcedde77cd54f48dd3e083c054aea683a2073bfbe77c96ba  schemas/api_key.created/v1/r1.json
+7650d9490bb5a78eb148b58338a66e1481f0dd2341d63640de14b2b492d15927  schemas/api_key.revoked/v1/r1.json
+8add8ea7f7b3694d78f7f2cde12314d51b53c079af86e848292d673e1289ec3a  schemas/envelope/v1/r1.json
+669f84348836621fd225991f36b4de86612db34b1af6412a6071bc90538217c3  schemas/merchant.registered/v1/r1.json
+62cb4b677646d2070263c45bbbf5dc1c6c1ef731e5aa95665ebdad0dd6e81ad6  schemas/payment.cancelled/v1/r1.json
+226f93a73d333ef5f41060fdfe396c4470da5140ce243fee9355dd53ea3552f2  schemas/payment.created/v1/r1.json
+265ff124ff7830eff592d2771ffdf8cc9af8db1fa495d3383daa5dfcd6459159  schemas/payment.expired/v1/r1.json

@@ -1,0 +1,19 @@
+{
+  "event_id": "evt_01JF2A1B2D0000000000000004",
+  "event_type": "merchant.registered",
+  "event_version": 1,
+  "aggregate_type": "merchant",
+  "aggregate_id": "mer_01JF2A1B2C3D4E5F6G7H8J9K0M",
+  "aggregate_version": 0,
+  "merchant_id": "mer_01JF2A1B2C3D4E5F6G7H8J9K0M",
+  "livemode": null,
+  "occurred_at": "2026-12-10T08:00:00.250Z",
+  "producer": "merchant-service",
+  "correlation_id": "req_01JF2A1B2C0000000000000004",
+  "causation_id": null,
+  "data": {
+    "merchant_id": "mer_01JF2A1B2C3D4E5F6G7H8J9K0M",
+    "status": "ACTIVE",
+    "registered_at": "2026-12-10T08:00:00.247Z"
+  }
+}

@@ -21,7 +21,7 @@ For every service `<svc>`:
 
 Neither user has rights on any other service's schema. Isolation between services is **enforced by MySQL grants**, not only by convention.
 
-The ledger goes further in Phase 7: `ledger_app` gets only `SELECT, INSERT` on journal tables (immutability enforced by the database).
+The ledger goes further in Phase 8: `ledger_app` gets only `SELECT, INSERT` on journal tables (immutability enforced by the database).
 
 ## Alternatives considered
 

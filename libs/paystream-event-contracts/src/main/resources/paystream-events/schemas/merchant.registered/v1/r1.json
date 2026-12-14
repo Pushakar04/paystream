@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:paystream:event:merchant.registered:v1",
+  "title": "merchant.registered v1 (data)",
+  "description": "A merchant signed up. No business name or email (decision P5-6).",
+  "type": "object",
+  "required": [
+    "merchant_id",
+    "status",
+    "registered_at"
+  ],
+  "properties": {
+    "merchant_id": {
+      "type": "string",
+      "pattern": "^mer_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "ACTIVE",
+        "SUSPENDED"
+      ],
+      "description": "Open enum"
+    },
+    "registered_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "description": "UTC, exactly 3 fractional digits"
+    }
+  }
+}

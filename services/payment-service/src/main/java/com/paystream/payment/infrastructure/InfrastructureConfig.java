@@ -28,7 +28,7 @@ public class InfrastructureConfig {
      * <ul>
      *   <li>{@code "amount": 12.5} must not become 12 (Jackson truncates by default);
      *   <li>{@code "amount": "125000"} must not be guessed into a number;
-     *   <li>an unknown field ({@code "amout"}, or {@code "confirm"} before Phase 6) must not be
+     *   <li>an unknown field ({@code "amout"}, or {@code "confirm"} before Phase 7) must not be
      *       silently ignored.
      * </ul>
      */
