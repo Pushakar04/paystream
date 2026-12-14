@@ -32,6 +32,7 @@
 
     <modules>
         <module>libs/paystream-common</module>
+        <module>libs/paystream-event-contracts</module>
         <module>libs/paystream-web-starter</module>
         <module>libs/paystream-security-starter</module>
         <module>libs/paystream-test-support</module>
@@ -51,6 +52,8 @@
 
         <!-- Libraries not managed by Spring Boot -->
         <java-uuid-generator.version>5.2.0</java-uuid-generator.version>
+        <!-- JSON Schema draft 2020-12 validation (event contract tests). 3.x is built on Jackson 3. -->
+        <json-schema-validator.version>3.0.9</json-schema-validator.version>
 
         <!-- Build plugins -->
         <spotless-maven-plugin.version>3.12.0</spotless-maven-plugin.version>
@@ -79,6 +82,11 @@
             </dependency>
             <dependency>
                 <groupId>com.paystream</groupId>
+                <artifactId>paystream-event-contracts</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.paystream</groupId>
                 <artifactId>paystream-web-starter</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -91,6 +99,12 @@
                 <groupId>com.paystream</groupId>
                 <artifactId>paystream-test-support</artifactId>
                 <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>com.networknt</groupId>
+                <artifactId>json-schema-validator</artifactId>
+                <version>${json-schema-validator.version}</version>
             </dependency>
 
             <!-- UUIDv7 generation (RFC 9562), see ADR-0009 -->

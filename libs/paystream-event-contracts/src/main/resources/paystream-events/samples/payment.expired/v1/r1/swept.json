@@ -1,0 +1,21 @@
+{
+  "event_id": "evt_01JF5B00000000000000000003",
+  "event_type": "payment.expired",
+  "event_version": 1,
+  "aggregate_type": "payment",
+  "aggregate_id": "pay_01JF3ZB0000000000000000003",
+  "aggregate_version": 1,
+  "merchant_id": "mer_01JF2A1B2C3D4E5F6G7H8J9K0M",
+  "livemode": false,
+  "occurred_at": "2026-12-15T10:16:02.517Z",
+  "producer": "payment-service",
+  "correlation_id": null,
+  "causation_id": null,
+  "data": {
+    "payment_id": "pay_01JF3ZB0000000000000000003",
+    "status": "EXPIRED",
+    "amount": 99900,
+    "currency": "USD",
+    "expired_at": "2026-12-15T10:16:02.511Z"
+  }
+}

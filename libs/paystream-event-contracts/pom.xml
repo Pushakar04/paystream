@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  paystream-event-contracts: the published language between services (Phase 5).
+
+  What is in here: the event envelope, one record per event type and version, the JSON Schemas
+  that are the actual contract, frozen golden samples, the codec, and the topic specs.
+
+  Rules:
+    - Plain Java + Jackson. No Spring, no Kafka client: producers and consumers wire those up.
+    - Records here are wire DTOs, not domain entities. Consumers map them into their own model.
+    - Released schemas and samples are immutable (schemas.lock). See docs/phases/phase-05.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.paystream</groupId>
+        <artifactId>paystream-parent</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+        <relativePath>../../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>paystream-event-contracts</artifactId>
+    <name>Paystream :: Lib :: Event Contracts</name>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.paystream</groupId>
+            <artifactId>paystream-common</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>tools.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>com.networknt</groupId>
+            <artifactId>json-schema-validator</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>
