@@ -36,10 +36,13 @@ make build       # format check + all tests (Testcontainers needs Docker)
 make run-merchant   # terminal 1: merchant-service on :8081
 ```
 ```bash
-make run-gateway    # terminal 2: api-gateway on :8080, the public entry point
+make run-payment    # terminal 2: payment-service on :8082
 ```
 ```bash
-make e2e            # terminal 3: end-to-end check (register, login, API key, revoke)
+make run-gateway    # terminal 3: api-gateway on :8080, the public entry point
+```
+```bash
+make e2e            # terminal 4: end-to-end check (merchant, API key, create/read/cancel payment)
 ```
 
 Without `make` (e.g. Windows):
@@ -58,6 +61,7 @@ docker compose --project-directory deploy/docker-compose -f deploy/docker-compos
 | http://localhost:8080 | **api-gateway**: the public API (`/v1/...`). Clients call this, not the services |
 | http://localhost:8180/actuator/health | api-gateway health (management port, never public) |
 | http://localhost:8081/actuator/health | merchant-service health |
+| http://localhost:8082/actuator/health | payment-service health |
 | http://localhost:3000 | Grafana (admin / `GRAFANA_ADMIN_PASSWORD` from `.env`) → *Paystream / Service Overview* |
 | http://localhost:9090 | Prometheus |
 | http://localhost:8089 | Kafka UI (start with `--profile tools`) |
