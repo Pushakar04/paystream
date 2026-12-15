@@ -518,7 +518,7 @@ Money representation (floating point, minor units, currency exponents) · value 
 | **P3-1** | Extract passport verification into `paystream-security-starter` now, and migrate merchant-service in a behaviour-neutral PR 3a | **Yes**. A second consumer appears now, five more later |
 | **P3-2** | `Idempotency-Key` required and validated now, deduplicated from Phase 4; Phase 4 is a hard prerequisite of `confirm` | **Yes** (§2.6) |
 | **P3-3** | Build the expiry sweeper in Phase 3 (vs deferring to Phase 7) | **Yes**. It's the cleanest place to learn SKIP LOCKED and optimistic-lock races before the saga makes everything concurrent |
-| **P3-4** | Amount limits and currencies from platform config until merchant events (Phase 6, via the outbox) | **Yes** (§2.5) |
+| **P3-4** | Amount limits and currencies from platform config until merchant events (Phase 6, via the outbox) | **Yes** (§2.5). *Update (Phase 6 P6-10): no per-merchant settings exist to project yet; moved to the backlog item "per-merchant settings" in `PROGRESS.md`* |
 | **P3-5** | Card `brand`/`last4` null until authorization | **Yes**. They come from the network, not from token guessing |
 | **P3-6** | Schema deviations from the blueprint (added columns, only the indexes Phase 3 queries use, status `CHECK`) | **Yes** (§4) |
 | **P3-7** | Dashboard users: read-only (`GET`) in Phase 3; create/cancel via API key only | **Yes** |

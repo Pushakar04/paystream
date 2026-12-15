@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | DESIGN, awaiting approval of decisions P6-1..P6-12 (§11). No code yet |
+| **Status** | DESIGN approved (P6-1..12). **6a** implemented, awaiting PR review (§12) |
 | **Branch** | `phase/06-outbox` |
 | **Blueprint sections** | §6 (shared libraries), §8 (shared `outbox_events` / `processed_events` DDL), §9.4 (delivery semantics), §9.5 (retry, DLT, ordering), §12.3 (crash after commit, Kafka down), §19.2 row 6, F3/F4/F11 |
 | **Exit criteria (blueprint §19.2)** | **Chaos test:** kill the service after commit → the event is still delivered. **Kafka-down test:** APIs keep working, events queue and drain in order when Kafka returns |
@@ -626,7 +626,7 @@ Dual write and why "after commit" isn't enough · transactional outbox · pollin
 
 ---
 
-## 11. Decisions (awaiting approval)
+## 11. Decisions (approved)
 
 | # | Decision | Recommendation |
 |---|---|---|
@@ -642,3 +642,58 @@ Dual write and why "after commit" isn't enough · transactional outbox · pollin
 | **P6-10** | **Roadmap change:** no payment-service merchant projection in Phase 6; P3-4 moves to a backlog item "per-merchant settings" | **Yes** (§2.10) |
 | **P6-11** | Admin outbox/DLT endpoints wait for admin auth (Phase 13); metrics + runbook now | **Yes** (§2.11) |
 | **P6-12** | PR split: **6a** `paystream-outbox` + relay ITs · **6b** producers in both services + chaos/Kafka-down E2E · **6c** gateway consumer, pub/sub removal, DLT, revocation E2E, learning doc | **Yes** |
+
+---
+
+## 12. Implementation notes (PR 6a: `libs/paystream-outbox`)
+
+### 12.1 What was built
+
+| Class | Role |
+|---|---|
+| `OutboxWriter` | `append(envelope)`: refuses to run outside a transaction, encodes with `EventCodec`, inserts one row |
+| `OutboxRepository` | all outbox SQL: insert, pending scan, fenced mark, fenced failure record, purge, pending stats |
+| `RelayLease` / `LeaseKeeper` | lease row with fencing token / this instance's view of it (own thread, monotonic local expiry) |
+| `OutboxRelay` | one round = read → send all → wait in order → mark the successful prefix; loop with backoff |
+| `KafkaOutboxSender` | relay-only producer copied from the service's Spring Boot producer config, with forced guarantees |
+| `OutboxPurgeJob` | leader-only batched delete of rows published more than 7 days ago |
+| `OutboxMetrics` | the §2.12 meters (pending gauges leader-only, NaN elsewhere) |
+| `OutboxRuntime` | `SmartLifecycle`: threads `outbox-relay`, `outbox-lease`, `outbox-maintenance`; releases the lease on stop |
+| `OutboxAutoConfiguration` | writer whenever there is a `DataSource`; relay only with `paystream.outbox.enabled` (default true) and a Kafka `ProducerFactory` |
+| `paystream-outbox/mysql/outbox.sql` | canonical DDL; services copy it into their own Flyway migration (6b) |
+
+No service depends on the library yet: 6b adds the producers.
+
+### 12.2 Changes from the design (and why)
+
+| Design said | Built | Why |
+|---|---|---|
+| Fenced mark "joins the lease row" in the `UPDATE` | `SELECT token … FOR SHARE` on the lease row, then the `UPDATE`, in one short transaction | The shared lock blocks a takeover (which needs an exclusive lock) until the mark commits, so check and update are atomic. A multi-table `UPDATE` reports an ambiguous row count (matched rows across both tables), and the relay needs the exact count |
+| One relay loop renews the lease and relays | Separate `outbox-lease` thread | A batch may legitimately wait up to 35 s for Kafka (delivery timeout + 5 s). A renewal stuck behind it would lose a 10 s lease while the relay is healthy |
+| — | Local leadership counted from **before** the acquire statement | The database set its expiry while the statement ran, so the local view always ends first. Caught by mutation M9 |
+| `max.block.ms 5 s`, `delivery.timeout.ms 30 s` | plus `request.timeout.ms 10 s` | Kafka refuses `delivery.timeout.ms < linger.ms + request.timeout.ms`, and the default request timeout is 30 s |
+| — | `paystream.outbox.producer.*` override map; `acks=all`, idempotence, in-flight 5 and serializers are forced last | Tests need short timeouts; nobody may weaken the guarantee by config (mutation M8) |
+| `Propagation.MANDATORY` | Programmatic check of `TransactionSynchronizationManager.isActualTransactionActive()` | Same rule, but it holds however the bean is called (no proxy needed) |
+| — | A synchronous send failure (e.g. no metadata within `max.block.ms`) stops the batch: later rows are not even sent | They couldn't be marked anyway; sending them would only create duplicates |
+| — | `created_at`, `published_at` and lease expiry all use the DB clock (`NOW(6)`) | Instances with skewed clocks still agree on ages and on who leads |
+| `OutboxAssertions` in test-support (§7) | Deferred to 6b | Its job is to compare a **service's** migrated tables with the canonical DDL; the first services arrive in 6b |
+
+### 12.3 Evidence
+
+- **Module tests: 58, 0 failures.**
+  - Unit (34): the relay's decisions, backoff, lease keeper, properties, producer settings, writer, auto-configuration.
+  - Integration (24, MySQL 8.4 + Kafka 4.3.2 via Testcontainers):
+    - writer: exact codec bytes stored, rollback leaves nothing, no transaction = nothing written, duplicate `event_id` refused;
+    - lease: single winner among 8 concurrent instances, takeover after expiry with a new token, ex-leader fenced out, release;
+    - repository: pending order, purge never touches pending rows, batch limits, stats, `EXPLAIN` shows `idx_outbox_pending` with no filesort for both the pending scan and the purge (5 000 rows, 1 % pending);
+    - relay: **1 000 events over 50 payments arrive in version order per key**; bytes and headers as stored; crash between ack and mark → every event exactly twice, none lost; **broker paused → round fails, rows stay pending with `publish_attempts` and `last_error` → broker resumed → all 20 versions of one payment drain in order**;
+    - runtime: two instances, exactly one leader, graceful stop hands over in under 1 s, 20 events across the handover all delivered.
+- **Mutation checks: 12 of 12 caught** (M1 mark whole batch on partial failure · M2 no fencing check · M3 token never bumps · M4 `SET` order swapped · M5 writer outside a transaction · M6 purge by `created_at` · M7 pending in reverse order · M8 `acks` not forced · M9 local validity from after the call · M10 no release on stop · M11 mark without the `published_at IS NULL` guard · M12 no backoff on failure).
+- **Full repository build: 609 tests, 0 failures** (551 before + 58), `./mvnw clean verify`, 3 min 13 s on the cloud dev container.
+
+### 12.4 Known limitations
+
+- **Relay throughput is unmeasured.** One thread, batched async sends. No TPS is claimed; Phase 15 measures it.
+- The Kafka-down IT pauses a **single** broker container. The real exit-criterion test (all 3 Compose brokers stopped, real services) is 6b's E2E.
+- A paused ex-leader can still **send** after losing the lease (fencing only stops its writes to MySQL). That produces duplicates, which is by design (§2.4).
+- A row that can never be published blocks the rows behind it, by design. The alert and runbook arrive with 6b, when there is a service to alert on.
