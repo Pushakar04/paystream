@@ -819,7 +819,7 @@ Each commit builds and passes its module's tests on its own. Deploying them out 
   - **Redis stopped:** revoke 204 (was 503), key rejected after 901 ms, group lag ≥ 1 until Redis is back, then 0;
   - both exit criteria again (14 s, 10 s).
 - **Earlier E2Es:** Phase 2 13/13 (its revocation check, now served by Kafka: 122 ms vs 38 ms with pub/sub), Phase 3 21/21, Phase 4 18/18, Phase 5 18/18.
-- Full repository build: see §14.5.
+- **Full repository build** `./mvnw clean verify` (with spotless check): BUILD SUCCESS, **642 tests, 0 failures, 0 errors, 0 skipped** (630 after 6b + 13 new − 1 removed pub/sub test).
 
 ### 14.4 Known limitations
 
