@@ -747,7 +747,7 @@ The Redis invalidator stays in this PR: removing the dual write is 6c, together 
   - **exit criterion 1:** relay off, create → 201, row pending, `kill -9`, event not on Kafka; restart with relay on → event delivered (13 s including JVM startup);
   - **exit criterion 2:** all 3 brokers stopped → 10 creates + 5 cancels all succeed, 15 rows pending → brokers started → outbox drained 8 s after `docker start`, every payment's events in order.
 - **Earlier E2Es unchanged:** Phase 2 13/13, Phase 3 21/21, Phase 4 18/18, Phase 5 18/18.
-- Full repository build: see §13.5 (filled after the run).
+- **Full repository build** `./mvnw clean verify` (with spotless check): BUILD SUCCESS, **630 tests, 0 failures, 0 errors, 0 skipped** (609 after 6a + 21 new). One existing assertion changed: `MerchantServiceSmokeIT` now expects Flyway version 6.
 
 ### 13.4 Known limitations
 
