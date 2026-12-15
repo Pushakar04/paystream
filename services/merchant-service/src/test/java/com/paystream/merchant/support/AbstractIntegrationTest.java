@@ -1,7 +1,6 @@
 package com.paystream.merchant.support;
 
 import com.paystream.test.containers.MySqlContainerConfig;
-import com.paystream.test.containers.RedisContainerConfig;
 import com.paystream.test.passport.TestPassports;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -22,15 +21,15 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Base for merchant-service integration tests: real MySQL + Redis (Testcontainers), the full HTTP
- * stack on a random port, and passports minted by {@link TestPassports}.
+ * Base for merchant-service integration tests: real MySQL (Testcontainers), the full HTTP stack on
+ * a random port, and passports minted by {@link TestPassports}.
  *
  * <p>All subclasses share one Spring context (identical configuration), so the containers start
  * once per test run. Tests therefore must not depend on a clean database: each registers its own
  * merchant with a unique email.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@Import({MySqlContainerConfig.class, RedisContainerConfig.class})
+@Import(MySqlContainerConfig.class)
 @ActiveProfiles("it")
 public abstract class AbstractIntegrationTest {
 

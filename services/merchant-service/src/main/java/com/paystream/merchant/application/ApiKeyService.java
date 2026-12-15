@@ -9,7 +9,6 @@ import com.paystream.merchant.domain.ApiKey;
 import com.paystream.merchant.domain.AuditEvent;
 import com.paystream.merchant.domain.Merchant;
 import com.paystream.merchant.domain.Permission;
-import com.paystream.merchant.infrastructure.ApiKeyCacheInvalidator;
 import com.paystream.merchant.infrastructure.ApiKeyRepository;
 import com.paystream.merchant.infrastructure.MerchantRepository;
 import com.paystream.merchant.security.ApiKeyHasher;
@@ -46,7 +45,6 @@ public class ApiKeyService {
     private final ApiKeyRepository keys;
     private final MerchantRepository merchants;
     private final ApiKeyHasher hasher;
-    private final ApiKeyCacheInvalidator invalidator;
     private final AuditLog auditLog;
     private final OutboxWriter outbox;
     private final TransactionTemplate tx;
@@ -58,7 +56,6 @@ public class ApiKeyService {
             ApiKeyRepository keys,
             MerchantRepository merchants,
             ApiKeyHasher hasher,
-            ApiKeyCacheInvalidator invalidator,
             AuditLog auditLog,
             TransactionTemplate tx,
             Clock clock,
@@ -68,7 +65,6 @@ public class ApiKeyService {
         this.keys = keys;
         this.merchants = merchants;
         this.hasher = hasher;
-        this.invalidator = invalidator;
         this.auditLog = auditLog;
         this.tx = tx;
         this.clock = clock;
@@ -120,74 +116,70 @@ public class ApiKeyService {
      * Zero-downtime rotation: a new key is issued and the old one keeps working for the grace
      * period, so the merchant can deploy the new key before the old one stops. A grace of 0 revokes
      * the old key immediately (e.g. it leaked).
+     *
+     * <p>With a grace period nothing is sent to the gateways: an entry they cached before the
+     * rotation lives at most 5 minutes (L2 TTL), far less than the shortest grace (1 h), and the
+     * next fill carries the new {@code expires_at}.
      */
     public IssuedKey rotate(Caller caller, UUID keyId, int gracePeriodHours) {
         caller.requireUser();
         requireAnyKeyPermission(caller);
-        Holder<ApiKey> old = new Holder<>();
-        IssuedKey issued =
-                tx.execute(status -> {
-                    ApiKey current = lockOwnedKey(caller, keyId);
-                    MerchantAccess.require(caller, Permission.manageKeys(current.getMode()));
-                    Instant now = clock.instant();
-                    IssuedKey fresh =
-                            newKey(
-                                    current.getMerchantId(),
-                                    current.getMode(),
-                                    current.getName(),
-                                    caller,
-                                    now);
-                    if (gracePeriodHours == 0) {
-                        current.expireAt(now, fresh.key().getId());
-                        current.revoke(caller.subjectId(), now);
-                        outbox.append(
-                                MerchantEvents.apiKeyRevoked(current, RequestIdFilter.current()));
-                    } else {
-                        current.expireAt(
-                                now.plus(Duration.ofHours(gracePeriodHours)), fresh.key().getId());
-                    }
-                    auditLog.record(
+        return tx.execute(status -> {
+            ApiKey current = lockOwnedKey(caller, keyId);
+            MerchantAccess.require(caller, Permission.manageKeys(current.getMode()));
+            Instant now = clock.instant();
+            IssuedKey fresh =
+                    newKey(
                             current.getMerchantId(),
-                            AuditLog.Actor.user(caller.subjectId()),
-                            AuditEvent.Action.API_KEY_ROTATED,
-                            "api_key",
-                            current.getId(),
-                            Map.of(
-                                    "new_key_id",
-                                    fresh.key().publicId(),
-                                    "grace_period_hours",
-                                    gracePeriodHours));
-                    old.value = current;
-                    return fresh;
-                });
-        // Even with a grace period the gateway must refetch: its cached entry doesn't know the
-        // key now has an expiry.
-        invalidator.invalidate(old.value.getKeyPrefix());
-        return issued;
+                            current.getMode(),
+                            current.getName(),
+                            caller,
+                            now);
+            if (gracePeriodHours == 0) {
+                current.expireAt(now, fresh.key().getId());
+                current.revoke(caller.subjectId(), now);
+                outbox.append(MerchantEvents.apiKeyRevoked(current, RequestIdFilter.current()));
+            } else {
+                current.expireAt(now.plus(Duration.ofHours(gracePeriodHours)), fresh.key().getId());
+            }
+            auditLog.record(
+                    current.getMerchantId(),
+                    AuditLog.Actor.user(caller.subjectId()),
+                    AuditEvent.Action.API_KEY_ROTATED,
+                    "api_key",
+                    current.getId(),
+                    Map.of(
+                            "new_key_id",
+                            fresh.key().publicId(),
+                            "grace_period_hours",
+                            gracePeriodHours));
+            return fresh;
+        });
     }
 
-    /** Idempotent: revoking a revoked key returns normally (and re-sends the invalidation). */
+    /**
+     * Idempotent: revoking a revoked key returns normally and emits nothing. The gateways learn
+     * about a revocation from the {@code api_key.revoked} event (Phase 6): MySQL is the only thing
+     * this call depends on.
+     */
     public void revoke(Caller caller, UUID keyId) {
         caller.requireUser();
         requireAnyKeyPermission(caller);
-        ApiKey revoked =
-                tx.execute(status -> {
-                    ApiKey key = lockOwnedKey(caller, keyId);
-                    MerchantAccess.require(caller, Permission.manageKeys(key.getMode()));
-                    if (key.revoke(caller.subjectId(), clock.instant())) {
-                        // only a real state change is announced: revoking twice emits one event
-                        outbox.append(MerchantEvents.apiKeyRevoked(key, RequestIdFilter.current()));
-                        auditLog.record(
-                                key.getMerchantId(),
-                                AuditLog.Actor.user(caller.subjectId()),
-                                AuditEvent.Action.API_KEY_REVOKED,
-                                "api_key",
-                                key.getId(),
-                                Map.of("prefix", key.getKeyPrefix()));
-                    }
-                    return key;
-                });
-        invalidator.invalidate(revoked.getKeyPrefix()); // after commit, see the invalidator docs
+        tx.executeWithoutResult(status -> {
+            ApiKey key = lockOwnedKey(caller, keyId);
+            MerchantAccess.require(caller, Permission.manageKeys(key.getMode()));
+            if (key.revoke(caller.subjectId(), clock.instant())) {
+                // only a real state change is announced: revoking twice emits one event
+                outbox.append(MerchantEvents.apiKeyRevoked(key, RequestIdFilter.current()));
+                auditLog.record(
+                        key.getMerchantId(),
+                        AuditLog.Actor.user(caller.subjectId()),
+                        AuditEvent.Action.API_KEY_REVOKED,
+                        "api_key",
+                        key.getId(),
+                        Map.of("prefix", key.getKeyPrefix()));
+            }
+        });
     }
 
     /**
@@ -255,9 +247,5 @@ public class ApiKeyService {
                 && !MerchantAccess.can(caller, Permission.MANAGE_LIVE_KEYS)) {
             MerchantAccess.require(caller, Permission.MANAGE_TEST_KEYS); // throws INSUFFICIENT_ROLE
         }
-    }
-
-    private static final class Holder<T> {
-        T value;
     }
 }

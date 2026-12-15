@@ -1,11 +1,9 @@
-# Profile "it" (integration tests). MySQL and Redis are wired to Testcontainers by
+# Profile "it" (integration tests). MySQL is wired to Testcontainers by
 # @ServiceConnection. These values only satisfy the required placeholders, and they point Flyway at
 # the container's single test user (the two-user split is verified against Docker Compose instead).
 DB_HOST: replaced-by-service-connection
 DB_APP_PASSWORD: unused
-REDIS_HOST: replaced-by-service-connection
-REDIS_PASSWORD: ""
-KAFKA_BOOTSTRAP_SERVERS: replaced-by-service-connection:9092   # only EventRoundTripIT imports Kafka
+KAFKA_BOOTSTRAP_SERVERS: replaced-by-service-connection:9092   # only the ITs that import Kafka use it
 spring:
   flyway:
     user: test
