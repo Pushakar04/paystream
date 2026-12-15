@@ -1,0 +1,23 @@
+# Profile "it" (integration tests). MySQL and Kafka are wired to Testcontainers by
+# @ServiceConnection; the acquirer is the real simulator jar (SimulatorProcess). These values only
+# satisfy the required placeholders.
+DB_HOST: replaced-by-service-connection
+DB_APP_PASSWORD: unused
+KAFKA_BOOTSTRAP_SERVERS: replaced-by-service-connection:9092
+ACQUIRER_URL: http://replaced-by-dynamic-property
+ACQUIRER_API_KEY: replaced-by-dynamic-property
+spring:
+  flyway:
+    user: test
+    password: test
+
+paystream:
+  kafka:
+    provision-topics: true
+  authorization:
+    consumer:
+      retry-initial: 50ms
+      retry-max: 200ms
+  acquirer:
+    read-timeout: 1s          # the simulator's slow tokens answer after 2.5 s
+    not-found-after: 3s       # 60 s in production; tests can't wait that long

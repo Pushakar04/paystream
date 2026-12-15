@@ -1,0 +1,110 @@
+# authorization-service: configuration shared by every environment (Phase 7, PR 7b).
+#
+# Rules (same as the other services):
+#   - No secrets in this file. Credentials come from environment variables.
+#   - Anything that differs between environments is a ${PLACEHOLDER} with no default,
+#     so a missing setting fails fast at startup instead of silently using a dev value.
+
+server:
+  port: ${SERVER_PORT:8083}      # no public API: only the management port is used
+  shutdown: graceful
+
+spring:
+  application:
+    name: authorization-service
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+  datasource:
+    url: jdbc:mysql://${DB_HOST}:${DB_PORT:3306}/authorization_db?sslMode=${DB_SSL_MODE:REQUIRED}&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+    username: ${DB_APP_USER:authorization_app}
+    password: ${DB_APP_PASSWORD}
+    hikari:
+      pool-name: authorization-db
+      maximum-pool-size: 10
+      minimum-idle: 10
+      connection-timeout: 2000
+
+  flyway:                        # DDL as a separate privileged user (ADR-0014)
+    user: ${DB_MIGRATOR_USER:authorization_migrator}
+    password: ${DB_MIGRATOR_PASSWORD}
+    locations: classpath:db/migration
+
+  # Kafka: same delivery settings as the other services (Phase 5). Values are EventCodec bytes.
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
+    client-id: ${spring.application.name}
+    producer:                    # the outbox relay (replies) and dead letters
+      acks: all
+      compression-type: lz4
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        linger.ms: 5
+    consumer:
+      enable-auto-commit: false      # commit the offset after the reply is in the outbox (TX2)
+      auto-offset-reset: earliest    # a new group must not skip commands already waiting
+      isolation-level: read-committed
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+      # One command can take up to connect + read timeout (2.5 s) at the acquirer. With Kafka's
+      # default of 500 records per poll, a slow bank would blow max.poll.interval.ms (5 min) and
+      # trigger a rebalance storm. 10 x 2.5 s = 25 s worst case per poll.
+      max-poll-records: 10
+      properties:
+        allow.auto.create.topics: false
+    admin:
+      fail-fast: false
+      operation-timeout: 5s
+      close-timeout: 2s
+      modify-topic-configs: false
+
+paystream:
+  outbox:
+    enabled: ${OUTBOX_RELAY_ENABLED:true}
+  kafka:
+    # Create the topics this service owns (replies, its dead-letter topic). true locally; false in
+    # AWS, where IaC creates them (P5-8).
+    provision-topics: ${KAFKA_PROVISION_TOPICS:false}
+    topics:
+      replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:}
+      min-insync-replicas: ${KAFKA_TOPIC_MIN_INSYNC_REPLICAS:}
+  authorization:
+    consumer:
+      enabled: ${COMMAND_CONSUMER_ENABLED:true}
+      concurrency: 4               # consumer threads; 12 partitions are spread over instances x 4
+      retry-initial: 200ms         # transient DB errors only (P7-8): 200 ms, 400 ms, ... 5 s, unbounded
+      retry-max: 5s
+  acquirer:
+    base-url: ${ACQUIRER_URL}
+    api-key: ${ACQUIRER_API_KEY}
+    connect-timeout: 500ms         # P7-9. Not connected = the request was never sent = FAILED
+    read-timeout: 2s               # P7-9. No answer after sending = UNKNOWN, never re-POSTed
+    not-found-after: 60s           # NOT_FOUND counts as "not processed" only for requests this old
+
+# Actuator on its own port (8183), like every service.
+management:
+  server:
+    port: ${MANAGEMENT_PORT:8183}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        paystream.acquirer.latency: true
+
+logging:
+  structured:
+    format:
+      console: logstash
