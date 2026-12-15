@@ -3,6 +3,8 @@ package com.paystream.payment.application;
 import com.paystream.common.apikey.ApiKeyMode;
 import com.paystream.common.error.ErrorCode;
 import com.paystream.common.error.PaystreamException;
+import com.paystream.outbox.OutboxWriter;
+import com.paystream.payment.application.events.PaymentEvents;
 import com.paystream.payment.domain.Actor;
 import com.paystream.payment.domain.CancellationReason;
 import com.paystream.payment.domain.CaptureMethod;
@@ -16,6 +18,7 @@ import com.paystream.payment.idempotency.IdempotentResult;
 import com.paystream.payment.idempotency.StoredResponse;
 import com.paystream.payment.infrastructure.PaymentRepository;
 import com.paystream.security.Caller;
+import com.paystream.web.RequestIdFilter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.util.Map;
@@ -52,6 +55,7 @@ public class PaymentService {
     private final ObjectMapper json;
     private final Clock clock;
     private final MeterRegistry meters;
+    private final OutboxWriter outbox;
 
     public PaymentService(
             PaymentRepository payments,
@@ -59,7 +63,9 @@ public class PaymentService {
             PaymentProperties properties,
             ObjectMapper json,
             Clock clock,
-            MeterRegistry meters) {
+            MeterRegistry meters,
+            OutboxWriter outbox) {
+        this.outbox = outbox;
         this.payments = payments;
         this.idempotency = idempotency;
         this.properties = properties;
@@ -80,7 +86,10 @@ public class PaymentService {
                         call,
                         () -> {
                             Payment payment = newPayment(caller, request);
-                            payments.save(payment);
+                            payments.saveAndFlush(payment);
+                            // same transaction as the payment row and the idempotency record
+                            outbox.append(
+                                    PaymentEvents.created(payment, RequestIdFilter.current()));
                             return payment;
                         },
                         render);
@@ -154,6 +163,11 @@ public class PaymentService {
                                 () -> {
                                     Payment p = loadOwned(caller, paymentId);
                                     p.cancel(reason, actor(caller), clock.instant());
+                                    // Flush: runs the versioned UPDATE now (a concurrent change
+                                    // fails here) and gives the event the new version.
+                                    payments.flush();
+                                    outbox.append(
+                                            PaymentEvents.cancelled(p, RequestIdFilter.current()));
                                     return p;
                                 },
                                 render);

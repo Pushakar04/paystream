@@ -14,6 +14,8 @@ spring:
       hibernate.generate_statistics: true   # PaymentRepositoryIT counts collection loads
 
 paystream:
+  outbox:
+    enabled: false   # no relay without Kafka; OutboxPublishingIT turns it on
   payments:
     sweeper:
       enabled: false   # tests drive ExpirySweeper directly, with their own "now"

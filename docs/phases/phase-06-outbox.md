@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | DESIGN approved (P6-1..12). **6a** implemented, awaiting PR review (§12) |
+| **Status** | DESIGN approved (P6-1..12). **6a** merged (#21). **6b** implemented, awaiting PR review (§13) |
 | **Branch** | `phase/06-outbox` |
 | **Blueprint sections** | §6 (shared libraries), §8 (shared `outbox_events` / `processed_events` DDL), §9.4 (delivery semantics), §9.5 (retry, DLT, ordering), §12.3 (crash after commit, Kafka down), §19.2 row 6, F3/F4/F11 |
 | **Exit criteria (blueprint §19.2)** | **Chaos test:** kill the service after commit → the event is still delivered. **Kafka-down test:** APIs keep working, events queue and drain in order when Kafka returns |
@@ -697,3 +697,60 @@ No service depends on the library yet: 6b adds the producers.
 - The Kafka-down IT pauses a **single** broker container. The real exit-criterion test (all 3 Compose brokers stopped, real services) is 6b's E2E.
 - A paused ex-leader can still **send** after losing the lease (fencing only stops its writes to MySQL). That produces duplicates, which is by design (§2.4).
 - A row that can never be published blocks the rows behind it, by design. The alert and runbook arrive with 6b, when there is a service to alert on.
+
+---
+
+## 13. Implementation notes (PR 6b: first producers, exit-criteria E2E)
+
+### 13.1 What was built
+
+| Where | Change |
+|---|---|
+| both services | depend on `paystream-outbox`; `paystream.outbox.enabled: ${OUTBOX_RELAY_ENABLED:true}`; ITs default to `false` (no Kafka) |
+| merchant_db `V6__outbox.sql`, payment_db `V4__outbox.sql` | verbatim copies of the canonical DDL, enforced by a test |
+| payment-service `PaymentEvents` | `payment.created` (create), `payment.cancelled` (cancel), `payment.expired` (sweeper, `correlation_id` null) |
+| merchant-service `MerchantEvents` | `merchant.registered` (register), `api_key.created` (every new key, in `newKey`, so create and rotate), `api_key.revoked` (revoke when the state changed; rotate with grace 0) |
+| test-support `OutboxConventions`, `OutboxTable` | "migration = canonical DDL", "no `KafkaTemplate`/`KafkaProducer` in main code" (P6-4, a source scan instead of ArchUnit: one rule doesn't justify a new dependency), read outbox rows back as envelopes |
+| `scripts/e2e/phase-06.sh`, `make e2e` | 21 checks incl. both exit criteria (`make e2e-05` keeps Phase 5's) |
+| `docs/runbooks/outbox.md` | signals, SQL to inspect, what to do for Kafka down, no leader, poison row, duplicates |
+
+The Redis invalidator stays in this PR: removing the dual write is 6c, together with the consumer that replaces it (§2.11, expand before contract).
+
+### 13.2 Changes from the design (and why)
+
+| Design said | Built | Why |
+|---|---|---|
+| `aggregate_version` = `payments.version` "after the change" | Flush (`saveAndFlush` / `flush()`) **before** `append`, then read `getVersion()` | Hibernate bumps `@Version` at flush. Without the flush the event carries the *old* version (mutations MB2, MB3 prove the tests notice). Flushing first also runs the versioned `UPDATE` before the outbox insert, so a concurrent loser fails before writing anything |
+| `merchant.registered` / `api_key.*` versions 1 / 1 / 2 | as designed | `merchant_db` has no `@Version`; the lifecycle position is deterministic |
+| — | Event timestamps are milliseconds; the API shows microseconds | The contract (P5-4) says milliseconds. Consumers that compare with API responses must truncate. Found by `PaymentEventsIT` |
+| Admin stats endpoint | Prometheus metrics + runbook | P6-11 |
+
+### 13.3 Evidence
+
+- **New tests (all green):**
+  - payment-service: `PaymentEventsIT` (8), `OutboxPublishingIT` (1, real broker + real relay), `OutboxConventionsTest` (2);
+  - merchant-service: `MerchantEventsIT` (7), `OutboxPublishingIT` (1), `OutboxConventionsTest` (2).
+  - They cover: each code path writes exactly its events; a replay, a rejected create, a failed cancel, a failed registration and a refused key creation write **nothing**; revoking twice writes one event; rotate with grace writes no revocation.
+  - **10 payments with a cancel and the expiry sweeper racing** each end with exactly one terminal event, matching the final status and carrying the final version (§2.5 write side).
+- **Mutation checks, 8 of 8 caught:**
+  - MB1 cancel emits nothing;
+  - MB2 cancel event before flush;
+  - MB3 sweeper without flush;
+  - MB4 revoke announced when nothing changed;
+  - MB5 rotate-with-grace announces a revocation;
+  - MB6 registration emits nothing;
+  - MB7 migration drifts from the canonical DDL;
+  - MB8 a `KafkaTemplate` import in business code.
+- **E2E `phase-06.sh`, 21/21 on the 3-broker Compose stack** (cloud dev container), including:
+  - merchant topic for one merchant: `merchant.registered`, `api_key.created` ×2, `api_key.revoked`, in order;
+  - payment topic: `payment.created` then `payment.cancelled`; both outbox rows marked; the instance reports `paystream_outbox_relay_leader 1`;
+  - **exit criterion 1:** relay off, create → 201, row pending, `kill -9`, event not on Kafka; restart with relay on → event delivered (13 s including JVM startup);
+  - **exit criterion 2:** all 3 brokers stopped → 10 creates + 5 cancels all succeed, 15 rows pending → brokers started → outbox drained 8 s after `docker start`, every payment's events in order.
+- **Earlier E2Es unchanged:** Phase 2 13/13, Phase 3 21/21, Phase 4 18/18, Phase 5 18/18.
+- **Full repository build** `./mvnw clean verify` (with spotless check): BUILD SUCCESS, **630 tests, 0 failures, 0 errors, 0 skipped** (609 after 6a + 21 new). One existing assertion changed: `MerchantServiceSmokeIT` now expects Flyway version 6.
+
+### 13.4 Known limitations
+
+- `paystream_outbox_oldest_pending_age_seconds` is refreshed every 5 s by the leader. In the E2E it read 0.14 s while 15 rows had waited ~3 s: the gauge was sampled just after the first row was written. Alerts use "for 2 min", so this lag doesn't matter, but a dashboard reader should know.
+- The 13 s / 8 s figures are single functional runs on a dev container, **not** performance numbers.
+- Consumers don't exist yet (6c, then Phases 7+). Until 6c, `api_key.revoked` is on Kafka but the gateway still relies on Redis pub/sub.

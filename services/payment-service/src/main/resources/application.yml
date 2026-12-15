@@ -83,6 +83,9 @@ spring:
     # infrastructure/JsonConfig: some of it has no property.
 
 paystream:
+  outbox:
+    # The relay (Phase 6). Off for one instance in the chaos E2E; events are still written.
+    enabled: ${OUTBOX_RELAY_ENABLED:true}
   kafka:
     # Create this service's topics at startup (decision P5-8). true locally; false in AWS, where
     # IaC creates the same TopicSpecs (Phase 17) and the app has no topic-create rights.
@@ -106,7 +109,7 @@ paystream:
       jwk-set-uri: ${PASSPORT_JWKS_URI:}
       public-jwk: ${PASSPORT_PUBLIC_JWK:}
   payments:
-    # Platform-wide until merchant settings arrive by event (Phase 6, outbox). Currencies not listed here
+    # Platform-wide until per-merchant settings exist (backlog, Phase 6 P6-10). Currencies not listed here
     # are rejected even if the Currency enum knows them. Amounts are in minor units.
     currencies:
       INR: { max-amount: 10000000 }   # ₹100,000.00
