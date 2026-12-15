@@ -11,7 +11,7 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done (tested + documented)
 | 4 | Redis-based idempotency | ✅ merged, tagged `phase-04` | ✅ local: 392 tests; 50 parallel identical creates → 1 payment (Redis up, and Redis paused); E2E 18/18 incl. Redis stopped | ✅ `docs/phases/phase-04-idempotency.md`, `docs/learning/phase-04-concepts.md` |
 | 5 | Kafka integration & event contracts | ✅ merged, tagged `phase-05` | ✅ local: 551 tests; schema-compat + round-trip (library and real broker); E2E 18/18 on 3 brokers incl. one broker stopped | ✅ `docs/phases/phase-05-kafka-contracts.md`, `docs/learning/phase-05-concepts.md` |
 | 6 | Transactional outbox & reliable consumers | ✅ merged (#21, #22, #23), tagged `phase-06` | ✅ local: 642 tests; kill -9 after commit → delivered; all brokers down → APIs 2xx, drained in order; revocation via Kafka (134 ms, single E2E run); E2E 33/33 | ✅ `docs/phases/phase-06-outbox.md`, `docs/learning/phase-06-concepts.md`, ADR-0005, `docs/runbooks/outbox.md` |
-| 7 | Authorization & saga orchestration | 🟨 design proposed (P7-1..14), awaiting approval | ⬜ | 🟨 `docs/phases/phase-07-authorization-saga.md` |
+| 7 | Authorization & saga orchestration | 🟨 design approved (P7-1..14); 7a (contracts, inbox, acquirer-simulator) in review; 7b–7d to do | 🟨 7a: contracts 377, inbox 14, simulator 24 tests | 🟨 `docs/phases/phase-07-authorization-saga.md` (§12 for 7a) |
 | 8 | Double-entry ledger | ⬜ | ⬜ | ⬜ |
 | 9 | Refunds & reconciliation | ⬜ | ⬜ | ⬜ |
 | 10 | Webhooks & notification service | ⬜ | ⬜ | ⬜ |

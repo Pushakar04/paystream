@@ -1,0 +1,3 @@
+# Profile "local": a LOCAL-ONLY key. It protects nothing but a simulator on your laptop.
+simulator:
+  api-key: ${ACQUIRER_API_KEY:local-acquirer-key-change-me}

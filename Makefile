@@ -3,7 +3,7 @@
 COMPOSE      = docker compose --project-directory deploy/docker-compose -f deploy/docker-compose/compose.yml
 COMPOSE_FULL = $(COMPOSE) -f deploy/docker-compose/compose.kafka-cluster.yml
 
-.PHONY: help up up-lite down reset ps logs build test fmt run-merchant run-payment run-gateway e2e e2e-05 e2e-04 e2e-03 e2e-02
+.PHONY: help up up-lite down reset ps logs build test fmt run-merchant run-payment run-gateway run-acquirer e2e e2e-05 e2e-04 e2e-03 e2e-02
 
 help:           ## Show targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -46,6 +46,10 @@ run-payment:    ## Run payment-service against local infra
 run-gateway:    ## Run api-gateway against local infra (needs merchant :8081, payment :8082)
 	./mvnw -B -pl services/api-gateway -am -DskipTests install && \
 	java -jar services/api-gateway/target/api-gateway-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
+
+run-acquirer:   ## Run the acquirer-simulator (fake bank, :8090; local-only API key)
+	./mvnw -B -pl simulators/acquirer-simulator -am -DskipTests install && \
+	java -jar simulators/acquirer-simulator/target/acquirer-simulator-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 
 e2e:            ## End-to-end check of the latest phase (kills/starts its own payment-service, stops/starts all Kafka brokers and Redis; make up + merchant + gateway)
 	bash scripts/e2e/phase-06.sh

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | DESIGN proposed, awaiting approval (decisions P7-1..14, §11) |
+| **Status** | Design APPROVED (P7-1..14, §11). **7a** (contracts + inbox + acquirer-simulator) in review; 7b–7d to do |
 | **Branch** | `phase/07-authorization-saga` |
 | **Blueprint sections** | §6 (authorization-service, acquirer-simulator), §8.2 (`saga_instances`), §8.4 (`authorization_db`), §9.1/9.3 (commands and replies), §11 (state machine, saga), §12.1 (success), §12.4 (timeout → unknown → inquiry), §14.1 (timeouts), §19.2 row 7 |
 | **Exit criteria (blueprint §19.2)** | E2E: **success**, **decline**, **timeout → UNKNOWN → inquiry resolves**. Tests for **duplicate** and **out-of-order** replies |
@@ -417,7 +417,9 @@ Cancel from `AUTHORIZATION_PENDING`, `OUTCOME_UNKNOWN`, `CAPTURE_PENDING` or `CA
 | `OperationFailed` v1 | `acquirer_request_id`, `operation`, `failure_code` (`acquirer_unreachable`, `acquirer_rejected_request`, `not_processed`) |
 | `OperationOutcomeUnknown` v1 | `acquirer_request_id`, `operation`, `reason` (`timeout`, `acquirer_5xx`, …) |
 
-Names follow blueprint §9.3 (PascalCase for commands and replies, `noun.verb_past` for domain events: Phase 5 lesson 1). `RefundPayment` and the refund replies come in Phase 9. The blueprint's `AuthorizationOutcomeUnknown` is merged into `OperationOutcomeUnknown {operation}`: one type, three operations.
+Names follow blueprint §9.3 (PascalCase for commands and replies, `noun.verb_past` for domain events: Phase 5 lesson 1).
+
+> **Correction found in 7a (§12.2):** the PascalCase names above are the *Java* names. On the wire, `event_type` must match the **released** envelope schema `^[a-z][a-z_]*\.[a-z][a-z_]*$`, so the wire names are `authorization.authorize_payment`, `authorization.capture_payment`, `authorization.void_authorization`, `authorization.inquire_status` (commands) and `authorization.approved`, `.declined`, `.capture_succeeded`, `.capture_failed`, `.void_succeeded`, `.operation_failed`, `.operation_outcome_unknown` (replies). Every command and reply also carries `payment_id`, and `AuthorizePayment` does **not** repeat `merchant_id`/`livemode` (they are in the envelope). `RefundPayment` and the refund replies come in Phase 9. The blueprint's `AuthorizationOutcomeUnknown` is merged into `OperationOutcomeUnknown {operation}`: one type, three operations.
 
 **Payment events: one per status transition (P7-7).** Added, v1 each:
 - `payment.authorization_pending`, `payment.authorized`, `payment.declined`, `payment.failed`, `payment.outcome_unknown`;
@@ -617,7 +619,7 @@ Saga, and orchestration vs choreography · compensation vs retry, and the pivot 
 
 ---
 
-## 11. Decisions (proposed)
+## 11. Decisions (approved)
 
 | # | Decision | Recommendation |
 |---|---|---|
@@ -652,3 +654,42 @@ Saga, and orchestration vs choreography · compensation vs retry, and the pivot 
 Latency for every other call is configurable, 100–800 ms by default (blueprint NFR assumption). The E2E uses 20–50 ms to stay fast.
 
 **No benchmark claims.** The blueprint's "p95 < 3 s confirm → terminal" is a target. Phase 7 reports what its E2E observes as functional timings only. Phase 15 measures it.
+
+---
+
+## 12. Implementation notes (PR 7a: contracts, inbox library, acquirer-simulator)
+
+### 12.1 What was built
+
+| Part | Where | Notes |
+|---|---|---|
+| 2 topics | `Topics.AUTHORIZATION_COMMANDS` (12 p, 3 d), `AUTHORIZATION_REPLIES` (12 p, 7 d) | Pinned by `TopicsTest`, which also checks both have the same partition count as payment events. Nobody provisions them yet: authorization-service (7b) and payment-service (7c) will |
+| 4 commands, 7 replies | `com.paystream.events.authorization` | One record + r1 schema + samples + lock lines each. `PaymentMethod` and `Card` are nested records |
+| 9 payment events | `com.paystream.events.payment` | `payment.authorization_pending` … `payment.capture_failed`, v1 each |
+| r2 of `payment.cancelled`, `payment.expired` | `schemas/…/v1/r2.json` + samples | Optional `previous_status`, left out of the JSON when null; `cancellation_reason` gains `capture_failed`. payment-service writes `previous_status` from now on (today always `CREATED`) |
+| `acquirer_request_id` | `AcquirerRequestIds` | `<payment_id>:<operation>:<attempt>`. Each record checks that the id belongs to its payment and its operation. A newer operation that this build doesn't know (`refund`) is accepted when reading |
+| Inbox | `libs/paystream-inbox` | `Inbox.firstTime(group, eventId)`: INSERT into `processed_events`, duplicate key → `false`. Refused outside a transaction. `InboxPurgeJob` (14 d by default; 7 d or less is refused at startup). Canonical DDL `paystream-inbox/mysql/inbox.sql` |
+| Acquirer simulator | `simulators/acquirer-simulator` (port 8090) | `/authorize`, `/capture`, `/void`, `GET /status/{id}`; `/_sim/calls/{id}` and `/_sim/reset` for tests. Uses no Paystream library on purpose: it stands for an external bank |
+
+### 12.2 Changes from the design (and why)
+
+1. **Wire names are lower case.** The design's PascalCase names would have failed the released envelope schema's `event_type` pattern (§5.3 note). Loosening that pattern needs a new envelope revision, and every consumer validating against r1 would reject the new messages. Lower-case names cost nothing. Lesson: check new names against the contracts already released, not just the blueprint.
+2. **`payment_id` in every command and reply.** Every payload names its aggregate (`aggregateId()`). The design table left it implicit.
+3. **No `merchant_id`/`livemode` in `AuthorizePayment`.** The envelope already carries both and validates them. Two copies could disagree.
+4. **`currency` added to `authorization.approved` and `authorization.capture_succeeded`.** An amount without its currency is a classic bug. The saga can now check both against the payment.
+5. **The payment token on the commands topic is a recorded exception.** authorization-service has no access to payment_db, so the token has to travel. `NoPersonalDataTest` now checks nested fields, and it allows exactly `payment_method.token` and `acquirer_reference`, with reasons. A separate test fails if a type that carries a token is placed on any topic other than the commands topic. `PaymentMethod.toString()` hides the token. Only simulated tokens exist: 13+ digits in a row are refused (the same rule as the API).
+6. **The simulator is strict about money:** `12.5` or `"1000"` as an amount is a 400. Jackson's default would have truncated 12.5 to 12; a test caught it.
+
+### 12.3 Evidence
+
+- Contracts module: **377 tests**, 0 failures (compatibility of every released sample, r1 → r2 evolution check, round trips of all 26 types, schema ↔ record agreement, lock).
+- Inbox: **14 tests** (11 ITs on MySQL 8.4: duplicate, other group, rollback leaves no record, transaction survives a duplicate, outside a TX refused, both concurrent-duplicate races, purge by age, purge in batches). Mutations: *no transaction check* → caught; *purge ignores age* → caught.
+- Simulator: **24 tests** (15 ledger unit tests, 9 ITs over real HTTP with a 500 ms client read timeout: approve and repeat, decline, conflict, timeout-then-success found by inquiry, not-processed → 404, error-after-processing, capture/void, strict amounts, 10 concurrent duplicates → one authorization).
+- payment-service: `PaymentEventsIT` asserts `previous_status = CREATED` on cancel and expiry.
+- Simulator jar started with `--spring.profiles.active=local`: authorize → APPROVED; `GET /status/{id}` returns the identical record; no key → 401.
+
+### 12.4 Known limitations (by design, for later PRs)
+
+- Nothing produces or consumes the new topics yet (7b, 7c). The contracts come first so that both sides build against one reviewed definition.
+- The simulator keeps everything in memory, without bounds or persistence (Phase 9 adds settlement files).
+- Nested objects (`payment_method`, `card`) can't gain fields in a revision: the evolution checker compares them as a whole, so any change shows up as "definition changed". This is stricter than necessary, and safe.
