@@ -41,6 +41,42 @@ class TopicsTest {
     }
 
     @Test
+    void authorizationCommandsAndRepliesAreKeyedByPayment() {
+        assertThat(Topics.AUTHORIZATION_COMMANDS)
+                .isEqualTo(
+                        new TopicSpec(
+                                "paystream.authorization.commands.v1",
+                                12,
+                                Duration.ofDays(3),
+                                TopicSpec.CleanupPolicy.DELETE,
+                                TopicSpec.KeyStrategy.AGGREGATE_ID));
+        assertThat(Topics.AUTHORIZATION_REPLIES)
+                .isEqualTo(
+                        new TopicSpec(
+                                "paystream.authorization.replies.v1",
+                                12,
+                                Duration.ofDays(7),
+                                TopicSpec.CleanupPolicy.DELETE,
+                                TopicSpec.KeyStrategy.AGGREGATE_ID));
+        var command = Fixtures.envelope(EventType.AUTHORIZE_PAYMENT_V1);
+        var reply = Fixtures.envelope(EventType.AUTHORIZATION_APPROVED_V1);
+        assertThat(Topics.AUTHORIZATION_COMMANDS.keyFor(command)).isEqualTo(Fixtures.PAYMENT);
+        assertThat(Topics.AUTHORIZATION_REPLIES.keyFor(reply)).isEqualTo(Fixtures.PAYMENT);
+    }
+
+    /**
+     * A command and its reply for one payment land on the same partition number of their topics
+     * only because both have 12 partitions and the same key. Nothing relies on that today, but
+     * changing one count alone would silently break any future co-partitioned join.
+     */
+    @Test
+    void commandAndReplyTopicsHaveTheSamePartitionCountAsPaymentEvents() {
+        assertThat(Topics.AUTHORIZATION_COMMANDS.partitions())
+                .isEqualTo(Topics.AUTHORIZATION_REPLIES.partitions())
+                .isEqualTo(Topics.PAYMENT_EVENTS.partitions());
+    }
+
+    @Test
     void paymentEventsAreKeyedByPaymentAndMerchantEventsByMerchant() {
         var cancelled = Fixtures.envelope(EventType.PAYMENT_CANCELLED_V1);
         var revoked = Fixtures.envelope(EventType.API_KEY_REVOKED_V1);

@@ -27,6 +27,12 @@ public final class Fields {
     private static final Pattern KEY_PREFIX = Pattern.compile("^[0-9A-HJKMNP-TV-Z]{12}$");
     private static final Pattern CORRELATION_ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
     private static final Pattern PRODUCER = Pattern.compile("^[a-z][a-z0-9-]{1,63}$");
+    private static final Pattern CODE = Pattern.compile("^[a-z][a-z0-9_]{0,63}$");
+    private static final Pattern PAYMENT_TOKEN =
+            Pattern.compile("^tok_(?!.*[0-9]{13})[a-z0-9_]{1,60}$");
+    private static final Pattern LAST4 = Pattern.compile("^[0-9]{4}$");
+    private static final Pattern AUTHORIZATION_CODE = Pattern.compile("^[A-Z0-9]{6}$");
+    private static final Pattern ACQUIRER_REFERENCE = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
 
     private Fields() {}
 
@@ -77,6 +83,34 @@ public final class Fields {
 
     public static String keyPrefix(String value, String field) {
         return matches(KEY_PREFIX, value, field, "12 Crockford Base32 characters");
+    }
+
+    /**
+     * A machine-readable code such as {@code insufficient_funds}: lower-case snake case, never free
+     * text (free text could carry personal data, and nobody can branch on it).
+     */
+    public static String code(String value, String field) {
+        return matches(CODE, value, field, "a lower-case code of [a-z0-9_], at most 64");
+    }
+
+    /**
+     * A simulated payment token. Never a card number: more than 12 digits in a row is refused, the
+     * same rule as the public API (Phase 3).
+     */
+    public static String paymentToken(String value, String field) {
+        return matches(PAYMENT_TOKEN, value, field, "tok_ followed by 1-60 of [a-z0-9_]");
+    }
+
+    public static String last4(String value, String field) {
+        return matches(LAST4, value, field, "4 digits");
+    }
+
+    public static String authorizationCode(String value, String field) {
+        return matches(AUTHORIZATION_CODE, value, field, "6 of [A-Z0-9]");
+    }
+
+    public static String acquirerReference(String value, String field) {
+        return matches(ACQUIRER_REFERENCE, value, field, "1-64 of [A-Za-z0-9_-]");
     }
 
     public static String correlationId(String value, String field) {

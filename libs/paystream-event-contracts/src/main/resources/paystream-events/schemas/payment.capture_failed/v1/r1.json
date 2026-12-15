@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:paystream:event:payment.capture_failed:v1",
+  "title": "payment.capture_failed v1 (data)",
+  "description": "A manual capture was refused; the payment is AUTHORIZED again (P7-7). An automatic capture that fails emits payment.cancelled instead.",
+  "type": "object",
+  "required": [
+    "payment_id",
+    "status",
+    "amount",
+    "currency",
+    "capture_amount",
+    "failure_code",
+    "capture_failed_at"
+  ],
+  "properties": {
+    "payment_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "CREATED",
+        "AUTHORIZATION_PENDING",
+        "AUTHORIZED",
+        "DECLINED",
+        "OUTCOME_UNKNOWN",
+        "FAILED",
+        "CAPTURE_PENDING",
+        "CAPTURED",
+        "CAPTURE_UNKNOWN",
+        "PARTIALLY_REFUNDED",
+        "REFUNDED",
+        "CANCELLED",
+        "EXPIRED"
+      ],
+      "description": "Open enum: readers map values they don't know to UNKNOWN"
+    },
+    "amount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Minor units (paise, cents; whole yen). Never a decimal"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$",
+      "description": "ISO 4217"
+    },
+    "capture_amount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Minor units (paise, cents; whole yen). Never a decimal"
+    },
+    "failure_code": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$",
+      "description": "Machine-readable code, never free text. New codes may appear"
+    },
+    "capture_failed_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "description": "UTC, exactly 3 fractional digits"
+    }
+  }
+}

@@ -76,14 +76,22 @@ final class Schemas {
      * producer writing a field the contract doesn't have. This "closed-world" check does.
      */
     static List<String> undeclaredFields(JsonNode schema, JsonNode instance) {
-        JsonNode properties = schema.get("properties");
         List<String> out = new ArrayList<>();
+        undeclaredFields(schema, instance, "", out);
+        return out;
+    }
+
+    /** Nested objects (Phase 7: {@code payment_method}, {@code card}) are checked the same way. */
+    private static void undeclaredFields(
+            JsonNode schema, JsonNode instance, String path, List<String> out) {
+        JsonNode properties = schema.get("properties");
         for (String name : instance.propertyNames()) {
             if (!properties.has(name)) {
-                out.add(name);
+                out.add(path + name);
+            } else if (instance.get(name).isObject() && properties.get(name).has("properties")) {
+                undeclaredFields(properties.get(name), instance.get(name), path + name + ".", out);
             }
         }
-        return out;
     }
 
     private static List<String> messages(List<Error> errors) {

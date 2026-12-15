@@ -1,17 +1,39 @@
 package com.paystream.events;
 
+import com.paystream.events.authorization.AuthorizationApprovedV1;
+import com.paystream.events.authorization.AuthorizationDeclinedV1;
+import com.paystream.events.authorization.AuthorizePaymentV1;
+import com.paystream.events.authorization.CaptureFailedV1;
+import com.paystream.events.authorization.CapturePaymentV1;
+import com.paystream.events.authorization.CaptureSucceededV1;
+import com.paystream.events.authorization.InquireStatusV1;
+import com.paystream.events.authorization.OperationFailedV1;
+import com.paystream.events.authorization.OperationOutcomeUnknownV1;
+import com.paystream.events.authorization.VoidAuthorizationV1;
+import com.paystream.events.authorization.VoidSucceededV1;
 import com.paystream.events.merchant.ApiKeyCreatedV1;
 import com.paystream.events.merchant.ApiKeyRevokedV1;
 import com.paystream.events.merchant.MerchantRegisteredV1;
+import com.paystream.events.payment.PaymentAuthorizationPendingV1;
+import com.paystream.events.payment.PaymentAuthorizedV1;
 import com.paystream.events.payment.PaymentCancelledV1;
+import com.paystream.events.payment.PaymentCaptureFailedV1;
+import com.paystream.events.payment.PaymentCapturePendingV1;
+import com.paystream.events.payment.PaymentCaptureUnknownV1;
+import com.paystream.events.payment.PaymentCapturedV1;
 import com.paystream.events.payment.PaymentCreatedV1;
+import com.paystream.events.payment.PaymentDeclinedV1;
 import com.paystream.events.payment.PaymentExpiredV1;
+import com.paystream.events.payment.PaymentFailedV1;
+import com.paystream.events.payment.PaymentOutcomeUnknownV1;
 import java.util.Optional;
 
 /**
  * Every event type and version that exists, and where it goes.
  *
- * <p>Phase 5 defines only events whose producer behaviour already exists (decision P5-5). A new
+ * <p>Phase 5 defined only events whose producer behaviour already existed (decision P5-5). Phase 7
+ * defines the authorization commands, replies and payment events first (PR 7a), so that both sides
+ * of the topic build against one reviewed contract before either producer exists (P7-14). A new
  * event, or a new version of one, is a new constant here plus a schema, samples and a lock entry. A
  * new version never replaces the old constant while any producer still publishes it.
  */
@@ -34,6 +56,126 @@ public enum EventType {
             AggregateType.PAYMENT,
             Topics.PAYMENT_EVENTS,
             PaymentExpiredV1.class),
+    AUTHORIZE_PAYMENT_V1(
+            "authorization.authorize_payment",
+            1,
+            AggregateType.PAYMENT,
+            Topics.AUTHORIZATION_COMMANDS,
+            AuthorizePaymentV1.class),
+    CAPTURE_PAYMENT_V1(
+            "authorization.capture_payment",
+            1,
+            AggregateType.PAYMENT,
+            Topics.AUTHORIZATION_COMMANDS,
+            CapturePaymentV1.class),
+    VOID_AUTHORIZATION_V1(
+            "authorization.void_authorization",
+            1,
+            AggregateType.PAYMENT,
+            Topics.AUTHORIZATION_COMMANDS,
+            VoidAuthorizationV1.class),
+    INQUIRE_STATUS_V1(
+            "authorization.inquire_status",
+            1,
+            AggregateType.PAYMENT,
+            Topics.AUTHORIZATION_COMMANDS,
+            InquireStatusV1.class),
+    AUTHORIZATION_APPROVED_V1(
+            "authorization.approved",
+            1,
+            AggregateType.PAYMENT,
+            Topics.AUTHORIZATION_REPLIES,
+            AuthorizationApprovedV1.class),
+    AUTHORIZATION_DECLINED_V1(
+            "authorization.declined",
+            1,
+            AggregateType.PAYMENT,
+            Topics.AUTHORIZATION_REPLIES,
+            AuthorizationDeclinedV1.class),
+    CAPTURE_SUCCEEDED_V1(
+            "authorization.capture_succeeded",
+            1,
+            AggregateType.PAYMENT,
+            Topics.AUTHORIZATION_REPLIES,
+            CaptureSucceededV1.class),
+    CAPTURE_FAILED_V1(
+            "authorization.capture_failed",
+            1,
+            AggregateType.PAYMENT,
+            Topics.AUTHORIZATION_REPLIES,
+            CaptureFailedV1.class),
+    VOID_SUCCEEDED_V1(
+            "authorization.void_succeeded",
+            1,
+            AggregateType.PAYMENT,
+            Topics.AUTHORIZATION_REPLIES,
+            VoidSucceededV1.class),
+    OPERATION_FAILED_V1(
+            "authorization.operation_failed",
+            1,
+            AggregateType.PAYMENT,
+            Topics.AUTHORIZATION_REPLIES,
+            OperationFailedV1.class),
+    OPERATION_OUTCOME_UNKNOWN_V1(
+            "authorization.operation_outcome_unknown",
+            1,
+            AggregateType.PAYMENT,
+            Topics.AUTHORIZATION_REPLIES,
+            OperationOutcomeUnknownV1.class),
+    PAYMENT_AUTHORIZATION_PENDING_V1(
+            "payment.authorization_pending",
+            1,
+            AggregateType.PAYMENT,
+            Topics.PAYMENT_EVENTS,
+            PaymentAuthorizationPendingV1.class),
+    PAYMENT_AUTHORIZED_V1(
+            "payment.authorized",
+            1,
+            AggregateType.PAYMENT,
+            Topics.PAYMENT_EVENTS,
+            PaymentAuthorizedV1.class),
+    PAYMENT_DECLINED_V1(
+            "payment.declined",
+            1,
+            AggregateType.PAYMENT,
+            Topics.PAYMENT_EVENTS,
+            PaymentDeclinedV1.class),
+    PAYMENT_FAILED_V1(
+            "payment.failed",
+            1,
+            AggregateType.PAYMENT,
+            Topics.PAYMENT_EVENTS,
+            PaymentFailedV1.class),
+    PAYMENT_OUTCOME_UNKNOWN_V1(
+            "payment.outcome_unknown",
+            1,
+            AggregateType.PAYMENT,
+            Topics.PAYMENT_EVENTS,
+            PaymentOutcomeUnknownV1.class),
+    PAYMENT_CAPTURE_PENDING_V1(
+            "payment.capture_pending",
+            1,
+            AggregateType.PAYMENT,
+            Topics.PAYMENT_EVENTS,
+            PaymentCapturePendingV1.class),
+    PAYMENT_CAPTURED_V1(
+            "payment.captured",
+            1,
+            AggregateType.PAYMENT,
+            Topics.PAYMENT_EVENTS,
+            PaymentCapturedV1.class),
+    PAYMENT_CAPTURE_UNKNOWN_V1(
+            "payment.capture_unknown",
+            1,
+            AggregateType.PAYMENT,
+            Topics.PAYMENT_EVENTS,
+            PaymentCaptureUnknownV1.class),
+    PAYMENT_CAPTURE_FAILED_V1(
+            "payment.capture_failed",
+            1,
+            AggregateType.PAYMENT,
+            Topics.PAYMENT_EVENTS,
+            PaymentCaptureFailedV1.class),
     MERCHANT_REGISTERED_V1(
             "merchant.registered",
             1,

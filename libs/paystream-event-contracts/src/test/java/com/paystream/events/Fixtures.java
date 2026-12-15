@@ -2,16 +2,43 @@ package com.paystream.events;
 
 import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
+import com.paystream.events.authorization.AcquirerOperation;
+import com.paystream.events.authorization.AuthorizationApprovedV1;
+import com.paystream.events.authorization.AuthorizationDeclinedV1;
+import com.paystream.events.authorization.AuthorizePaymentV1;
+import com.paystream.events.authorization.CaptureFailedV1;
+import com.paystream.events.authorization.CapturePaymentV1;
+import com.paystream.events.authorization.CaptureSucceededV1;
+import com.paystream.events.authorization.Card;
+import com.paystream.events.authorization.InquireStatusV1;
+import com.paystream.events.authorization.OperationFailedV1;
+import com.paystream.events.authorization.OperationFailureCode;
+import com.paystream.events.authorization.OperationOutcomeUnknownV1;
+import com.paystream.events.authorization.PaymentMethod;
+import com.paystream.events.authorization.UnknownOutcomeReason;
+import com.paystream.events.authorization.Via;
+import com.paystream.events.authorization.VoidAuthorizationV1;
+import com.paystream.events.authorization.VoidSucceededV1;
 import com.paystream.events.merchant.ApiKeyCreatedV1;
 import com.paystream.events.merchant.ApiKeyRevokedV1;
 import com.paystream.events.merchant.MerchantRegisteredV1;
 import com.paystream.events.merchant.MerchantStatus;
 import com.paystream.events.payment.CancellationReason;
 import com.paystream.events.payment.CaptureMethod;
+import com.paystream.events.payment.CardBrand;
+import com.paystream.events.payment.PaymentAuthorizationPendingV1;
+import com.paystream.events.payment.PaymentAuthorizedV1;
 import com.paystream.events.payment.PaymentCancelledV1;
+import com.paystream.events.payment.PaymentCaptureFailedV1;
+import com.paystream.events.payment.PaymentCapturePendingV1;
+import com.paystream.events.payment.PaymentCaptureUnknownV1;
+import com.paystream.events.payment.PaymentCapturedV1;
 import com.paystream.events.payment.PaymentCreatedV1;
+import com.paystream.events.payment.PaymentDeclinedV1;
 import com.paystream.events.payment.PaymentExpiredV1;
+import com.paystream.events.payment.PaymentFailedV1;
 import com.paystream.events.payment.PaymentMethodType;
+import com.paystream.events.payment.PaymentOutcomeUnknownV1;
 import com.paystream.events.payment.PaymentStatus;
 import java.time.Instant;
 
@@ -26,6 +53,10 @@ final class Fixtures {
     static final String MERCHANT = PublicIds.newId(IdPrefix.MERCHANT);
     static final String PAYMENT = PublicIds.newId(IdPrefix.PAYMENT);
     static final String API_KEY = PublicIds.newId(IdPrefix.API_KEY);
+
+    static final String AUTHORIZE_1 = PAYMENT + ":authorize:1";
+    static final String CAPTURE_1 = PAYMENT + ":capture:1";
+    static final String VOID_1 = PAYMENT + ":void:1";
 
     private Fixtures() {}
 
@@ -48,14 +79,127 @@ final class Fixtures {
                             125_000,
                             "INR",
                             CancellationReason.DUPLICATE,
-                            NOW);
+                            NOW,
+                            PaymentStatus.AUTHORIZED);
             case PAYMENT_EXPIRED_V1 ->
-                    new PaymentExpiredV1(PAYMENT, PaymentStatus.EXPIRED, 4_500, "JPY", NOW);
+                    new PaymentExpiredV1(
+                            PAYMENT,
+                            PaymentStatus.EXPIRED,
+                            4_500,
+                            "JPY",
+                            NOW,
+                            PaymentStatus.CREATED);
+            // --- Phase 7: commands -------------------------------------------------------------
+            case AUTHORIZE_PAYMENT_V1 ->
+                    new AuthorizePaymentV1(
+                            PAYMENT,
+                            AUTHORIZE_1,
+                            125_000,
+                            "INR",
+                            new PaymentMethod(PaymentMethodType.CARD, "tok_visa"));
+            case CAPTURE_PAYMENT_V1 ->
+                    new CapturePaymentV1(PAYMENT, CAPTURE_1, AUTHORIZE_1, 100_000, "INR");
+            case VOID_AUTHORIZATION_V1 -> new VoidAuthorizationV1(PAYMENT, VOID_1, AUTHORIZE_1);
+            case INQUIRE_STATUS_V1 ->
+                    new InquireStatusV1(PAYMENT, AcquirerOperation.CAPTURE, CAPTURE_1);
+            // --- Phase 7: replies --------------------------------------------------------------
+            case AUTHORIZATION_APPROVED_V1 ->
+                    new AuthorizationApprovedV1(
+                            PAYMENT,
+                            AUTHORIZE_1,
+                            125_000,
+                            "INR",
+                            "A1B2C3",
+                            "acq_7f3a9c21",
+                            new Card(CardBrand.VISA, "4242"),
+                            Via.INQUIRY);
+            case AUTHORIZATION_DECLINED_V1 ->
+                    new AuthorizationDeclinedV1(PAYMENT, AUTHORIZE_1, "do_not_honor", Via.REQUEST);
+            case CAPTURE_SUCCEEDED_V1 ->
+                    new CaptureSucceededV1(
+                            PAYMENT, CAPTURE_1, 100_000, "INR", "acq_7f3a9c22", Via.REQUEST);
+            case CAPTURE_FAILED_V1 ->
+                    new CaptureFailedV1(PAYMENT, CAPTURE_1, "authorization_expired", Via.REQUEST);
+            case VOID_SUCCEEDED_V1 -> new VoidSucceededV1(PAYMENT, VOID_1, Via.INQUIRY);
+            case OPERATION_FAILED_V1 ->
+                    new OperationFailedV1(
+                            PAYMENT,
+                            AcquirerOperation.AUTHORIZE,
+                            AUTHORIZE_1,
+                            OperationFailureCode.NOT_PROCESSED);
+            case OPERATION_OUTCOME_UNKNOWN_V1 ->
+                    new OperationOutcomeUnknownV1(
+                            PAYMENT,
+                            AcquirerOperation.VOID,
+                            VOID_1,
+                            UnknownOutcomeReason.ACQUIRER_5XX);
+            // --- Phase 7: payment events -------------------------------------------------------
+            case PAYMENT_AUTHORIZATION_PENDING_V1 ->
+                    new PaymentAuthorizationPendingV1(
+                            PAYMENT,
+                            PaymentStatus.AUTHORIZATION_PENDING,
+                            125_000,
+                            "INR",
+                            CaptureMethod.MANUAL,
+                            NOW);
+            case PAYMENT_AUTHORIZED_V1 ->
+                    new PaymentAuthorizedV1(
+                            PAYMENT,
+                            PaymentStatus.AUTHORIZED,
+                            125_000,
+                            "INR",
+                            125_000,
+                            CaptureMethod.MANUAL,
+                            CardBrand.MASTERCARD,
+                            "4444",
+                            NOW);
+            case PAYMENT_DECLINED_V1 ->
+                    new PaymentDeclinedV1(
+                            PAYMENT, PaymentStatus.DECLINED, 125_000, "INR", "do_not_honor", NOW);
+            case PAYMENT_FAILED_V1 ->
+                    new PaymentFailedV1(
+                            PAYMENT,
+                            PaymentStatus.FAILED,
+                            125_000,
+                            "INR",
+                            "acquirer_unreachable",
+                            NOW);
+            case PAYMENT_OUTCOME_UNKNOWN_V1 ->
+                    new PaymentOutcomeUnknownV1(
+                            PAYMENT, PaymentStatus.OUTCOME_UNKNOWN, 125_000, "INR", NOW);
+            case PAYMENT_CAPTURE_PENDING_V1 ->
+                    new PaymentCapturePendingV1(
+                            PAYMENT, PaymentStatus.CAPTURE_PENDING, 125_000, "INR", 100_000, NOW);
+            case PAYMENT_CAPTURED_V1 ->
+                    new PaymentCapturedV1(
+                            PAYMENT, PaymentStatus.CAPTURED, 125_000, "INR", 100_000, NOW);
+            case PAYMENT_CAPTURE_UNKNOWN_V1 ->
+                    new PaymentCaptureUnknownV1(
+                            PAYMENT, PaymentStatus.CAPTURE_UNKNOWN, 125_000, "INR", 100_000, NOW);
+            case PAYMENT_CAPTURE_FAILED_V1 ->
+                    new PaymentCaptureFailedV1(
+                            PAYMENT,
+                            PaymentStatus.AUTHORIZED,
+                            125_000,
+                            "INR",
+                            100_000,
+                            "authorization_expired",
+                            NOW);
             case MERCHANT_REGISTERED_V1 ->
                     new MerchantRegisteredV1(MERCHANT, MerchantStatus.ACTIVE, NOW);
             case API_KEY_CREATED_V1 -> new ApiKeyCreatedV1(API_KEY, "7QX2M9KD4HZT", NOW);
             case API_KEY_REVOKED_V1 -> new ApiKeyRevokedV1(API_KEY, "7QX2M9KD4HZT", NOW);
         };
+    }
+
+    static String producer(EventType type) {
+        if (type.aggregateType() == AggregateType.MERCHANT
+                || type.aggregateType() == AggregateType.API_KEY) {
+            return "merchant-service";
+        }
+        return type.topic() == Topics.AUTHORIZATION_REPLIES
+                ? "authorization-service"
+                : "payment-service";
     }
 
     static EventEnvelope envelope(EventType type) {
@@ -69,7 +213,7 @@ final class Fixtures {
                 .merchantId(merchantEvent ? payload.aggregateId() : MERCHANT)
                 .livemode(merchantEvent ? null : Boolean.FALSE)
                 .occurredAt(NOW)
-                .producer(merchantEvent ? "merchant-service" : "payment-service")
+                .producer(producer(payload.eventType()))
                 .correlationId(PublicIds.newId(IdPrefix.REQUEST))
                 .causationId(null)
                 .build();

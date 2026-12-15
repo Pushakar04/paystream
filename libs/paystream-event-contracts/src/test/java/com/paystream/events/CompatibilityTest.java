@@ -108,7 +108,8 @@ class CompatibilityTest {
                         100,
                         "INR",
                         CancellationReason.DUPLICATE,
-                        Fixtures.NOW);
+                        Fixtures.NOW,
+                        null);
         EventEnvelope envelope = Fixtures.envelope(payload);
 
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> codec.encode(envelope))

@@ -73,7 +73,8 @@ class EventRoundTripIT extends AbstractPaymentIT {
                                                         100 + v,
                                                         "INR",
                                                         CancellationReason.DUPLICATE,
-                                                        now))
+                                                        now,
+                                                        PaymentStatus.CREATED))
                                         .aggregateVersion(v)
                                         .merchantId(merchant)
                                         .livemode(false)

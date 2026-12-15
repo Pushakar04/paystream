@@ -146,16 +146,24 @@ public final class EventCodec {
     }
 
     private static void rejectUnknownValues(EventPayload data) {
-        for (RecordComponent c : data.getClass().getRecordComponents()) {
+        rejectUnknownValues((Record) data, data.eventType() + "."); // every payload is a record
+    }
+
+    /** Recurses into nested records ({@code payment_method}, {@code card}, Phase 7). */
+    private static void rejectUnknownValues(Record record, String path) {
+        for (RecordComponent c : record.getClass().getRecordComponents()) {
             Object value;
             try {
-                value = c.getAccessor().invoke(data);
+                value = c.getAccessor().invoke(record);
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException(e);
             }
             if (value instanceof Enum<?> e && e.name().equals("UNKNOWN")) {
                 throw new IllegalArgumentException(
-                        data.eventType() + "." + c.getName() + " must not be UNKNOWN when writing");
+                        path + c.getName() + " must not be UNKNOWN when writing");
+            }
+            if (value instanceof Record nested) {
+                rejectUnknownValues(nested, path + c.getName() + ".");
             }
         }
     }

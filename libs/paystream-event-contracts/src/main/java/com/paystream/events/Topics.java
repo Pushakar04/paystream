@@ -4,7 +4,7 @@ import java.time.Duration;
 import java.util.List;
 
 /**
- * The topics that exist in Phase 5: only those whose producers exist (decisions P5-5, P5-8).
+ * Every Paystream topic (decisions P5-5, P5-8; the authorization topics are Phase 7, §5.2).
  *
  * <p>Partition counts are the blueprint's "portfolio" sizing (§9.1), not a measured throughput
  * figure. {@code TopicsTest} pins them, so changing one is a deliberate, reviewed act.
@@ -36,9 +36,36 @@ public final class Topics {
                     TopicSpec.CleanupPolicy.DELETE,
                     TopicSpec.KeyStrategy.MERCHANT_ID);
 
+    /**
+     * Commands from the payment saga (payment-service) to authorization-service, keyed by payment:
+     * one payment's commands stay ordered and reach one consumer. Three days is enough because a
+     * command is only useful while its saga waits; a later replay would be answered from the
+     * attempts table anyway (§2.5).
+     */
+    public static final TopicSpec AUTHORIZATION_COMMANDS =
+            new TopicSpec(
+                    "paystream.authorization.commands.v1",
+                    12,
+                    Duration.ofDays(3),
+                    TopicSpec.CleanupPolicy.DELETE,
+                    TopicSpec.KeyStrategy.AGGREGATE_ID);
+
+    /**
+     * Replies from authorization-service to the saga, keyed by payment. Seven days, like payment
+     * events: a saga stuck for days can still be replayed.
+     */
+    public static final TopicSpec AUTHORIZATION_REPLIES =
+            new TopicSpec(
+                    "paystream.authorization.replies.v1",
+                    12,
+                    Duration.ofDays(7),
+                    TopicSpec.CleanupPolicy.DELETE,
+                    TopicSpec.KeyStrategy.AGGREGATE_ID);
+
     private Topics() {}
 
     public static List<TopicSpec> all() {
-        return List.of(PAYMENT_EVENTS, MERCHANT_EVENTS);
+        return List.of(
+                PAYMENT_EVENTS, MERCHANT_EVENTS, AUTHORIZATION_COMMANDS, AUTHORIZATION_REPLIES);
     }
 }

@@ -46,7 +46,14 @@ public final class PaymentEvents {
                 correlationId);
     }
 
-    public static EventEnvelope cancelled(Payment p, String correlationId) {
+    /**
+     * @param previousStatus the status the payment left (r2 {@code previous_status}): read it
+     *     before calling {@code cancel}.
+     */
+    public static EventEnvelope cancelled(
+            Payment p,
+            com.paystream.payment.domain.PaymentStatus previousStatus,
+            String correlationId) {
         return envelope(
                 p,
                 new PaymentCancelledV1(
@@ -55,13 +62,15 @@ public final class PaymentEvents {
                         p.amount().minorUnits(),
                         p.getCurrency().name(),
                         CancellationReason.valueOf(p.getCancellationReason().name()),
-                        p.getCancelledAt()),
+                        p.getCancelledAt(),
+                        PaymentStatus.valueOf(previousStatus.name())),
                 p.getCancelledAt(),
                 correlationId);
     }
 
     /** No request caused it: {@code correlation_id} is null (the sweeper). */
-    public static EventEnvelope expired(Payment p) {
+    public static EventEnvelope expired(
+            Payment p, com.paystream.payment.domain.PaymentStatus previousStatus) {
         return envelope(
                 p,
                 new PaymentExpiredV1(
@@ -69,7 +78,8 @@ public final class PaymentEvents {
                         status(p),
                         p.amount().minorUnits(),
                         p.getCurrency().name(),
-                        p.getUpdatedAt()),
+                        p.getUpdatedAt(),
+                        PaymentStatus.valueOf(previousStatus.name())),
                 p.getUpdatedAt(),
                 null);
     }

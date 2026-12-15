@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:paystream:event:authorization.capture_failed:v1",
+  "title": "authorization.capture_failed v1 (data)",
+  "description": "Reply: the acquirer refused the capture.",
+  "type": "object",
+  "required": [
+    "payment_id",
+    "acquirer_request_id",
+    "failure_code",
+    "via"
+  ],
+  "properties": {
+    "payment_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "acquirer_request_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}:capture:[1-9][0-9]{0,8}$",
+      "description": "<payment_id>:<operation>:<attempt>. The acquirer's idempotency key: the same for every resend and inquiry of one operation"
+    },
+    "failure_code": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$",
+      "description": "Machine-readable code, never free text. New codes may appear"
+    },
+    "via": {
+      "type": "string",
+      "enum": [
+        "REQUEST",
+        "INQUIRY"
+      ],
+      "description": "REQUEST: the answer to our own call. INQUIRY: found by a status inquiry after an unknown outcome. Open enum"
+    }
+  }
+}

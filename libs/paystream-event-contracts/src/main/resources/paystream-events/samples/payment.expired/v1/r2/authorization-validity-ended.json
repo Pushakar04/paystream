@@ -1,0 +1,22 @@
+{
+  "event_id": "evt_01JG7A00000000000000000024",
+  "event_type": "payment.expired",
+  "event_version": 1,
+  "aggregate_type": "payment",
+  "aggregate_id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R",
+  "aggregate_version": 3,
+  "merchant_id": "mer_01JF2A1B2C3D4E5F6G7H8J9K0M",
+  "livemode": false,
+  "occurred_at": "2026-12-14T10:15:45.000Z",
+  "producer": "payment-service",
+  "correlation_id": null,
+  "causation_id": null,
+  "data": {
+    "payment_id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R",
+    "status": "EXPIRED",
+    "amount": 125000,
+    "currency": "INR",
+    "expired_at": "2026-12-14T10:15:45.000Z",
+    "previous_status": "AUTHORIZED"
+  }
+}

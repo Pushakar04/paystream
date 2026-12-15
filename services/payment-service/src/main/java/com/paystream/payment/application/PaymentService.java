@@ -162,12 +162,14 @@ public class PaymentService {
                                 call,
                                 () -> {
                                     Payment p = loadOwned(caller, paymentId);
+                                    var previous = p.getStatus();
                                     p.cancel(reason, actor(caller), clock.instant());
                                     // Flush: runs the versioned UPDATE now (a concurrent change
                                     // fails here) and gives the event the new version.
                                     payments.flush();
                                     outbox.append(
-                                            PaymentEvents.cancelled(p, RequestIdFilter.current()));
+                                            PaymentEvents.cancelled(
+                                                    p, previous, RequestIdFilter.current()));
                                     return p;
                                 },
                                 render);
