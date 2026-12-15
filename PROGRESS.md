@@ -8,8 +8,8 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done (tested + documented)
 | 1 | Project setup & foundation | ✅ merged, tagged `phase-01` | ✅ local (30 tests, Compose healthy, broker-kill test) | ✅ `docs/phases/phase-01-foundation.md` |
 | 2 | Merchant & authentication | ✅ merged, tagged `phase-02` | ✅ local: 121 tests, E2E 13/13 (revocation in 38 ms) | ✅ `docs/phases/phase-02-merchant-auth.md`, `docs/learning/phase-02-concepts.md` |
 | 3 | Payment service & DB design | ✅ merged, tagged `phase-03` | ✅ local: 346 tests (169-pair state-machine test, MySQL repository + sweeper ITs), E2E 21/21, Phase 2 E2E 13/13 | ✅ `docs/phases/phase-03-payment-core.md`, `docs/learning/phase-03-concepts.md` |
-| 4 | Redis-based idempotency | ✅ merged, tagged `phase-04` | ✅ local: 392 tests; 50 parallel identical creates → 1 payment (Redis up, and Redis paused); E2E 19/19 incl. Redis stopped | ✅ `docs/phases/phase-04-idempotency.md`, `docs/learning/phase-04-concepts.md` |
-| 5 | Kafka integration & event contracts | 🟨 5a in review (contracts library); 5b next | 🟨 schema-compat ✅, round-trip ✅ library half (535 tests); broker round-trip in 5b | 🟨 `docs/phases/phase-05-kafka-contracts.md` |
+| 4 | Redis-based idempotency | ✅ merged, tagged `phase-04` | ✅ local: 392 tests; 50 parallel identical creates → 1 payment (Redis up, and Redis paused); E2E 18/18 incl. Redis stopped | ✅ `docs/phases/phase-04-idempotency.md`, `docs/learning/phase-04-concepts.md` |
+| 5 | Kafka integration & event contracts | 🟨 5a merged (#18); 5b in review | ✅ local: 551 tests; schema-compat + round-trip (library and real broker); E2E 18/18 on 3 brokers incl. one broker stopped | ✅ `docs/phases/phase-05-kafka-contracts.md`, `docs/learning/phase-05-concepts.md` |
 | 6 | Transactional outbox & reliable consumers | ⬜ | ⬜ | ⬜ |
 | 7 | Authorization & saga orchestration | ⬜ | ⬜ | ⬜ |
 | 8 | Double-entry ledger | ⬜ | ⬜ | ⬜ |

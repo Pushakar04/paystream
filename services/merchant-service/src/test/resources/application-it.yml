@@ -5,6 +5,7 @@ DB_HOST: replaced-by-service-connection
 DB_APP_PASSWORD: unused
 REDIS_HOST: replaced-by-service-connection
 REDIS_PASSWORD: ""
+KAFKA_BOOTSTRAP_SERVERS: replaced-by-service-connection:9092   # only EventRoundTripIT imports Kafka
 spring:
   flyway:
     user: test

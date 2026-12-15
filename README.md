@@ -42,7 +42,10 @@ make run-payment    # terminal 2: payment-service on :8082
 make run-gateway    # terminal 3: api-gateway on :8080, the public entry point
 ```
 ```bash
-make e2e            # terminal 4: end-to-end check of idempotency, incl. a Redis outage
+make e2e            # terminal 4: Kafka topics + broker round trip, incl. one broker stopped (Phase 5)
+```
+```bash
+make e2e-04         # idempotency through the gateway, incl. a Redis outage (Phase 4)
 ```
 
 Without `make` (e.g. Windows):

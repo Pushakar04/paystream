@@ -41,6 +41,17 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
         </dependency>
+        <!-- AbstractEventRoundTripIT (Phase 5). Optional: only services that use Kafka bring these. -->
+        <dependency>
+            <groupId>com.paystream</groupId>
+            <artifactId>paystream-event-contracts</artifactId>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.kafka</groupId>
+            <artifactId>spring-kafka</artifactId>
+            <optional>true</optional>
+        </dependency>
         <!-- TestPassports: signs gateway passports (brings the same Nimbus version as the services) -->
         <dependency>
             <groupId>org.springframework.security</groupId>
