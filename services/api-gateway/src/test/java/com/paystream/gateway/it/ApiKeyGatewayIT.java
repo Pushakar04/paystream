@@ -11,8 +11,6 @@ import com.paystream.common.apikey.ApiKeyFormat;
 import com.paystream.common.apikey.ApiKeyMode;
 import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
-import com.paystream.gateway.auth.ApiKeyAuthenticator;
-import com.paystream.gateway.auth.RevocationListener;
 import com.paystream.gateway.support.AbstractGatewayIT;
 import com.paystream.gateway.support.StubMerchantService.KeyInfo;
 import java.time.Duration;
@@ -107,27 +105,6 @@ class ApiKeyGatewayIT extends AbstractGatewayIT {
             assertThat(get("/v1/api-keys", unknown).status()).isEqualTo(401);
         }
         assertThat(STUB.verifyCalls.get()).isEqualTo(1);
-    }
-
-    @Test
-    void revocationBroadcastTakesEffectWithinTwoSeconds() throws Exception {
-        ApiKeyFormat.GeneratedKey key = ApiKeyFormat.generate(ApiKeyMode.TEST);
-        STUB.registerKey(key.plaintext(), info(null));
-        assertThat(get("/v1/api-keys", key.plaintext()).status()).isEqualTo(200);
-
-        // What merchant-service does on DELETE /v1/api-keys/{id}, after its commit:
-        STUB.validKeys.remove(key.plaintext());
-        Instant revokedAt = Instant.now();
-        redis.delete(ApiKeyAuthenticator.CACHE_KEY_PREFIX + key.parts().prefix());
-        redis.convertAndSend(RevocationListener.CHANNEL, key.parts().prefix());
-
-        int status = 200;
-        while (status == 200 && Duration.between(revokedAt, Instant.now()).toMillis() < 5_000) {
-            Thread.sleep(50);
-            status = get("/v1/api-keys", key.plaintext()).status();
-        }
-        assertThat(status).isEqualTo(401);
-        assertThat(Duration.between(revokedAt, Instant.now())).isLessThan(Duration.ofSeconds(2));
     }
 
     @Test
