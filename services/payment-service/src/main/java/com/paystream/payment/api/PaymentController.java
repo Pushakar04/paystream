@@ -70,10 +70,15 @@ public class PaymentController {
                                 request.merchantReference(),
                                 request.description(),
                                 request.customer() == null ? null : request.customer().reference(),
-                                request.metadata()),
+                                request.metadata(),
+                                Boolean.TRUE.equals(request.confirm())),
                         call,
-                        render(HttpStatus.CREATED));
-        return respond(result);
+                        // 202: confirmed too, the outcome comes later (Phase 7 §5.1)
+                        render(
+                                Boolean.TRUE.equals(request.confirm())
+                                        ? HttpStatus.ACCEPTED
+                                        : HttpStatus.CREATED));
+        return respond(result, true);
     }
 
     @GetMapping("/{paymentId}")
@@ -81,6 +86,26 @@ public class PaymentController {
             @AuthenticationPrincipal Caller caller, @PathVariable String paymentId) {
         return PaymentResponse.of(
                 payments.get(caller, PublicIds.decode(IdPrefix.PAYMENT, paymentId)), json);
+    }
+
+    /**
+     * 202: the payment is AUTHORIZATION_PENDING; the merchant polls GET (webhooks from Phase 10).
+     * The body is ignored: confirm takes no parameters yet.
+     */
+    @PostMapping("/{paymentId}/confirm")
+    public ResponseEntity<String> confirm(
+            @AuthenticationPrincipal Caller caller,
+            @PathVariable String paymentId,
+            @RequestHeader(value = IdempotencyKeys.HEADER, required = false)
+                    String idempotencyKey) {
+        IdempotentCall call = call(idempotencyKey, PAYMENTS + "/" + paymentId + "/confirm", null);
+        return respond(
+                payments.confirm(
+                        caller,
+                        PublicIds.decode(IdPrefix.PAYMENT, paymentId),
+                        call,
+                        render(HttpStatus.ACCEPTED)),
+                false);
     }
 
     @PostMapping("/{paymentId}/cancel")
@@ -101,7 +126,8 @@ public class PaymentController {
                         PublicIds.decode(IdPrefix.PAYMENT, paymentId),
                         reason,
                         call,
-                        render(HttpStatus.OK)));
+                        render(HttpStatus.OK)),
+                false);
     }
 
     /** The key's format is checked first; the fingerprint covers method, path and parsed body. */
@@ -124,13 +150,16 @@ public class PaymentController {
                         payment.getId());
     }
 
-    private static ResponseEntity<String> respond(IdempotentResult result) {
+    /**
+     * @param created the call created the payment: answer with its Location
+     */
+    private static ResponseEntity<String> respond(IdempotentResult result, boolean created) {
         StoredResponse r = result.response();
         ResponseEntity.BodyBuilder b =
                 ResponseEntity.status(r.status())
                         .contentType(MediaType.APPLICATION_JSON)
                         .header(REPLAYED_HEADER, Boolean.toString(result.replayed()));
-        if (r.status() == HttpStatus.CREATED.value()) {
+        if (created && r.status() < 300) {
             b.location(
                     URI.create(
                             PAYMENTS + "/" + PublicIds.encode(IdPrefix.PAYMENT, r.resourceId())));

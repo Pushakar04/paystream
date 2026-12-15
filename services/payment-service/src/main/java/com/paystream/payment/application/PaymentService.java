@@ -17,13 +17,16 @@ import com.paystream.payment.idempotency.IdempotentExecutor;
 import com.paystream.payment.idempotency.IdempotentResult;
 import com.paystream.payment.idempotency.StoredResponse;
 import com.paystream.payment.infrastructure.PaymentRepository;
+import com.paystream.payment.saga.SagaService;
 import com.paystream.security.Caller;
 import com.paystream.web.RequestIdFilter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
@@ -32,7 +35,7 @@ import tools.jackson.databind.ObjectMapper;
  * Payment use cases. Who may do what (Phase 3 design §2.7):
  *
  * <ul>
- *   <li>create, cancel: API keys only; the key's mode decides test/live;
+ *   <li>create, confirm, cancel: API keys only; the key's mode decides test/live;
  *   <li>retrieve: API keys (same mode) and dashboard users of the merchant (any mode);
  *   <li>another merchant's payment is "not found", never "forbidden" (no existence leak).
  * </ul>
@@ -56,6 +59,7 @@ public class PaymentService {
     private final Clock clock;
     private final MeterRegistry meters;
     private final OutboxWriter outbox;
+    private final SagaService saga;
 
     public PaymentService(
             PaymentRepository payments,
@@ -64,8 +68,10 @@ public class PaymentService {
             ObjectMapper json,
             Clock clock,
             MeterRegistry meters,
-            OutboxWriter outbox) {
+            OutboxWriter outbox,
+            SagaService saga) {
         this.outbox = outbox;
+        this.saga = saga;
         this.payments = payments;
         this.idempotency = idempotency;
         this.properties = properties;
@@ -90,13 +96,61 @@ public class PaymentService {
                             // same transaction as the payment row and the idempotency record
                             outbox.append(
                                     PaymentEvents.created(payment, RequestIdFilter.current()));
+                            if (request.confirm()) {
+                                confirmNow(payment, caller, payment.getCreatedAt());
+                            }
                             return payment;
                         },
                         render);
         if (!result.replayed()) {
             meters.counter("paystream.payments.transitions", "to", "CREATED").increment();
+            if (request.confirm()) {
+                meters.counter("paystream.payments.transitions", "to", "AUTHORIZATION_PENDING")
+                        .increment();
+            }
         }
         return result;
+    }
+
+    /**
+     * The merchant sends the payment to the acquirer (Phase 7 §5.1). The answer comes later: the
+     * payment is AUTHORIZATION_PENDING, and the saga's AuthorizePayment command is in the outbox,
+     * in the same transaction (never a direct call to the bank: P7-13).
+     */
+    public IdempotentResult confirm(
+            Caller caller,
+            UUID paymentId,
+            IdempotentCall call,
+            Function<Payment, StoredResponse> render) {
+        caller.requireApiKey();
+        IdempotentResult result =
+                withOneRetryOnConflict(
+                        "confirm",
+                        () ->
+                                idempotency.execute(
+                                        scope(caller, call),
+                                        call,
+                                        () -> {
+                                            Payment p = loadOwned(caller, paymentId);
+                                            confirmNow(p, caller, clock.instant());
+                                            return p;
+                                        },
+                                        render));
+        if (!result.replayed()) {
+            meters.counter("paystream.payments.transitions", "to", "AUTHORIZATION_PENDING")
+                    .increment();
+        }
+        return result;
+    }
+
+    private void confirmNow(Payment p, Caller caller, Instant now) {
+        p.confirm(actor(caller), now);
+        // Flush: the versioned UPDATE runs now (a concurrent change fails here), and the event and
+        // the command carry the new version.
+        payments.flush();
+        String correlationId = RequestIdFilter.current();
+        outbox.append(PaymentEvents.authorizationPending(p, correlationId));
+        saga.start(p, now, correlationId);
     }
 
     private Payment newPayment(Caller caller, CreatePayment request) {
@@ -154,31 +208,47 @@ public class PaymentService {
             IdempotentCall call,
             Function<Payment, StoredResponse> render) {
         caller.requireApiKey();
+        IdempotentResult result =
+                withOneRetryOnConflict(
+                        "cancel",
+                        () ->
+                                idempotency.execute(
+                                        scope(caller, call),
+                                        call,
+                                        () -> {
+                                            Payment p = loadOwned(caller, paymentId);
+                                            var previous = p.getStatus();
+                                            p.cancel(reason, actor(caller), clock.instant());
+                                            // Flush: runs the versioned UPDATE now (a concurrent
+                                            // change fails here) and gives the event the new
+                                            // version.
+                                            payments.flush();
+                                            outbox.append(
+                                                    PaymentEvents.cancelled(
+                                                            p,
+                                                            previous,
+                                                            RequestIdFilter.current()));
+                                            return p;
+                                        },
+                                        render));
+        if (!result.replayed()) {
+            meters.counter("paystream.payments.transitions", "to", "CANCELLED").increment();
+        }
+        return result;
+    }
+
+    /**
+     * The retry wraps the whole idempotent execution: a second attempt re-reads the payment and
+     * re-applies the rule (which now answers truthfully, e.g. "payment is EXPIRED"), and first
+     * checks whether a same-key request has meanwhile committed (then it replays that instead).
+     */
+    private IdempotentResult withOneRetryOnConflict(
+            String operation, Supplier<IdempotentResult> work) {
         for (int attempt = 1; ; attempt++) {
             try {
-                IdempotentResult result =
-                        idempotency.execute(
-                                scope(caller, call),
-                                call,
-                                () -> {
-                                    Payment p = loadOwned(caller, paymentId);
-                                    var previous = p.getStatus();
-                                    p.cancel(reason, actor(caller), clock.instant());
-                                    // Flush: runs the versioned UPDATE now (a concurrent change
-                                    // fails here) and gives the event the new version.
-                                    payments.flush();
-                                    outbox.append(
-                                            PaymentEvents.cancelled(
-                                                    p, previous, RequestIdFilter.current()));
-                                    return p;
-                                },
-                                render);
-                if (!result.replayed()) {
-                    meters.counter("paystream.payments.transitions", "to", "CANCELLED").increment();
-                }
-                return result;
+                return work.get();
             } catch (ObjectOptimisticLockingFailureException e) {
-                meters.counter("paystream.payments.optimistic.conflicts", "operation", "cancel")
+                meters.counter("paystream.payments.optimistic.conflicts", "operation", operation)
                         .increment();
                 if (attempt == 2) {
                     throw new PaystreamException(

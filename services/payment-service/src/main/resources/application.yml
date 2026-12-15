@@ -108,6 +108,20 @@ paystream:
     passport:
       jwk-set-uri: ${PASSPORT_JWKS_URI:}
       public-jwk: ${PASSPORT_PUBLIC_JWK:}
+  saga:                        # Phase 7 (design §2.10, §5.4)
+    overdue-after: 30s         # a command with no reply by then is overdue: alert, never resent (P7-3)
+    inquiry-backoff: 2s, 10s, 60s, 5m      # the wait before each inquiry; then STUCK
+    void-backoff: 2s, 10s, 60s, 5m         # the last repeats forever (P7-6)
+    authorization-validity: 7d             # AUTHORIZED payments expire then (P7-11)
+    scheduler:
+      enabled: ${SAGA_SCHEDULER_ENABLED:true}
+      interval: 1s
+      batch-size: 100          # at most this many sagas per run and instance
+    consumer:                  # replies from authorization-service (group payment-service-saga)
+      enabled: ${SAGA_CONSUMER_ENABLED:true}
+      concurrency: 4
+      retry-initial: 200ms     # transient DB errors only: retried without limit (P7-8)
+      retry-max: 5s
   payments:
     # Platform-wide until per-merchant settings exist (backlog, Phase 6 P6-10). Currencies not listed here
     # are rejected even if the Currency enum knows them. Amounts are in minor units.

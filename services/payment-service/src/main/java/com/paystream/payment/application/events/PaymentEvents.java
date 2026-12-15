@@ -6,10 +6,20 @@ import com.paystream.events.EventEnvelope;
 import com.paystream.events.EventPayload;
 import com.paystream.events.payment.CancellationReason;
 import com.paystream.events.payment.CaptureMethod;
+import com.paystream.events.payment.CardBrand;
+import com.paystream.events.payment.PaymentAuthorizationPendingV1;
+import com.paystream.events.payment.PaymentAuthorizedV1;
 import com.paystream.events.payment.PaymentCancelledV1;
+import com.paystream.events.payment.PaymentCaptureFailedV1;
+import com.paystream.events.payment.PaymentCapturePendingV1;
+import com.paystream.events.payment.PaymentCaptureUnknownV1;
+import com.paystream.events.payment.PaymentCapturedV1;
 import com.paystream.events.payment.PaymentCreatedV1;
+import com.paystream.events.payment.PaymentDeclinedV1;
 import com.paystream.events.payment.PaymentExpiredV1;
+import com.paystream.events.payment.PaymentFailedV1;
 import com.paystream.events.payment.PaymentMethodType;
+import com.paystream.events.payment.PaymentOutcomeUnknownV1;
 import com.paystream.events.payment.PaymentStatus;
 import com.paystream.payment.domain.Payment;
 import java.time.Instant;
@@ -54,6 +64,17 @@ public final class PaymentEvents {
             Payment p,
             com.paystream.payment.domain.PaymentStatus previousStatus,
             String correlationId) {
+        return cancelled(p, previousStatus, correlationId, null);
+    }
+
+    /**
+     * @param causationId the reply that made Paystream cancel (an automatic capture failed)
+     */
+    public static EventEnvelope cancelled(
+            Payment p,
+            com.paystream.payment.domain.PaymentStatus previousStatus,
+            String correlationId,
+            String causationId) {
         return envelope(
                 p,
                 new PaymentCancelledV1(
@@ -65,7 +86,8 @@ public final class PaymentEvents {
                         p.getCancelledAt(),
                         PaymentStatus.valueOf(previousStatus.name())),
                 p.getCancelledAt(),
-                correlationId);
+                correlationId,
+                causationId);
     }
 
     /** No request caused it: {@code correlation_id} is null (the sweeper). */
@@ -84,12 +106,172 @@ public final class PaymentEvents {
                 null);
     }
 
+    // --- Phase 7: one event per transition (P7-7). causationId = the reply that caused it --------
+
+    public static EventEnvelope authorizationPending(Payment p, String correlationId) {
+        return envelope(
+                p,
+                new PaymentAuthorizationPendingV1(
+                        p.publicId(),
+                        status(p),
+                        p.amount().minorUnits(),
+                        p.getCurrency().name(),
+                        captureMethod(p),
+                        p.getUpdatedAt()),
+                p.getUpdatedAt(),
+                correlationId);
+    }
+
+    public static EventEnvelope authorized(Payment p, String correlationId, String causationId) {
+        return envelope(
+                p,
+                new PaymentAuthorizedV1(
+                        p.publicId(),
+                        status(p),
+                        p.amount().minorUnits(),
+                        p.getCurrency().name(),
+                        p.amountAuthorized().minorUnits(),
+                        captureMethod(p),
+                        CardBrand.valueOf(p.getCardBrand().toUpperCase(Locale.ROOT)),
+                        p.getCardLast4(),
+                        p.getAuthorizedAt()),
+                p.getAuthorizedAt(),
+                correlationId,
+                causationId);
+    }
+
+    public static EventEnvelope declined(Payment p, String correlationId, String causationId) {
+        return envelope(
+                p,
+                new PaymentDeclinedV1(
+                        p.publicId(),
+                        status(p),
+                        p.amount().minorUnits(),
+                        p.getCurrency().name(),
+                        p.getFailureCode(),
+                        p.getUpdatedAt()),
+                p.getUpdatedAt(),
+                correlationId,
+                causationId);
+    }
+
+    public static EventEnvelope failed(Payment p, String correlationId, String causationId) {
+        return envelope(
+                p,
+                new PaymentFailedV1(
+                        p.publicId(),
+                        status(p),
+                        p.amount().minorUnits(),
+                        p.getCurrency().name(),
+                        p.getFailureCode(),
+                        p.getUpdatedAt()),
+                p.getUpdatedAt(),
+                correlationId,
+                causationId);
+    }
+
+    public static EventEnvelope outcomeUnknown(
+            Payment p, String correlationId, String causationId) {
+        return envelope(
+                p,
+                new PaymentOutcomeUnknownV1(
+                        p.publicId(),
+                        status(p),
+                        p.amount().minorUnits(),
+                        p.getCurrency().name(),
+                        p.getUpdatedAt()),
+                p.getUpdatedAt(),
+                correlationId,
+                causationId);
+    }
+
+    public static EventEnvelope capturePending(
+            Payment p, long captureAmount, String correlationId, String causationId) {
+        return envelope(
+                p,
+                new PaymentCapturePendingV1(
+                        p.publicId(),
+                        status(p),
+                        p.amount().minorUnits(),
+                        p.getCurrency().name(),
+                        captureAmount,
+                        p.getUpdatedAt()),
+                p.getUpdatedAt(),
+                correlationId,
+                causationId);
+    }
+
+    public static EventEnvelope captured(Payment p, String correlationId, String causationId) {
+        return envelope(
+                p,
+                new PaymentCapturedV1(
+                        p.publicId(),
+                        status(p),
+                        p.amount().minorUnits(),
+                        p.getCurrency().name(),
+                        p.amountCaptured().minorUnits(),
+                        p.getCapturedAt()),
+                p.getCapturedAt(),
+                correlationId,
+                causationId);
+    }
+
+    public static EventEnvelope captureUnknown(
+            Payment p, long captureAmount, String correlationId, String causationId) {
+        return envelope(
+                p,
+                new PaymentCaptureUnknownV1(
+                        p.publicId(),
+                        status(p),
+                        p.amount().minorUnits(),
+                        p.getCurrency().name(),
+                        captureAmount,
+                        p.getUpdatedAt()),
+                p.getUpdatedAt(),
+                correlationId,
+                causationId);
+    }
+
+    public static EventEnvelope captureFailed(
+            Payment p,
+            long captureAmount,
+            String failureCode,
+            String correlationId,
+            String causationId) {
+        return envelope(
+                p,
+                new PaymentCaptureFailedV1(
+                        p.publicId(),
+                        status(p),
+                        p.amount().minorUnits(),
+                        p.getCurrency().name(),
+                        captureAmount,
+                        failureCode,
+                        p.getUpdatedAt()),
+                p.getUpdatedAt(),
+                correlationId,
+                causationId);
+    }
+
+    private static CaptureMethod captureMethod(Payment p) {
+        return CaptureMethod.valueOf(p.getCaptureMethod().name());
+    }
+
     private static PaymentStatus status(Payment p) {
         return PaymentStatus.valueOf(p.getStatus().name());
     }
 
     private static EventEnvelope envelope(
             Payment p, EventPayload data, Instant occurredAt, String correlationId) {
+        return envelope(p, data, occurredAt, correlationId, null);
+    }
+
+    private static EventEnvelope envelope(
+            Payment p,
+            EventPayload data,
+            Instant occurredAt,
+            String correlationId,
+            String causationId) {
         return EventEnvelope.builder(data)
                 .aggregateVersion(p.getVersion())
                 .merchantId(PublicIds.encode(IdPrefix.MERCHANT, p.getMerchantId()))
@@ -97,6 +279,7 @@ public final class PaymentEvents {
                 .occurredAt(occurredAt)
                 .producer(PRODUCER)
                 .correlationId(correlationId)
+                .causationId(causationId)
                 .build();
     }
 }

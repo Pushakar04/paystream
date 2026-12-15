@@ -32,7 +32,8 @@ public final class PaymentDtos {
             @Size(max = 64) String merchantReference,
             @Size(max = 255) String description,
             @Valid CustomerRequest customer,
-            Map<String, String> metadata) {}
+            Map<String, String> metadata,
+            Boolean confirm) {}
 
     public record PaymentMethodRequest(
             @NotNull @Pattern(regexp = "card", message = "must be card") String type,
@@ -51,6 +52,7 @@ public final class PaymentDtos {
             String object,
             String status,
             long amount,
+            long amountAuthorized,
             long amountCapturable,
             long amountCaptured,
             long amountRefunded,
@@ -66,7 +68,9 @@ public final class PaymentDtos {
             String failureMessage,
             boolean livemode,
             Instant createdAt,
-            Instant expiresAt) {
+            Instant expiresAt,
+            Instant authorizedAt,
+            Instant capturedAt) {
 
         private static final TypeReference<Map<String, String>> METADATA = new TypeReference<>() {};
 
@@ -77,6 +81,7 @@ public final class PaymentDtos {
                     "payment",
                     p.getStatus().name(),
                     amount.minorUnits(),
+                    p.amountAuthorized().minorUnits(),
                     p.amountCapturable().minorUnits(),
                     p.amountCaptured().minorUnits(),
                     p.amountRefunded().minorUnits(),
@@ -100,7 +105,9 @@ public final class PaymentDtos {
                     p.getFailureMessage(),
                     p.isLivemode(),
                     p.getCreatedAt(),
-                    p.getExpiresAt());
+                    p.getExpiresAt(),
+                    p.getAuthorizedAt(),
+                    p.getCapturedAt());
         }
     }
 

@@ -1,0 +1,326 @@
+package com.paystream.payment.saga;
+
+import com.paystream.common.id.IdPrefix;
+import com.paystream.common.id.PublicIds;
+import com.paystream.events.EventEnvelope;
+import com.paystream.events.EventPayload;
+import com.paystream.events.authorization.AcquirerOperation;
+import com.paystream.events.authorization.AcquirerRequestIds;
+import com.paystream.events.authorization.AuthorizationApprovedV1;
+import com.paystream.events.authorization.AuthorizationDeclinedV1;
+import com.paystream.events.authorization.CaptureFailedV1;
+import com.paystream.events.authorization.CaptureSucceededV1;
+import com.paystream.events.authorization.OperationFailedV1;
+import com.paystream.events.authorization.OperationFailureCode;
+import com.paystream.events.authorization.OperationOutcomeUnknownV1;
+import com.paystream.events.authorization.VoidSucceededV1;
+import com.paystream.payment.domain.CaptureMethod;
+import com.paystream.payment.domain.Currency;
+import com.paystream.payment.domain.Payment;
+import com.paystream.payment.domain.PaymentStatus;
+import com.paystream.payment.saga.PaymentChange.Authorized;
+import com.paystream.payment.saga.PaymentChange.CancelledAfterCaptureFailure;
+import com.paystream.payment.saga.PaymentChange.CaptureFailed;
+import com.paystream.payment.saga.PaymentChange.CapturePending;
+import com.paystream.payment.saga.PaymentChange.CaptureUnknown;
+import com.paystream.payment.saga.PaymentChange.Captured;
+import com.paystream.payment.saga.PaymentChange.Declined;
+import com.paystream.payment.saga.PaymentChange.Failed;
+import com.paystream.payment.saga.PaymentChange.OutcomeUnknown;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+
+/**
+ * The payment saga as a pure decision function (design §2.2, P7-1): no Spring, no database, no
+ * clock of its own. Given the payment, the saga and a reply (or a due alarm), it changes the saga
+ * in memory and returns the payment transitions and the command to send. {@code SagaService} loads,
+ * calls and saves.
+ *
+ * <p>The rules, in the order they are applied to a reply:
+ *
+ * <ol>
+ *   <li><b>Correlation (§2.8).</b> A reply whose {@code causation_id} is not the saga's current
+ *       command is stale: ignored. The inbox already dropped exact duplicates.
+ *   <li><b>Same operation.</b> A current reply about another {@code acquirer_request_id} is a bug:
+ *       {@link SagaViolationException}, dead-lettered.
+ *   <li><b>The step decides (§2.2).</b> Unknown → inquire with backoff, never resend (P7-3, P7-5);
+ *       a failed automatic capture → cancel and void (P7-7); a void is retried until it succeeds
+ *       (P7-6).
+ * </ol>
+ */
+public final class PaymentSaga {
+
+    /** {@code payments.failure_code} for an operation the acquirer never processed (§6.2). */
+    static final String NOT_PROCESSED = "acquirer_not_processed";
+
+    static final String INQUIRY_BUDGET_SPENT = "inquiry_budget_spent";
+    static final String VOID_REJECTED = "void_rejected";
+
+    private final SagaProperties properties;
+
+    public PaymentSaga(SagaProperties properties) {
+        this.properties = properties;
+    }
+
+    /** The saga of a payment the merchant just confirmed (in the confirm transaction). */
+    public record Start(SagaInstance saga, SagaCommand command) {}
+
+    public Start start(Payment p, Instant now) {
+        SagaInstance s = SagaInstance.forPayment(p.getId(), now);
+        String key = authorizationKey(p);
+        SagaCommand command = new SagaCommand.Authorize(newCommandId(), key);
+        s.begin(SagaStep.AUTHORIZE, key, uuid(command.eventId()), deadline(now), now);
+        return new Start(s, command);
+    }
+
+    public Decision onReply(Payment p, SagaInstance s, EventEnvelope reply, Instant now) {
+        if (reply.causationId() == null
+                || s.currentCommandId() == null
+                || !s.currentCommandId().equals(uuid(reply.causationId()))) {
+            return Decision.stale();
+        }
+        EventPayload data = reply.data();
+        checkSameOperation(s, data);
+        return switch (s.step()) {
+            case AUTHORIZE -> afterAuthorize(p, s, data, now);
+            case CAPTURE -> afterCapture(p, s, data, now);
+            case VOID -> afterVoid(s, data, now);
+            case INQUIRE ->
+                    s.inquiryOperation() == AcquirerOperation.CAPTURE
+                            ? afterCapture(p, s, data, now)
+                            : afterAuthorize(p, s, data, now);
+            // a finished saga waits for no command: currentCommandId is null, caught above
+            case WAITING, DONE -> throw violation(s, data);
+        };
+    }
+
+    /** The alarm of a saga whose {@link NextAction} is SEND went off. */
+    public Decision onDue(Payment p, SagaInstance s, Instant now) {
+        if (s.nextAction() != NextAction.SEND || s.status() != SagaStatus.RUNNING) {
+            throw new IllegalStateException("Saga " + s.getId() + " has nothing to send");
+        }
+        SagaCommand command =
+                switch (s.step()) {
+                    case INQUIRE ->
+                            new SagaCommand.Inquire(
+                                    newCommandId(), s.inquiryOperation(), s.operationKey());
+                    case VOID ->
+                            new SagaCommand.Void(
+                                    newCommandId(), s.operationKey(), authorizationKey(p));
+                    default ->
+                            throw new IllegalStateException(
+                                    "Saga " + s.getId() + " can't send in step " + s.step());
+                };
+        s.resent(uuid(command.eventId()), deadline(now), now);
+        return Decision.applied(List.of(), command);
+    }
+
+    // --- per step ------------------------------------------------------------------------------
+
+    private Decision afterAuthorize(Payment p, SagaInstance s, EventPayload data, Instant now) {
+        List<PaymentChange> changes = new ArrayList<>();
+        SagaCommand command = null;
+        switch (data) {
+            case AuthorizationApprovedV1 a -> {
+                changes.add(
+                        new Authorized(
+                                new Payment.Authorization(
+                                        a.amountAuthorized(),
+                                        currency(a.currency()),
+                                        a.authorizationCode(),
+                                        a.acquirerReference(),
+                                        a.card().brand().name().toLowerCase(Locale.ROOT),
+                                        a.card().last4())));
+                if (p.getCaptureMethod() == CaptureMethod.AUTOMATIC) {
+                    command = beginCapture(p, s, a.amountAuthorized(), changes, now);
+                } else {
+                    s.waitForMerchant(now); // manual capture: Phase 7d
+                }
+            }
+            case AuthorizationDeclinedV1 d -> {
+                changes.add(new Declined(d.declineCode()));
+                s.complete(now);
+            }
+            case OperationFailedV1 f -> {
+                // Pending: the operation definitively failed. Unknown: the state machine only
+                // allows DECLINED from OUTCOME_UNKNOWN (design §6.2).
+                changes.add(
+                        p.getStatus() == PaymentStatus.OUTCOME_UNKNOWN
+                                ? new Declined(failureCode(f.failureCode()))
+                                : new Failed(failureCode(f.failureCode())));
+                s.complete(now);
+            }
+            case OperationOutcomeUnknownV1 u -> {
+                if (s.step() == SagaStep.AUTHORIZE) {
+                    changes.add(new OutcomeUnknown());
+                    s.startInquiry(AcquirerOperation.AUTHORIZE, firstInquiry(now), now);
+                } else {
+                    stillUnknown(s, now);
+                }
+            }
+            default -> throw violation(s, data);
+        }
+        return Decision.applied(changes, command);
+    }
+
+    private Decision afterCapture(Payment p, SagaInstance s, EventPayload data, Instant now) {
+        List<PaymentChange> changes = new ArrayList<>();
+        SagaCommand command = null;
+        switch (data) {
+            case CaptureSucceededV1 c -> {
+                changes.add(new Captured(c.amountCaptured(), currency(c.currency())));
+                s.complete(now);
+            }
+            case CaptureFailedV1 f -> command = captureFailed(p, s, f.failureCode(), changes, now);
+            case OperationFailedV1 f ->
+                    command = captureFailed(p, s, failureCode(f.failureCode()), changes, now);
+            case OperationOutcomeUnknownV1 u -> {
+                if (s.step() == SagaStep.CAPTURE) {
+                    changes.add(new CaptureUnknown(s.captureAmount()));
+                    s.startInquiry(AcquirerOperation.CAPTURE, firstInquiry(now), now);
+                } else {
+                    stillUnknown(s, now);
+                }
+            }
+            default -> throw violation(s, data);
+        }
+        return Decision.applied(changes, command);
+    }
+
+    /** P7-6: a void is retried until it succeeds; only a refusal needs a person. */
+    private Decision afterVoid(SagaInstance s, EventPayload data, Instant now) {
+        switch (data) {
+            case VoidSucceededV1 v -> s.complete(now);
+            case OperationFailedV1 f
+                    when f.failureCode() == OperationFailureCode.ACQUIRER_REJECTED_REQUEST ->
+                    // e.g. already captured: retrying can't help (7b §13.2 item 5)
+                    s.stuck(VOID_REJECTED, now);
+            case OperationFailedV1 f -> s.sendAt(now.plus(voidDelay(s)), now);
+            case OperationOutcomeUnknownV1 u -> s.sendAt(now.plus(voidDelay(s)), now);
+            default -> throw violation(s, data);
+        }
+        return Decision.applied(List.of(), null);
+    }
+
+    // --- shared moves --------------------------------------------------------------------------
+
+    private SagaCommand beginCapture(
+            Payment p, SagaInstance s, long amount, List<PaymentChange> changes, Instant now) {
+        changes.add(new CapturePending(amount));
+        s.captureRequested(amount);
+        String key =
+                AcquirerRequestIds.of(p.publicId(), AcquirerOperation.CAPTURE, s.captureAttempt());
+        SagaCommand command =
+                new SagaCommand.Capture(newCommandId(), key, authorizationKey(p), amount);
+        s.begin(SagaStep.CAPTURE, key, uuid(command.eventId()), deadline(now), now);
+        return command;
+    }
+
+    /**
+     * The capture definitively did not happen (P7-7). MANUAL: back to AUTHORIZED, the merchant
+     * decides. AUTOMATIC: nobody will capture it, so cancel and release the hold.
+     */
+    private SagaCommand captureFailed(
+            Payment p, SagaInstance s, String code, List<PaymentChange> changes, Instant now) {
+        changes.add(new CaptureFailed(s.captureAmount(), code));
+        if (p.getCaptureMethod() == CaptureMethod.MANUAL) {
+            s.waitForMerchant(now);
+            return null;
+        }
+        changes.add(new CancelledAfterCaptureFailure());
+        String key = AcquirerRequestIds.of(p.publicId(), AcquirerOperation.VOID, 1);
+        SagaCommand command = new SagaCommand.Void(newCommandId(), key, authorizationKey(p));
+        s.begin(SagaStep.VOID, key, uuid(command.eventId()), deadline(now), now);
+        return command;
+    }
+
+    /**
+     * An inquiry answered "still unknown": ask again later, or give up when the budget is spent.
+     */
+    private void stillUnknown(SagaInstance s, Instant now) {
+        List<Duration> backoff = properties.inquiryBackoff();
+        if (s.stepAttempt() < backoff.size()) {
+            s.sendAt(now.plus(backoff.get(s.stepAttempt())), now);
+        } else {
+            s.stuck(INQUIRY_BUDGET_SPENT, now);
+        }
+    }
+
+    private Duration voidDelay(SagaInstance s) {
+        List<Duration> backoff = properties.voidBackoff();
+        return backoff.get(Math.min(Math.max(s.stepAttempt() - 1, 0), backoff.size() - 1));
+    }
+
+    private static void checkSameOperation(SagaInstance s, EventPayload data) {
+        String requestId =
+                switch (data) {
+                    case AuthorizationApprovedV1 a -> a.acquirerRequestId();
+                    case AuthorizationDeclinedV1 d -> d.acquirerRequestId();
+                    case CaptureSucceededV1 c -> c.acquirerRequestId();
+                    case CaptureFailedV1 f -> f.acquirerRequestId();
+                    case VoidSucceededV1 v -> v.acquirerRequestId();
+                    case OperationFailedV1 f -> f.acquirerRequestId();
+                    case OperationOutcomeUnknownV1 u -> u.acquirerRequestId();
+                    default -> throw violation(s, data);
+                };
+        if (!requestId.equals(s.operationKey())) {
+            throw new SagaViolationException(
+                    "Reply about "
+                            + requestId
+                            + " answers the command for "
+                            + s.operationKey()
+                            + " of saga "
+                            + s.getId());
+        }
+    }
+
+    private static SagaViolationException violation(SagaInstance s, EventPayload data) {
+        return new SagaViolationException(
+                data.getClass().getSimpleName()
+                        + " doesn't fit step "
+                        + s.step()
+                        + " of saga "
+                        + s.getId());
+    }
+
+    /** Payment failure codes are Paystream's own words, prefixed for acquirer failures. */
+    static String failureCode(OperationFailureCode code) {
+        return switch (code) {
+            case NOT_PROCESSED -> NOT_PROCESSED;
+            default -> code.name().toLowerCase(Locale.ROOT);
+        };
+    }
+
+    private static Currency currency(String code) {
+        return Currency.fromCode(code)
+                .orElseThrow(() -> new SagaViolationException("Unknown currency " + code));
+    }
+
+    static String authorizationKey(Payment p) {
+        return AcquirerRequestIds.of(p.publicId(), AcquirerOperation.AUTHORIZE, 1);
+    }
+
+    public java.time.Duration authorizationValidity() {
+        return properties.authorizationValidity();
+    }
+
+    private Instant deadline(Instant now) {
+        return now.plus(properties.overdueAfter());
+    }
+
+    private Instant firstInquiry(Instant now) {
+        return now.plus(properties.inquiryBackoff().getFirst());
+    }
+
+    private static String newCommandId() {
+        return PublicIds.newId(IdPrefix.EVENT);
+    }
+
+    static UUID uuid(String eventId) {
+        return PublicIds.decode(IdPrefix.EVENT, eventId);
+    }
+}
