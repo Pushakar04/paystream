@@ -34,6 +34,7 @@
         <module>libs/paystream-common</module>
         <module>libs/paystream-event-contracts</module>
         <module>libs/paystream-outbox</module>
+        <module>libs/paystream-inbox</module>
         <module>libs/paystream-web-starter</module>
         <module>libs/paystream-security-starter</module>
         <module>libs/paystream-test-support</module>
@@ -89,6 +90,11 @@
             <dependency>
                 <groupId>com.paystream</groupId>
                 <artifactId>paystream-outbox</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.paystream</groupId>
+                <artifactId>paystream-inbox</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
