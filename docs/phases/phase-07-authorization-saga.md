@@ -773,7 +773,7 @@ Latency for every other call is configurable, 100–800 ms by default (blueprint
 
 ### 14.3 Evidence
 
-- payment-service: **247 unit tests + 80 ITs**, 0 failures. New:
+- payment-service: **248 unit tests + 80 ITs**, 0 failures. New:
   - `PaymentSagaTest` (27): every reply × step, duplicate and out-of-order replies, the rebalance race (final after UNKNOWN, UNKNOWN after final), inquiry budget → STUCK, void retry, wrong causation → stale.
   - `PaymentTest` (+7), `InboxMigrationTest` (V6 = library DDL byte for byte).
   - `ConfirmIT` (9): 202 both ways with the command in the same transaction, idempotent replay sends nothing twice, confirm twice → 409, past `expires_at` → 422 before the sweeper ran, CANCELLED can't be confirmed, AUTHORIZATION_PENDING can't be cancelled, another merchant's payment → 404, no Idempotency-Key → 400.
