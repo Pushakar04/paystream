@@ -3,7 +3,7 @@
 COMPOSE      = docker compose --project-directory deploy/docker-compose -f deploy/docker-compose/compose.yml
 COMPOSE_FULL = $(COMPOSE) -f deploy/docker-compose/compose.kafka-cluster.yml
 
-.PHONY: help up up-lite down reset ps logs build test fmt run-merchant run-payment run-gateway run-acquirer e2e e2e-05 e2e-04 e2e-03 e2e-02
+.PHONY: help up up-lite down reset ps logs build test fmt run-merchant run-payment run-gateway run-acquirer run-authorization e2e e2e-05 e2e-04 e2e-03 e2e-02
 
 help:           ## Show targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -50,6 +50,10 @@ run-gateway:    ## Run api-gateway against local infra (needs merchant :8081, pa
 run-acquirer:   ## Run the acquirer-simulator (fake bank, :8090; local-only API key)
 	./mvnw -B -pl simulators/acquirer-simulator -am -DskipTests install && \
 	java -jar simulators/acquirer-simulator/target/acquirer-simulator-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
+
+run-authorization: ## Run authorization-service against local infra (needs the acquirer-simulator :8090)
+	./mvnw -B -pl services/authorization-service -am -DskipTests install && \
+	java -jar services/authorization-service/target/authorization-service-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 
 e2e:            ## End-to-end check of the latest phase (kills/starts its own payment-service, stops/starts all Kafka brokers and Redis; make up + merchant + gateway)
 	bash scripts/e2e/phase-06.sh

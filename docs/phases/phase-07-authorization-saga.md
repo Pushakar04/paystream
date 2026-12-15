@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design APPROVED (P7-1..14, §11). **7a** (contracts + inbox + acquirer-simulator) in review; 7b–7d to do |
+| **Status** | Design APPROVED (P7-1..14, §11). **7a** merged (#24, §12). **7b** (authorization-service) in review (§13); 7c–7d to do |
 | **Branch** | `phase/07-authorization-saga` |
 | **Blueprint sections** | §6 (authorization-service, acquirer-simulator), §8.2 (`saga_instances`), §8.4 (`authorization_db`), §9.1/9.3 (commands and replies), §11 (state machine, saga), §12.1 (success), §12.4 (timeout → unknown → inquiry), §14.1 (timeouts), §19.2 row 7 |
 | **Exit criteria (blueprint §19.2)** | E2E: **success**, **decline**, **timeout → UNKNOWN → inquiry resolves**. Tests for **duplicate** and **out-of-order** replies |
@@ -354,6 +354,8 @@ CREATE TABLE authorization_attempts (
 ) ENGINE=InnoDB;
 ```
 
+> **As built (7b):** `currency` is nullable (a void has none), `first_sent_at` is NOT NULL, and two columns were added: `result_amount` and `resolved_via`. Reasons in §13.2.
+
 Plus the canonical outbox DDL. The token is **not** stored here: it lives on the payment, travels in the command, and is passed to the acquirer.
 
 **Two short transactions around the HTTP call**, never one long one:
@@ -693,3 +695,49 @@ Latency for every other call is configurable, 100–800 ms by default (blueprint
 - Nothing produces or consumes the new topics yet (7b, 7c). The contracts come first so that both sides build against one reviewed definition.
 - The simulator keeps everything in memory, without bounds or persistence (Phase 9 adds settlement files).
 - Nested objects (`payment_method`, `card`) can't gain fields in a revision: the evolution checker compares them as a whole, so any change shows up as "definition changed". This is stricter than necessary, and safe.
+
+---
+
+## 13. Implementation notes (PR 7b: authorization-service)
+
+### 13.1 What was built
+
+| Part | Where | Notes |
+|---|---|---|
+| Service | `services/authorization-service` (8083, management 8183) | Consumes `paystream.authorization.commands.v1` as group `authorization-service`. Replies through the outbox to `paystream.authorization.replies.v1`. No REST API of its own |
+| Attempts table | `V1__authorization_attempts.sql`, `V2__outbox.sql` (canonical copy) | One row per money operation. UNIQUE `acquirer_request_id` is the idempotency guarantee (P7-4: no inbox here) |
+| Outcome classifier | `acquirer/OutcomeClassifier` | §2.5 as a pure function: never connected → FAILED `acquirer_unreachable`; 4xx on a POST → FAILED `acquirer_rejected_request`; read timeout / reset / 5xx / unreadable 200 → UNKNOWN. An inquiry's own failures are always UNKNOWN |
+| Acquirer client | `acquirer/AcquirerClient` | JDK `HttpClient`, connect 500 ms, read 2 s (P7-9). Metrics `paystream.acquirer.latency` (histogram) and `paystream.acquirer.calls{operation,outcome}`. The token is sent and never logged |
+| Command handling | `application/AttemptService` | **TX1** insert PENDING → POST (no transaction open) → **TX2** record outcome + outbox reply. A row that already exists is never POSTed again: final → re-reply from the row; PENDING/UNKNOWN → `GET /status` |
+| NOT_FOUND age rule | `AttemptService.resolveNotFound` | NOT_FOUND on a request younger than `not-found-after` (60 s) → UNKNOWN `not_found_yet`; older → FAILED `not_processed`. Age comes from MySQL's clock (`first_sent_at` vs `NOW(6)`) |
+| Consumer failures | `infrastructure/KafkaConfig` | P7-8: transient DB errors retry forever (200 ms → 5 s); anything else (undecodable, unknown type, reused request id) → DLT `paystream.authorization.commands.v1.authorization-service.dlt`, same partition, counter `paystream.consumer.dlt` |
+| Contracts r2 | `authorization.operation_outcome_unknown` r2 | `reason` gains `not_found_yet` and `acquirer_unreachable`, both used only for inquiries |
+
+### 13.2 Changes from the design (and why)
+
+1. **Two new UNKNOWN reasons (contract r2).** The design had no words for "the bank says NOT_FOUND, but it is too early to believe it" or "the inquiry could not reach the bank". Reusing `timeout` would have hidden what happened. These are compatible additions: new r2 + sample + lock lines, r1 untouched.
+2. **`currency` is nullable.** A void command carries no currency, and making one up would be a lie in the data. A CHECK enforces "VOID ⇔ no amount and no currency".
+3. **`result_amount` and `resolved_via` added.** A re-reply must be built from the row alone: the approved/captured amount and REQUEST/INQUIRY have to be stored. Without them a redelivered command could not be answered without calling the bank.
+4. **`first_sent_at` is NOT NULL.** It is set in TX1, just before the POST, so every row has one, and the age rule never sees a NULL.
+5. **A declined void has no reply type.** The simulator declines a void of a captured authorization (`already_captured`). There is no `VoidDeclined` event, so it is replied as `authorization.operation_failed(acquirer_rejected_request)`, and the row keeps the real code. **7d must alert on it and not retry**: this only happens if the saga sent a void it should not have.
+6. **An inquiry with no row means "never sent".** TX1 always commits before the POST, so no row ⇒ no POST ⇒ `operation_failed(not_processed)`, without calling the bank.
+7. **A final status is never overwritten.** TX2 locks the row (`FOR UPDATE`) and only records an outcome over PENDING/UNKNOWN. If two instances race during a rebalance, the second replies with what the first recorded.
+8. **`max.poll.records` = 10.** A command can take up to ~2.5 s (connect + read). 500 records per poll could exceed `max.poll.interval.ms` and trigger a rebalance storm.
+
+**Note for 7c:** during a rebalance one command can produce two replies (an UNKNOWN from the instance that timed out, and the final answer from the one that inquired), both with the same `causation_id`, in either order. The saga must accept the final one whichever comes first, and ignore an UNKNOWN that arrives after a final one (§2.8).
+
+### 13.3 Evidence
+
+- Contracts module: **381 tests** (377 + the r2 sample and evolution checks).
+- authorization-service: **40 tests**, 0 failures.
+  - 28 unit: `OutcomeClassifierTest` (19, the §2.5 table row by row), `AcquirerClientTest` (5, against a real local HTTP server: closed port, slow answer, dropped connection, 500/400/bad JSON/404 NOT_FOUND), `ErrorHandlerTest` (2: rejected → DLT on the same partition; lock timeout / no connection retried 20 times, never dead-lettered), `OutboxConventionsTest` (2).
+  - 12 ITs (`AuthorizationFlowIT`, MySQL 8.4 + Kafka + the simulator jar as a separate process): approve with envelope echo, decline, redelivered command (1 POST), timeout → UNKNOWN → inquiry approves, not-processed only after 3 s, 5xx → UNKNOWN → inquiry, crash between TX1 and TX2 → inquiry (1 POST), capture then void declined, void then capture declined, inquiry for an id never sent, poison message → DLT and the partition moves on, reused request id with another amount → DLT.
+- Mutations: *read timeout treated as FAILED* → caught by 2 tests; *re-POST when a PENDING row exists* → caught by the crash IT (2 POSTs at the bank).
+
+### 13.4 Known limitations (by design, for later PRs)
+
+- Nobody sends commands yet: payment-service's saga is 7c. The ITs play payment-service.
+- No startup scan of PENDING rows. A PENDING row is only resolved when its command is redelivered or the saga inquires (7c's deadlines). Phase 9's reconciliation is the backstop.
+- A transient DB error retries forever and blocks its partition (P7-8, same as Phase 6c). Visible through consumer lag; alerting is Phase 10.
+- Not smoke-run against `make up` in this PR; the ITs run the same jar wiring against real MySQL, Kafka and the simulator.
+
