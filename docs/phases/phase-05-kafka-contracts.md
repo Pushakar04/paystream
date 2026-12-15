@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | DESIGN approved (P5-1..11). **5a** merged (Pushakar04/paystream#18) · **5b** implemented, awaiting PR review (§13) |
+| **Status** | DONE. **5a** merged (Pushakar04/paystream#18) · **5b** merged (Pushakar04/paystream#19) |
 | **Branch** | `phase/05-kafka-contracts` |
 | **Blueprint sections** | §6 (shared libraries), §9.1–9.4 (topics, envelope, catalogue, delivery semantics), §19.2 (roadmap), §20 D-4 (JSON + JSON Schema), D-13 (1 vs 3 brokers) |
 | **Exit criteria (blueprint §19.2)** | **Round-trip** and **schema-compatibility** tests pass |
