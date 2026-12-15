@@ -21,6 +21,18 @@ public enum UnknownOutcomeReason {
     /** A 2xx whose body could not be understood. */
     @JsonProperty("invalid_response")
     INVALID_RESPONSE,
+    /**
+     * Inquiry only (r2, PR 7b): the acquirer has no record of the request yet, but the request is
+     * younger than {@code not-found-after}, so it may still be queued inside the bank (§2.5).
+     */
+    @JsonProperty("not_found_yet")
+    NOT_FOUND_YET,
+    /**
+     * Inquiry only (r2, PR 7b): the status call itself could not connect. That says nothing about
+     * the original request, so its outcome stays unknown.
+     */
+    @JsonProperty("acquirer_unreachable")
+    ACQUIRER_UNREACHABLE,
     @JsonEnumDefaultValue
     @JsonProperty("unknown")
     UNKNOWN
