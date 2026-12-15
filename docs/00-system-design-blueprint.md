@@ -1787,7 +1787,7 @@ Summaries below. Each becomes a full ADR file in `docs/adr/` (template: Context,
 - *Decision:* write events to `outbox_events` in the same transaction; a relay publishes them.
 - *Alternatives:* polling relay (chosen first: simple, no extra infrastructure, ~100 ms–1 s latency) vs **Debezium CDC** (reads the binlog, lower latency, no polling load, but needs Kafka Connect to operate); listen-to-yourself (publish only, consume your own event to update the DB: complex, and read-your-writes breaks).
 - *Trade-offs:* at-least-once publication, so consumers must dedupe. Extra writes on the hot path; outbox purging required.
-- *Phase 6 refinements:* one relay leader per service (DB lease + fencing token) because `SKIP LOCKED` across instances reorders events of one aggregate; no row locks held during Kafka I/O; payload stored as the codec's bytes (`MEDIUMBLOB`), not `JSON`. See `docs/phases/phase-06-outbox.md` §2.2–2.5.
+- *Phase 6 refinements:* one relay leader per service (DB lease + fencing token) because `SKIP LOCKED` across instances reorders events of one aggregate; no row locks held during Kafka I/O; payload stored as the codec's bytes (`MEDIUMBLOB`), not `JSON`. See `docs/phases/phase-06-outbox.md` §2.2–2.5. Full record: [`docs/adr/0005-transactional-outbox.md`](adr/0005-transactional-outbox.md).
 
 **ADR-006 — CQRS for history and reporting**
 - *Problem:* merchant history search and aggregates (filters, date ranges, sums) compete with the write path and need different indexes.

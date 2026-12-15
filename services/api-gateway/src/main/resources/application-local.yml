@@ -13,6 +13,8 @@ paystream:
 MERCHANT_SERVICE_URL: http://localhost:8081
 PAYMENT_SERVICE_URL: http://localhost:8082
 REDIS_HOST: localhost
+KAFKA_BOOTSTRAP_SERVERS: localhost:9092   # kafka-1; the client discovers the other brokers from it
+KAFKA_PROVISION_TOPICS: true
 
 logging:
   structured:

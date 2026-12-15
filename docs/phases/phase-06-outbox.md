@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | DESIGN approved (P6-1..12). **6a** merged (#21). **6b** implemented, awaiting PR review (§13) |
+| **Status** | DESIGN approved (P6-1..12). **6a** merged (#21), **6b** merged (#22). **6c** implemented, awaiting PR review (§14) |
 | **Branch** | `phase/06-outbox` |
 | **Blueprint sections** | §6 (shared libraries), §8 (shared `outbox_events` / `processed_events` DDL), §9.4 (delivery semantics), §9.5 (retry, DLT, ordering), §12.3 (crash after commit, Kafka down), §19.2 row 6, F3/F4/F11 |
 | **Exit criteria (blueprint §19.2)** | **Chaos test:** kill the service after commit → the event is still delivered. **Kafka-down test:** APIs keep working, events queue and drain in order when Kafka returns |
@@ -562,8 +562,10 @@ services/payment-service/
   application/events/PaymentEvents.java
 
 services/api-gateway/
-  auth/revocation/KafkaRevocationConfig.java        two listener containers, error handler, DLT, KafkaAdmin for the DLT
-  auth/revocation/RevocationEventHandler.java       decode → evict (L2 then L1)
+  auth/revocation/KafkaRevocationConfig.java        two listener containers, error handler, DLT topic
+  auth/revocation/RevocationEvents.java             record → "revokes prefix X?" (header first, then decode)
+  auth/revocation/RevocationL2Cleaner.java          group api-gateway: DEL L2, commit after
+  auth/revocation/RevocationBroadcastListener.java  no group: DEL L2 (best effort), then evict L1
   auth/RevocationListener.java                      (Redis pub/sub) deleted in 6c
 ```
 
@@ -753,4 +755,78 @@ The Redis invalidator stays in this PR: removing the dual write is 6c, together 
 
 - `paystream_outbox_oldest_pending_age_seconds` is refreshed every 5 s by the leader. In the E2E it read 0.14 s while 15 rows had waited ~3 s: the gauge was sampled just after the first row was written. Alerts use "for 2 min", so this lag doesn't matter, but a dashboard reader should know.
 - The 13 s / 8 s figures are single functional runs on a dev container, **not** performance numbers.
-- Consumers don't exist yet (6c, then Phases 7+). Until 6c, `api_key.revoked` is on Kafka but the gateway still relies on Redis pub/sub.
+- Consumers don't exist yet (6c, then Phases 7+). Until 6c, `api_key.revoked` is on Kafka but the gateway still relies on Redis pub/sub. *(Done in 6c, §14.)*
+
+---
+
+## 14. Implementation notes (PR 6c: first consumer, Redis pub/sub removed)
+
+### 14.1 What was built, in three deployable commits (§2.11)
+
+| Commit | Deploy step | Change |
+|---|---|---|
+| `feat(gateway): consume api_key.revoked from Kafka (6c expand)` | 1. every gateway | Kafka listeners added; the Redis pub/sub listener **still runs**. Either signal revokes |
+| `feat(merchant): revoke through the outbox only, drop Redis (6c switch)` | 2. merchant-service | `ApiKeyCacheInvalidator` deleted. Revoke depends on MySQL only. merchant-service no longer uses Redis at all |
+| `refactor(gateway): drop the Redis pub/sub revocation listener (6c contract)` | 3. every gateway | `RevocationListener` deleted |
+
+Each commit builds and passes its module's tests on its own. Deploying them out of order (step 2 before step 1) leaves revocations waiting for the L2 TTL (≤ 5 min) during the gap: F6-h.
+
+| Where | What |
+|---|---|
+| gateway `RevocationEvents` | Reads the `event_type` header first: another type is skipped **without decoding**. Then decodes: `api_key.revoked` → its `key_prefix`; unknown type/version → skipped (P5-3); undecodable → `PoisonEventException`. Counters `paystream.consumer.processed/skipped{group,…}` |
+| gateway `RevocationL2Cleaner` | Group `api-gateway`, `AckMode.RECORD`: `DEL apikey:<prefix>` then commit. A Redis error becomes `CacheUnavailableException` |
+| gateway `RevocationBroadcastListener` | All 3 partitions assigned manually (no `group.id`), starts at `END`, `AckMode.MANUAL` with no acks, so nothing is ever committed. Deletes L2 (best effort), then evicts L1. Poison is only logged here |
+| gateway `KafkaRevocationConfig` | Error handler: **only** `CacheUnavailableException` is retried (exponential 200 ms → 5 s, no limit); everything else → `DeadLetterPublishingRecoverer` → `…merchant.events.v1.api-gateway.dlt` (same partition), offset committed, `paystream.consumer.dlt{reason}`. DLT topic provisioned when `paystream.kafka.provision-topics=true` |
+| gateway `ApiKeyAuthenticator.evict` | Now **L2 first, then L1** (it used to be L1 first, which was harmless only while merchant-service deleted L2 before publishing) |
+| gateway config | `spring.kafka.*` (consumer `read_committed`, no auto-create; producer for the DLT only), `paystream.gateway.revocation.*`, `REVOCATION_CONSUMER_ENABLED` (off in the IT profile) |
+| `scripts/e2e/phase-06.sh` | +12 revocation checks (33 in total), incl. revoke with Redis stopped |
+| `docs/adr/0005-transactional-outbox.md` | ADR written (was a blueprint summary) |
+| `docs/learning/phase-06-concepts.md` | the §10 topics |
+| `docs/runbooks/outbox.md` | + consumer lag, dead letters (inspect, replay) |
+
+### 14.2 Changes from the design (and why)
+
+| Design said | Built | Why |
+|---|---|---|
+| Transient = "Redis exceptions" retried, everything else default | **Allow-list**: only `CacheUnavailableException` is retried; any other exception (poison *or* a bug) is dead-lettered at once | With Spring's default classification an unexpected `NullPointerException` would be retried forever and block every later revocation on that partition. A dead letter costs at most the 5 min L2 TTL for one key, and it alerts |
+| DLT headers `x-exception-*` | Spring Kafka's standard `kafka_dlt-*` headers (`exception-fqcn`, `exception-cause-fqcn`, `exception-message`, `original-topic/partition/offset`) | Standard names that the tooling already knows; same information |
+| merchant-service stops `DEL` + `PUBLISH` | …and **drops Redis completely** (starter, config, IT container) | Nothing else in merchant-service used it. A dependency kept "just in case" is still a health check, a credential and a failure mode |
+| "6c ships all three code changes" | Three separate commits, one per deploy step | One commit would have no deployable "expand" state, which is the whole point of §2.11 |
+| `RevocationEventHandler` | `RevocationEvents` + two small listeners | Each listener's failure policy is different; one class with flags hid that |
+
+### 14.3 Evidence
+
+- **New tests (all green):**
+  - `RevocationEventsTest` (6): header skip without decoding, headers optional, unknown version skipped, malformed and empty → poison.
+  - `ApiKeyEvictionTest` (3): L2 deleted **while L1 still holds the key**, L1 evicted even with Redis down, the durable path sees Redis errors.
+  - `RevocationConsumerIT` (4, real broker + Redis):
+    - **two gateway instances** both return 401 after one `api_key.revoked`, with L1 TTL raised to 60 s so the TTL can't explain it (228 ms measured);
+    - **Redis paused** → group lag stays 1 (not committed), unpause → L2 entry deleted, lag 0;
+    - **L2 cleaner stopped** (all gateways down) → revocation sent → restarted → resumes from its committed offset and deletes the entry;
+    - **poison** then a valid revocation on the same partition → poison in the DLT with original key, partition, headers and `kafka_dlt-exception-cause-fqcn = PoisonEventException`; the valid one still processed.
+  - merchant-service `ApiKeyIT.revocationIsImmediateAndDependsOnlyOnMySql`: the context has no Redis bean; revoke 204, verify 401, idempotent.
+- **Mutation checks, 6 of 6 caught:**
+  - MC1 the L1 "broadcast" uses a consumer group;
+  - MC2 evict L1 before L2;
+  - MC3 the L2 cleaner swallows Redis errors;
+  - MC4 poison retried like an outage;
+  - MC5 malformed revocation silently skipped;
+  - MC6 `event_type` header ignored.
+- **E2E `phase-06.sh`, 33/33 on the 3-broker Compose stack**, including:
+  - nobody subscribes to `apikey-revocations`;
+  - revoke → 401 in **134 ms** (first run 144 ms);
+  - L2 entry gone; group `api-gateway` lag 0; DLT topic has 3 partitions;
+  - **Redis stopped:** revoke 204 (was 503), key rejected after 901 ms, group lag ≥ 1 until Redis is back, then 0;
+  - both exit criteria again (14 s, 10 s).
+- **Earlier E2Es:** Phase 2 13/13 (its revocation check, now served by Kafka: 122 ms vs 38 ms with pub/sub), Phase 3 21/21, Phase 4 18/18, Phase 5 18/18.
+- **Full repository build** `./mvnw clean verify` (with spotless check): BUILD SUCCESS, **642 tests, 0 failures, 0 errors, 0 skipped** (630 after 6b + 13 new − 1 removed pub/sub test).
+
+### 14.4 Known limitations
+
+- **Latency is higher than pub/sub** (≈ 120–230 ms vs 38 ms in single runs): relay poll, `linger.ms`, consumer fetch. No target was set (§2.7); if it ever matters, the fix is a "wake the relay after commit" hint, not the dual write.
+- **Stale-fill window** (§2.7, unchanged from Phase 2): a verify that started before the revoke commits can write ACTIVE into L2 after the `DEL`. Bounded by the 5 min L2 TTL; closing it needs a revision check on cache fill.
+- **A gateway that can't reach Kafka** doesn't hear revocations. Its L1 still expires within 10 s, but its L2 reads can return a revoked key for up to 5 min if no other instance's L2 cleaner deletes it. The consumer-lag alert (documented, wired in Phase 18) is the signal.
+- **DLT replay is manual** (runbook) until admin endpoints exist (P6-11, Phase 13).
+- **The broadcast listener starts at the end of the log.** A revocation published while an instance is *starting* (between `seekToEnd` and its first fetch) isn't evicted from that instance's L1. A starting instance has (almost) nothing in L1: at worst a request served in that moment caches the key for its 10 s L1 TTL. The L2 cleaner still handles L2.
+- The timings above are single functional runs on a dev container, **not** performance numbers.
+

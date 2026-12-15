@@ -4,7 +4,6 @@ import com.paystream.gateway.auth.ApiKeyAuthenticator;
 import com.paystream.gateway.auth.AuthenticationFilter;
 import com.paystream.gateway.auth.PassportFilter;
 import com.paystream.gateway.auth.PassportMinter;
-import com.paystream.gateway.auth.RevocationListener;
 import com.paystream.gateway.auth.UserTokenAuthenticator;
 import com.paystream.gateway.ratelimit.RateLimitFilter;
 import com.paystream.gateway.ratelimit.TokenBucketRateLimiter;
@@ -13,7 +12,6 @@ import java.time.Clock;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.data.redis.connection.ReactiveRedisConnectionFactory;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -58,12 +56,6 @@ public class GatewayConfig {
     @Bean
     UserTokenAuthenticator userTokenAuthenticator(GatewayProperties properties) {
         return new UserTokenAuthenticator(properties);
-    }
-
-    @Bean(destroyMethod = "stop")
-    RevocationListener revocationListener(
-            ReactiveRedisConnectionFactory connectionFactory, ApiKeyAuthenticator apiKeys) {
-        return new RevocationListener(connectionFactory, apiKeys);
     }
 
     @Bean

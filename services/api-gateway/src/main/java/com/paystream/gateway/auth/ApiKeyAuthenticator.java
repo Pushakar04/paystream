@@ -110,15 +110,34 @@ public class ApiKeyAuthenticator {
                 });
     }
 
-    /** Revocation broadcast: forget everything about this prefix, locally and in Redis. */
+    /**
+     * Revocation, on every instance (Phase 6, §2.7): forget everything about this prefix. <b>L2
+     * first, then L1.</b> The other order leaves a gap in which a request misses L1, finds the
+     * still-ACTIVE entry in L2 and puts the revoked key straight back into L1.
+     *
+     * <p>The L2 delete is best effort here: if Redis is down, L1 is still evicted, and the durable
+     * L2 cleaner (consumer group {@code api-gateway}) keeps retrying the delete.
+     */
     public Mono<Void> evict(String prefix) {
+        return deleteShared(prefix)
+                .onErrorResume(e -> {
+                    log.warn(
+                            "Redis unavailable while evicting prefix {}: {}", prefix, e.toString());
+                    return Mono.empty();
+                })
+                .then(Mono.fromRunnable(() -> evictLocal(prefix)));
+    }
+
+    /** Deletes the shared (L2) entry. Errors are returned, not swallowed: the caller retries. */
+    public Mono<Void> deleteShared(String prefix) {
+        return redis.delete(CACHE_KEY_PREFIX + prefix).then();
+    }
+
+    private void evictLocal(String prefix) {
         local.synchronous()
                 .asMap()
                 .values()
                 .removeIf(e -> e instanceof CachedKey.Valid v && v.prefix().equals(prefix));
-        // merchant-service already deleted L2. Deleting again closes a small race: a verify that
-        // started before the revoke committed could have re-written the old entry.
-        return redis.delete(CACHE_KEY_PREFIX + prefix).onErrorResume(e -> Mono.just(0L)).then();
     }
 
     /** L1 miss: try L2, then merchant-service. Runs once per key even under concurrent load. */

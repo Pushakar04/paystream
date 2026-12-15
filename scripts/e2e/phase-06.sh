@@ -5,6 +5,8 @@
 #      restart, the event is still delivered;
 #   2. all Kafka brokers are down -> the payment API keeps working, events wait in the outbox and
 #      drain in order once Kafka is back.
+# and the first consumer (6c, §6.4): a revoked API key is rejected by the gateway via
+# api_key.revoked on Kafka, with no Redis pub/sub, even while Redis is down.
 #
 # Prerequisites:
 #   make up                                   # 3-broker Kafka (make up-lite works too)
@@ -14,7 +16,8 @@
 # Then:  bash scripts/e2e/phase-06.sh      (Linux/macOS, or Git Bash on Windows)
 #
 # The Kafka part STOPS every paystream-kafka-N container and starts them again on exit, even if a
-# check fails. Skip it with SKIP_KAFKA_OUTAGE=1.
+# check fails. Skip it with SKIP_KAFKA_OUTAGE=1. The revocation part stops Redis for a few seconds
+# in the same way; skip that with SKIP_REDIS_OUTAGE=1.
 #
 # Uses bash, curl, sed, grep, java and docker.
 set -uo pipefail
@@ -25,12 +28,15 @@ PAYMENT_URL="${PAYMENT_URL:-http://localhost:8082}"
 PAYMENT_JAR="${PAYMENT_JAR:-$ROOT/services/payment-service/target/payment-service-0.1.0-SNAPSHOT.jar}"
 K1="${KAFKA_CONTAINER:-paystream-kafka-1}"
 MYSQL="${MYSQL_CONTAINER:-paystream-mysql}"
+REDIS_CONTAINER="${REDIS_CONTAINER:-paystream-redis}"
 BOOT="localhost:19092"
 PASSWORD="correct horse battery staple"
 DIR="$(mktemp -d)"
 PAYMENT_PID=""
 STOPPED_BROKERS=""
+REDIS_STOPPED=0
 cleanup() {
+  if [[ $REDIS_STOPPED == 1 ]]; then docker start "$REDIS_CONTAINER" >/dev/null && echo "  (Redis started again)"; fi
   if [[ -n $STOPPED_BROKERS ]]; then docker start $STOPPED_BROKERS >/dev/null && echo "  (Kafka brokers started again)"; fi
   if [[ -n $PAYMENT_PID ]]; then kill "$PAYMENT_PID" 2>/dev/null; wait "$PAYMENT_PID" 2>/dev/null; echo "  (payment-service stopped; logs in $DIR)"; fi
 }
@@ -70,6 +76,25 @@ start_payment() {
 }
 # wait_until SECONDS CONDITION
 wait_until() { for _ in $(seq 1 "$1"); do eval "$2" && return 0; sleep 1; done; return 1; }
+REDIS_CLI=(docker exec "$REDIS_CONTAINER" sh -c 'redis-cli -a "$REDIS_PASSWORD" --no-auth-warning "$@"' redis-cli)
+# group_lag GROUP -> total lag of a consumer group on merchant.events
+group_lag() {
+  docker exec "$K1" /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server "$BOOT" --describe --group "$1" 2>/dev/null \
+    | awk '$2 == "paystream.merchant.events.v1" && $6 ~ /^[0-9]+$/ { lag += $6 } END { print lag + 0 }'
+}
+# new_key NAME -> KEY (plaintext), KEY_ID, PREFIX (12 chars, as in the Redis key apikey:<prefix>)
+new_key() {
+  call POST /v1/api-keys "$ACCESS" "{\"name\":\"$1\",\"mode\":\"test\"}"
+  KEY_SECRET=$(json secret "$BODY"); KEY_ID=$(json id "$BODY"); PREFIX=$(json prefix "$BODY"); PREFIX=${PREFIX#ps_test_}
+}
+# until_401 KEY -> polls the gateway with KEY until 401 (max 15 s); sets STATUS and ELAPSED (ms)
+until_401() {
+  local start; start=$(date +%s%3N)
+  for _ in $(seq 1 300); do
+    call GET /v1/merchants/me "$1"; [[ $STATUS == 401 ]] && break; sleep 0.05
+  done
+  ELAPSED=$(( $(date +%s%3N) - start ))
+}
 pending() { sql payment_db "SELECT COUNT(*) FROM outbox_events WHERE published_at IS NULL"; }
 
 echo "Phase 6 E2E against $GW"
@@ -102,6 +127,41 @@ wait_until 20 '[[ $(events paystream.merchant.events.v1 3000 | grep -c "^$MER|")
 MERCHANT_EVENTS=$(events paystream.merchant.events.v1 | grep "^$MER|" | cut -d'|' -f2 | tr '\n' ' ')
 check '[[ $MERCHANT_EVENTS == "merchant.registered api_key.created api_key.created api_key.revoked " ]]' \
   "merchant topic, key $MER: registered, 2 x key created, key revoked, in that order" "got: $MERCHANT_EVENTS"
+
+echo "-- revocation reaches the gateway over Kafka (6c)"
+check '[[ $("${REDIS_CLI[@]}" PUBSUB NUMSUB apikey-revocations | tail -1) == 0 ]]' \
+  "nobody subscribes to the old Redis pub/sub channel any more"
+new_key "leaked"
+call GET /v1/merchants/me "$KEY_SECRET"
+check '[[ $STATUS == 200 ]]' "a new key works through the gateway"
+check '[[ $("${REDIS_CLI[@]}" EXISTS "apikey:$PREFIX") == 1 ]]' "  and is cached in Redis (apikey:$PREFIX)"
+call DELETE "/v1/api-keys/$KEY_ID" "$ACCESS"
+check '[[ $STATUS == 204 ]]' "revoke it"
+until_401 "$KEY_SECRET"
+check '[[ $STATUS == 401 && $ELAPSED -lt 10000 ]]' \
+  "revoked key rejected after ${ELAPSED} ms (measured; < 10 s, the L1 TTL, so it came from the event)" "status $STATUS"
+check '[[ $("${REDIS_CLI[@]}" EXISTS "apikey:$PREFIX") == 0 ]]' "  its Redis entry is gone"
+wait_until 10 '[[ $(group_lag api-gateway) == 0 ]]'
+check '[[ $(group_lag api-gateway) == 0 ]]' "  consumer group api-gateway has no lag (committed after the delete)"
+check '[[ $(docker exec "$K1" /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$BOOT" --describe --topic paystream.merchant.events.v1.api-gateway.dlt 2>/dev/null | grep -c "Partition: ") == 3 ]]' \
+  "the gateway's dead-letter topic exists (3 partitions)"
+if [[ ${SKIP_REDIS_OUTAGE:-0} == 1 ]]; then
+  echo "  (revoke while Redis is down: skipped, SKIP_REDIS_OUTAGE=1)"
+else
+  new_key "revoked-without-redis"
+  call GET /v1/merchants/me "$KEY_SECRET"
+  check '[[ $STATUS == 200 ]]' "another key works (cached in the gateway)"
+  docker stop "$REDIS_CONTAINER" >/dev/null; REDIS_STOPPED=1
+  call DELETE "/v1/api-keys/$KEY_ID" "$ACCESS"
+  check '[[ $STATUS == 204 ]]' "Redis stopped: revoke still 204 (before 6c: 503)" "status $STATUS"
+  until_401 "$KEY_SECRET"
+  check '[[ $STATUS == 401 ]]' "  the key is rejected after ${ELAPSED} ms, Redis still down" "status $STATUS"
+  sleep 2
+  check '[[ $(group_lag api-gateway) -ge 1 ]]' "  the L2 cleaner has not committed it (it waits for Redis)"
+  docker start "$REDIS_CONTAINER" >/dev/null; REDIS_STOPPED=0
+  wait_until 30 '[[ $(group_lag api-gateway) == 0 ]]'
+  check '[[ $(group_lag api-gateway) == 0 ]]' "Redis started: the L2 cleaner caught up"
+fi
 
 echo "-- payment-service publishes through its outbox"
 create_payment; FIRST=$PAY_ID

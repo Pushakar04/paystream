@@ -5,25 +5,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.paystream.common.apikey.ApiKeyFormat;
 import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
-import com.paystream.merchant.infrastructure.ApiKeyCacheInvalidator;
 import com.paystream.merchant.support.AbstractIntegrationTest;
 import com.paystream.test.passport.TestPassports;
-import java.nio.charset.StandardCharsets;
 import java.util.Map;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.redis.connection.RedisConnectionFactory;
-import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.listener.ChannelTopic;
-import org.springframework.data.redis.listener.RedisMessageListenerContainer;
+import org.springframework.context.ApplicationContext;
 
 class ApiKeyIT extends AbstractIntegrationTest {
 
-    @Autowired StringRedisTemplate redis;
-    @Autowired RedisConnectionFactory redisConnectionFactory;
+    @Autowired ApplicationContext context;
 
     @Test
     void createdKeyIsShownOnceAndVerifies() {
@@ -178,35 +169,20 @@ class ApiKeyIT extends AbstractIntegrationTest {
     }
 
     @Test
-    void revocationIsImmediateAndBroadcastToGateways() throws Exception {
+    void revocationIsImmediateAndDependsOnlyOnMySql() {
+        // This context has no Redis at all (Phase 6): gateways learn about revocations from the
+        // api_key.revoked event, so a Redis outage can no longer turn a revoke into a 503.
+        assertThat(context.getBeanDefinitionNames())
+                .noneMatch(name -> name.toLowerCase().contains("redis"));
         Tenant t = registerTenant();
         Response created = createKey(t.ownerPassport(), "k", "test");
         String id = created.body().path("id").asString();
-        String prefix = created.body().path("prefix").asString().substring(8);
-        redis.opsForValue().set(ApiKeyCacheInvalidator.CACHE_KEY_PREFIX + prefix, "cached");
 
-        BlockingQueue<String> messages = new LinkedBlockingQueue<>();
-        RedisMessageListenerContainer listener = new RedisMessageListenerContainer();
-        listener.setConnectionFactory(redisConnectionFactory);
-        listener.addMessageListener(
-                (message, pattern) ->
-                        messages.add(new String(message.getBody(), StandardCharsets.UTF_8)),
-                new ChannelTopic(ApiKeyCacheInvalidator.REVOCATION_CHANNEL));
-        listener.afterPropertiesSet();
-        listener.start();
-        try {
-            Thread.sleep(300); // let the SUBSCRIBE complete
-            assertThat(delete("/v1/api-keys/" + id, t.ownerPassport()).status()).isEqualTo(204);
+        assertThat(delete("/v1/api-keys/" + id, t.ownerPassport()).status()).isEqualTo(204);
 
-            assertThat(messages.poll(5, TimeUnit.SECONDS)).isEqualTo(prefix);
-            assertThat(redis.hasKey(ApiKeyCacheInvalidator.CACHE_KEY_PREFIX + prefix)).isFalse();
-            assertThat(verify(created.body().path("secret").asString()).status()).isEqualTo(401);
-            // Idempotent:
-            assertThat(delete("/v1/api-keys/" + id, t.ownerPassport()).status()).isEqualTo(204);
-        } finally {
-            listener.stop();
-            listener.destroy();
-        }
+        assertThat(verify(created.body().path("secret").asString()).status()).isEqualTo(401);
+        // Idempotent:
+        assertThat(delete("/v1/api-keys/" + id, t.ownerPassport()).status()).isEqualTo(204);
     }
 
     @Test

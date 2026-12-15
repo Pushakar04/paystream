@@ -77,13 +77,7 @@ spring:
   jackson:
     property-naming-strategy: SNAKE_CASE
 
-  # Redis: API-key cache invalidation (DEL + PUBLISH on revoke/rotate). Phase 4 adds idempotency.
-  data:
-    redis:
-      host: ${REDIS_HOST}
-      port: ${REDIS_PORT:6379}
-      password: ${REDIS_PASSWORD}
-      timeout: 500ms           # a revoke must fail fast and be retried, not hang
+  # No Redis since Phase 6: gateways learn about revocations from api_key.revoked on Kafka.
 
 paystream:
   outbox:

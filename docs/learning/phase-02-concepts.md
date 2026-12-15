@@ -212,7 +212,7 @@ In Paystream the **gateway authenticates** (it turns a key or token into an iden
 
 **Answer to 2b question 2 (missed message timeline).** The key was cached in this gateway's L1 at time `t0`, with expiry at `t0 + 10 s`, at the latest. The revocation happens at time R; this instance misses the message. Until `t0 + 10 s`, requests on this instance still succeed (L1 hit). At the first request after expiry, L1 misses and L2 was deleted, so it calls merchant-service, which answers "revoked": **401**. The worst case is 10 s after R; other instances reject within about a second.
 
-**Where in the code.** `merchant-service/.../infrastructure/ApiKeyCacheInvalidator.java`, `api-gateway/.../auth/RevocationListener.java`. Test: `revocationBroadcastTakesEffectWithinTwoSeconds`.
+**Where in the code (Phase 2).** `merchant-service/.../infrastructure/ApiKeyCacheInvalidator.java`, `api-gateway/.../auth/RevocationListener.java`. Test: `revocationBroadcastTakesEffectWithinTwoSeconds`. *Both were replaced in Phase 6 by the Kafka path: see `docs/learning/phase-06-concepts.md`, "Work queue vs broadcast".*
 
 **"Ohh, so this is that":** events for speed, TTL for safety.
 

@@ -10,10 +10,6 @@ spring:
   flyway:
     password: ${DB_MIGRATOR_PASSWORD:local-migrator-pw-change-me}
 
-  data:
-    redis:
-      password: ${REDIS_PASSWORD:local-redis-pw-change-me}
-
 paystream:
   security:
     api-key:
@@ -27,7 +23,6 @@ paystream:
       jwk-set-uri: ${PASSPORT_JWKS_URI:http://localhost:8080/.well-known/passport-jwks.json}
 
 DB_HOST: localhost
-REDIS_HOST: localhost
 KAFKA_BOOTSTRAP_SERVERS: localhost:9092   # kafka-1; the client discovers the other brokers from it
 KAFKA_PROVISION_TOPICS: true
 DB_SSL_MODE: PREFERRED

@@ -458,6 +458,8 @@ sequenceDiagram
 
 Phase 6 adds a durable Kafka `api_key.revoked` event on top, published through the outbox (pub/sub is fire-and-forget).
 
+> **Superseded in Phase 6 (PR 6c).** The pub/sub path above (`ApiKeyCacheInvalidator`, `RevocationListener`, channel `apikey-revocations`) was **removed**. merchant-service writes `api_key.revoked` to its outbox in the revoke transaction; every gateway evicts L2 then L1 from Kafka, and a revoke no longer returns `503` when Redis is down. merchant-service no longer uses Redis. See `docs/phases/phase-06-outbox.md` §2.7, §2.11, §14.
+
 ### 6.5 Authorization matrix (enforced in the services, not only the gateway)
 
 | Action | OWNER | ADMIN | DEVELOPER | VIEWER | API key |

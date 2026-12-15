@@ -47,7 +47,7 @@ run-gateway:    ## Run api-gateway against local infra (needs merchant :8081, pa
 	./mvnw -B -pl services/api-gateway -am -DskipTests install && \
 	java -jar services/api-gateway/target/api-gateway-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 
-e2e:            ## End-to-end check of the latest phase (kills/starts its own payment-service, stops/starts all Kafka brokers; make up + merchant + gateway)
+e2e:            ## End-to-end check of the latest phase (kills/starts its own payment-service, stops/starts all Kafka brokers and Redis; make up + merchant + gateway)
 	bash scripts/e2e/phase-06.sh
 
 e2e-05:         ## End-to-end check of Phase 5 (stops/starts one Kafka broker; make up + merchant + payment)

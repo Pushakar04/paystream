@@ -2,6 +2,7 @@
 # whose URL is set by AbstractGatewayIT (@DynamicPropertySource).
 REDIS_HOST: replaced-by-service-connection
 REDIS_PASSWORD: ""
+KAFKA_BOOTSTRAP_SERVERS: replaced-by-service-connection:9092   # only the ITs that import Kafka use it
 management:
   server:
     port: 0                          # random, like server.port
@@ -9,3 +10,5 @@ paystream:
   gateway:
     passport:
       allow-ephemeral-key: true
+    revocation:
+      enabled: false                 # no Kafka here; RevocationConsumerIT turns it on
