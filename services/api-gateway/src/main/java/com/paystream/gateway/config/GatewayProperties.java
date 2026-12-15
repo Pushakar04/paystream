@@ -13,6 +13,7 @@ public record GatewayProperties(
         Passport passport,
         UserToken userToken,
         ApiKeyCache apiKeyCache,
+        Revocation revocation,
         Map<String, RateLimitPolicy> rateLimits) {
 
     /**
@@ -37,6 +38,17 @@ public record GatewayProperties(
             Duration sharedTtl,
             Duration negativeTtl,
             Duration verifyTimeout) {}
+
+    /**
+     * Revocations from Kafka (Phase 6).
+     *
+     * @param enabled off only where there is no Kafka (most integration tests)
+     * @param retryInitial first wait after Redis failed to delete an L2 entry; doubles each time
+     * @param retryMax the longest wait between retries (they never stop)
+     * @param redisTimeout how long one Redis delete may take before it counts as failed
+     */
+    public record Revocation(
+            boolean enabled, Duration retryInitial, Duration retryMax, Duration redisTimeout) {}
 
     /**
      * A token bucket. Example {@code capacity 10, refill 5 per 1m}: a client can send 10 requests

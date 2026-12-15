@@ -16,6 +16,30 @@ spring:
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD}
       timeout: 200ms            # Redis is an optimization here: if slow, skip it, don't wait
+  # Phase 6: the gateway consumes merchant.events (revocations) and produces only to its own
+  # dead-letter topic. No business events are published from here.
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
+    client-id: ${spring.application.name}
+    consumer:
+      enable-auto-commit: false      # the L2 cleaner commits after its Redis delete succeeds
+      auto-offset-reset: earliest    # a new group must not silently skip existing revocations
+      isolation-level: read-committed
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+      properties:
+        allow.auto.create.topics: false
+    producer:                        # dead letters only
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      properties:
+        enable.idempotence: true
+    admin:
+      fail-fast: false               # a broker outage must not stop the gateway from starting
+      operation-timeout: 5s
+      close-timeout: 2s
+      modify-topic-configs: false
   cloud:
     gateway:
       server:
@@ -45,6 +69,13 @@ management:
         http.server.requests: true
 
 paystream:
+  kafka:
+    # Create the topics this service owns (its dead-letter topic) at startup. true locally; false
+    # in AWS, where IaC creates them (P5-8).
+    provision-topics: ${KAFKA_PROVISION_TOPICS:false}
+    topics:
+      replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:}
+      min-insync-replicas: ${KAFKA_TOPIC_MIN_INSYNC_REPLICAS:}
   gateway:
     merchant-service-url: ${MERCHANT_SERVICE_URL}
     payment-service-url: ${PAYMENT_SERVICE_URL}
@@ -59,11 +90,16 @@ paystream:
       audience: paystream-dashboard
       clock-skew: 30s
     api-key-cache:
-      local-ttl: 10s            # bounds revocation delay if a pub/sub message is missed
+      local-ttl: 10s            # bounds what a missed revocation costs on one instance
       local-max-size: 100000
       shared-ttl: 5m            # Redis; bounds how stale last_used_at gets
       negative-ttl: 30s         # how long a rejected key is remembered
       verify-timeout: 2s
+    revocation:
+      enabled: ${REVOCATION_CONSUMER_ENABLED:true}
+      retry-initial: 200ms
+      retry-max: 5s
+      redis-timeout: 1s
     rate-limits:                # token buckets: capacity = burst, refill = sustained rate
       auth-ip:
         capacity: 10
