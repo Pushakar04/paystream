@@ -28,14 +28,23 @@ import tools.jackson.databind.json.JsonMapper;
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
-            "simulator.api-key=test-key-0123456789",
             "simulator.latency-min=0ms",
             "simulator.latency-max=0ms",
             "simulator.slow-delay=1500ms"
         })
 class AcquirerSimulatorIT {
 
-    private static final String KEY = "test-key-0123456789";
+    /**
+     * Made up per run, so no key-like literal lives in the source (and secret scanning stays
+     * quiet).
+     */
+    private static final String KEY = "it-" + java.util.UUID.randomUUID();
+
+    @org.springframework.test.context.DynamicPropertySource
+    static void apiKey(org.springframework.test.context.DynamicPropertyRegistry registry) {
+        registry.add("simulator.api-key", () -> KEY);
+    }
+
     private static final Duration READ_TIMEOUT = Duration.ofMillis(500);
 
     @LocalServerPort int port;
@@ -52,8 +61,7 @@ class AcquirerSimulatorIT {
     void withoutTheApiKeyEverythingIsRefusedButHealth() throws Exception {
         assertThat(send("POST", "/authorize", authorize("r1", "tok_visa"), null).statusCode())
                 .isEqualTo(401);
-        assertThat(send("GET", "/status/r1", null, "wrong-key-0123456789").statusCode())
-                .isEqualTo(401);
+        assertThat(send("GET", "/status/r1", null, KEY + "-wrong").statusCode()).isEqualTo(401);
         assertThat(send("GET", "/actuator/health", null, null).statusCode()).isEqualTo(200);
     }
 
