@@ -42,7 +42,11 @@ make run-payment    # terminal 2: payment-service on :8082
 make run-gateway    # terminal 3: api-gateway on :8080, the public entry point
 ```
 ```bash
-make e2e            # terminal 4: Kafka topics + broker round trip, incl. one broker stopped (Phase 5)
+make e2e            # terminal 4: events through the outbox, incl. a killed service and all brokers stopped (Phase 6)
+```
+The Phase 6 check runs **its own** payment-service (it kills and restarts it), so stop the one in terminal 2 first; merchant-service and the gateway stay up. Earlier phases:
+```bash
+make e2e-05         # Kafka topics + broker round trip, incl. one broker stopped (Phase 5)
 ```
 ```bash
 make e2e-04         # idempotency through the gateway, incl. a Redis outage (Phase 4)

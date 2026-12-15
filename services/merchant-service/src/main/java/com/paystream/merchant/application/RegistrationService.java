@@ -2,6 +2,7 @@ package com.paystream.merchant.application;
 
 import com.paystream.common.error.ErrorCode;
 import com.paystream.common.error.PaystreamException;
+import com.paystream.merchant.application.events.MerchantEvents;
 import com.paystream.merchant.domain.AuditEvent;
 import com.paystream.merchant.domain.Merchant;
 import com.paystream.merchant.domain.MerchantUser;
@@ -10,6 +11,8 @@ import com.paystream.merchant.infrastructure.MerchantRepository;
 import com.paystream.merchant.infrastructure.MerchantUserRepository;
 import com.paystream.merchant.security.PasswordHasher;
 import com.paystream.merchant.security.PasswordPolicy;
+import com.paystream.outbox.OutboxWriter;
+import com.paystream.web.RequestIdFilter;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Map;
@@ -43,13 +46,17 @@ public class RegistrationService {
     private final TransactionTemplate tx;
     private final Clock clock;
 
+    private final OutboxWriter outbox;
+
     public RegistrationService(
             MerchantRepository merchants,
             MerchantUserRepository users,
             PasswordHasher passwordHasher,
             AuditLog auditLog,
             TransactionTemplate tx,
-            Clock clock) {
+            Clock clock,
+            OutboxWriter outbox) {
+        this.outbox = outbox;
         this.merchants = merchants;
         this.users = users;
         this.passwordHasher = passwordHasher;
@@ -87,6 +94,7 @@ public class RegistrationService {
                         "merchant",
                         merchant.getId(),
                         Map.of("country", merchant.getCountry()));
+                outbox.append(MerchantEvents.registered(merchant, RequestIdFilter.current()));
                 return new Registered(merchant, owner);
             });
         } catch (DataIntegrityViolationException e) {

@@ -2,6 +2,7 @@ package com.paystream.payment.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.paystream.outbox.OutboxWriter;
 import com.paystream.payment.domain.Actor;
 import com.paystream.payment.domain.CaptureMethod;
 import com.paystream.payment.domain.Currency;
@@ -35,6 +36,7 @@ class ExpirySweeperIT extends AbstractPaymentIT {
     @Autowired PaymentProperties properties;
     @Autowired TransactionTemplate tx;
     @Autowired Clock clock;
+    @Autowired OutboxWriter outbox;
 
     @Test
     void onlyCreatedPaymentsPastTheirExpiryChange() {
@@ -150,7 +152,7 @@ class ExpirySweeperIT extends AbstractPaymentIT {
                         properties.maxRequestBody(),
                         new PaymentProperties.Sweeper(
                                 true, Duration.ofSeconds(30), batchSize, 1000));
-        return new ExpirySweeper(payments, tx, small, new SimpleMeterRegistry());
+        return new ExpirySweeper(payments, tx, small, new SimpleMeterRegistry(), outbox);
     }
 
     private Payment newPayment(Instant now) {

@@ -12,6 +12,8 @@ spring:
     password: test
 
 paystream:
+  outbox:
+    enabled: false   # no relay without Kafka; OutboxPublishingIT turns it on
   security:
     api-key:
       peppers:

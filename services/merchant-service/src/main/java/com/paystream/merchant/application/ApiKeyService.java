@@ -4,6 +4,7 @@ import com.paystream.common.apikey.ApiKeyFormat;
 import com.paystream.common.apikey.ApiKeyMode;
 import com.paystream.common.error.ErrorCode;
 import com.paystream.common.error.PaystreamException;
+import com.paystream.merchant.application.events.MerchantEvents;
 import com.paystream.merchant.domain.ApiKey;
 import com.paystream.merchant.domain.AuditEvent;
 import com.paystream.merchant.domain.Merchant;
@@ -14,7 +15,9 @@ import com.paystream.merchant.infrastructure.MerchantRepository;
 import com.paystream.merchant.security.ApiKeyHasher;
 import com.paystream.merchant.security.MerchantAccess;
 import com.paystream.merchant.security.SecurityProperties;
+import com.paystream.outbox.OutboxWriter;
 import com.paystream.security.Caller;
+import com.paystream.web.RequestIdFilter;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -45,6 +48,7 @@ public class ApiKeyService {
     private final ApiKeyHasher hasher;
     private final ApiKeyCacheInvalidator invalidator;
     private final AuditLog auditLog;
+    private final OutboxWriter outbox;
     private final TransactionTemplate tx;
     private final Clock clock;
     private final int maxActivePerMode;
@@ -58,7 +62,9 @@ public class ApiKeyService {
             AuditLog auditLog,
             TransactionTemplate tx,
             Clock clock,
-            SecurityProperties properties) {
+            SecurityProperties properties,
+            OutboxWriter outbox) {
+        this.outbox = outbox;
         this.keys = keys;
         this.merchants = merchants;
         this.hasher = hasher;
@@ -134,6 +140,8 @@ public class ApiKeyService {
                     if (gracePeriodHours == 0) {
                         current.expireAt(now, fresh.key().getId());
                         current.revoke(caller.subjectId(), now);
+                        outbox.append(
+                                MerchantEvents.apiKeyRevoked(current, RequestIdFilter.current()));
                     } else {
                         current.expireAt(
                                 now.plus(Duration.ofHours(gracePeriodHours)), fresh.key().getId());
@@ -167,6 +175,8 @@ public class ApiKeyService {
                     ApiKey key = lockOwnedKey(caller, keyId);
                     MerchantAccess.require(caller, Permission.manageKeys(key.getMode()));
                     if (key.revoke(caller.subjectId(), clock.instant())) {
+                        // only a real state change is announced: revoking twice emits one event
+                        outbox.append(MerchantEvents.apiKeyRevoked(key, RequestIdFilter.current()));
                         auditLog.record(
                                 key.getMerchantId(),
                                 AuditLog.Actor.user(caller.subjectId()),
@@ -228,6 +238,8 @@ public class ApiKeyService {
                                 name.strip(),
                                 caller.subjectId(),
                                 now));
+        // create and rotate both come here: every new key is announced, in the caller's transaction
+        outbox.append(MerchantEvents.apiKeyCreated(key, RequestIdFilter.current()));
         return new IssuedKey(key, generated.plaintext());
     }
 

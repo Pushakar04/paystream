@@ -52,6 +52,12 @@
             <artifactId>spring-kafka</artifactId>
             <optional>true</optional>
         </dependency>
+        <!-- OutboxTable (Phase 6). Optional: only services with a database bring it. -->
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-jdbc</artifactId>
+            <optional>true</optional>
+        </dependency>
         <!-- TestPassports: signs gateway passports (brings the same Nimbus version as the services) -->
         <dependency>
             <groupId>org.springframework.security</groupId>

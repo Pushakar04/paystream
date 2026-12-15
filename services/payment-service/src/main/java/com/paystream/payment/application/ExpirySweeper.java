@@ -1,5 +1,7 @@
 package com.paystream.payment.application;
 
+import com.paystream.outbox.OutboxWriter;
+import com.paystream.payment.application.events.PaymentEvents;
 import com.paystream.payment.domain.Payment;
 import com.paystream.payment.infrastructure.PaymentRepository;
 import io.micrometer.core.instrument.Counter;
@@ -28,12 +30,15 @@ public class ExpirySweeper {
     private final TransactionTemplate tx;
     private final PaymentProperties.Sweeper config;
     private final Counter expired;
+    private final OutboxWriter outbox;
 
     public ExpirySweeper(
             PaymentRepository payments,
             TransactionTemplate tx,
             PaymentProperties properties,
-            MeterRegistry meters) {
+            MeterRegistry meters,
+            OutboxWriter outbox) {
+        this.outbox = outbox;
         this.payments = payments;
         this.tx = tx;
         this.config = properties.sweeper();
@@ -65,6 +70,9 @@ public class ExpirySweeper {
                 tx.execute(status -> {
                     List<Payment> due = payments.claimExpired(now, config.batchSize());
                     due.forEach(p -> p.expire(now));
+                    // versioned UPDATEs now, so each event carries the new version
+                    payments.flush();
+                    due.forEach(p -> outbox.append(PaymentEvents.expired(p)));
                     return due.size();
                 });
         expired.increment(n);

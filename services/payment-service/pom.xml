@@ -26,10 +26,16 @@
         </dependency>
 
         <dependency>
-            <!-- Event contracts + Kafka (Phase 5). Topics are provisioned locally; nothing publishes
-                 from business code until the outbox (Phase 6) makes publishing atomic. -->
+            <!-- Event contracts + Kafka (Phase 5). Topics are provisioned locally. Business code
+                 publishes only through the outbox (Phase 6), never with KafkaTemplate. -->
             <groupId>com.paystream</groupId>
             <artifactId>paystream-event-contracts</artifactId>
+        </dependency>
+        <dependency>
+            <!-- Transactional outbox (Phase 6): events are written in the business transaction
+                 and relayed to Kafka by a single leader per service. -->
+            <groupId>com.paystream</groupId>
+            <artifactId>paystream-outbox</artifactId>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>

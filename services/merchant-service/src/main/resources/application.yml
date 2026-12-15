@@ -86,6 +86,9 @@ spring:
       timeout: 500ms           # a revoke must fail fast and be retried, not hang
 
 paystream:
+  outbox:
+    # The relay (Phase 6). Off for one instance in the chaos E2E; events are still written.
+    enabled: ${OUTBOX_RELAY_ENABLED:true}
   kafka:
     # Create this service's topics at startup (decision P5-8). true locally; false in AWS, where
     # IaC creates the same TopicSpecs (Phase 17) and the app has no topic-create rights.
