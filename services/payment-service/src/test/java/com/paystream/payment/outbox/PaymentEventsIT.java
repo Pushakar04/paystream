@@ -121,6 +121,8 @@ class PaymentEventsIT extends AbstractPaymentIT {
                 .isGreaterThan(events.get(0).aggregateVersion());
         assertThat(((PaymentCancelledV1) cancelled.data()).cancellationReason())
                 .isEqualTo(CancellationReason.DUPLICATE);
+        assertThat(((PaymentCancelledV1) cancelled.data()).previousStatus())
+                .isEqualTo(PaymentStatus.CREATED); // r2 (Phase 7)
         assertThat(cancelled.correlationId()).isEqualTo(r.header("X-Request-Id"));
     }
 
@@ -151,6 +153,8 @@ class PaymentEventsIT extends AbstractPaymentIT {
         assertThat(expired.correlationId()).isNull();
         assertThat(expired.aggregateVersion()).isEqualTo(paymentVersion(id));
         assertThat(((PaymentExpiredV1) expired.data()).status()).isEqualTo(PaymentStatus.EXPIRED);
+        assertThat(((PaymentExpiredV1) expired.data()).previousStatus())
+                .isEqualTo(PaymentStatus.CREATED); // r2 (Phase 7)
     }
 
     /**

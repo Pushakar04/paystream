@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:paystream:event:authorization.capture_succeeded:v1",
+  "title": "authorization.capture_succeeded v1 (data)",
+  "description": "Reply: the acquirer captured the amount.",
+  "type": "object",
+  "required": [
+    "payment_id",
+    "acquirer_request_id",
+    "amount_captured",
+    "currency",
+    "acquirer_reference",
+    "via"
+  ],
+  "properties": {
+    "payment_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "acquirer_request_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}:capture:[1-9][0-9]{0,8}$",
+      "description": "<payment_id>:<operation>:<attempt>. The acquirer's idempotency key: the same for every resend and inquiry of one operation"
+    },
+    "amount_captured": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Minor units (paise, cents; whole yen). Never a decimal"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$",
+      "description": "ISO 4217"
+    },
+    "acquirer_reference": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "description": "The acquirer's id for this operation (reconciliation, Phase 9)"
+    },
+    "via": {
+      "type": "string",
+      "enum": [
+        "REQUEST",
+        "INQUIRY"
+      ],
+      "description": "REQUEST: the answer to our own call. INQUIRY: found by a status inquiry after an unknown outcome. Open enum"
+    }
+  }
+}

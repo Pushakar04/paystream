@@ -1,0 +1,8 @@
+# Exact findings reviewed and accepted (gitleaks fingerprints: commit:file:rule:line).
+# Only for values that were never secrets and can't be removed from history (no force-push).
+# Do NOT add patterns here; fix the source instead.
+
+# Phase 7a: a made-up test API key for the acquirer-simulator IT ("test-key-0123456789"). It never
+# protected anything. The next commit replaced it with a random key generated per test run.
+56a7d1d38b8b3a943c8f0a0d18886c37ebf559d0:simulators/acquirer-simulator/src/test/java/com/paystream/simulator/acquirer/AcquirerSimulatorIT.java:generic-api-key:31
+56a7d1d38b8b3a943c8f0a0d18886c37ebf559d0:simulators/acquirer-simulator/src/test/java/com/paystream/simulator/acquirer/AcquirerSimulatorIT.java:generic-api-key:38

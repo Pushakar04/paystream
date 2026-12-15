@@ -1,0 +1,37 @@
+# acquirer-simulator: the fake bank (Phase 7, docs/phases/phase-07-authorization-saga.md §3, P7-10).
+# No secrets here: the API key comes from ACQUIRER_API_KEY (no default, so a missing key fails
+# fast). The "local" profile sets a local-only value.
+
+server:
+  port: ${SERVER_PORT:8090}
+  shutdown: graceful
+
+spring:
+  application:
+    name: acquirer-simulator
+  threads:
+    virtual:
+      enabled: true          # slow-token calls sleep for seconds; virtual threads make that cheap
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    # Money is whole minor units: 12.5 or "1000" as an amount is a 400, never truncated or coerced.
+    deserialization:
+      accept-float-as-int: false
+    mapper:
+      allow-coercion-of-scalars: false
+
+simulator:
+  api-key: ${ACQUIRER_API_KEY}
+  latency-min: ${ACQUIRER_LATENCY_MIN:100ms}    # every call, blueprint NFR assumption (not measured)
+  latency-max: ${ACQUIRER_LATENCY_MAX:800ms}
+  slow-delay: ${ACQUIRER_SLOW_DELAY:5s}         # the tok_*timeout* tokens: longer than the caller's read timeout
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true

@@ -3,6 +3,7 @@ package com.paystream.payment.application;
 import com.paystream.outbox.OutboxWriter;
 import com.paystream.payment.application.events.PaymentEvents;
 import com.paystream.payment.domain.Payment;
+import com.paystream.payment.domain.PaymentStatus;
 import com.paystream.payment.infrastructure.PaymentRepository;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -69,10 +70,13 @@ public class ExpirySweeper {
         Integer n =
                 tx.execute(status -> {
                     List<Payment> due = payments.claimExpired(now, config.batchSize());
+                    List<PaymentStatus> previous = due.stream().map(Payment::getStatus).toList();
                     due.forEach(p -> p.expire(now));
                     // versioned UPDATEs now, so each event carries the new version
                     payments.flush();
-                    due.forEach(p -> outbox.append(PaymentEvents.expired(p)));
+                    for (int i = 0; i < due.size(); i++) {
+                        outbox.append(PaymentEvents.expired(due.get(i), previous.get(i)));
+                    }
                     return due.size();
                 });
         expired.increment(n);

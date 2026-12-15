@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | DESIGN approved (P6-1..12). **6a** merged (#21), **6b** merged (#22). **6c** implemented, awaiting PR review (§14) |
+| **Status** | DONE. 6a (#21), 6b (#22), 6c (#23) merged, tagged `phase-06` |
 | **Branch** | `phase/06-outbox` |
 | **Blueprint sections** | §6 (shared libraries), §8 (shared `outbox_events` / `processed_events` DDL), §9.4 (delivery semantics), §9.5 (retry, DLT, ordering), §12.3 (crash after commit, Kafka down), §19.2 row 6, F3/F4/F11 |
 | **Exit criteria (blueprint §19.2)** | **Chaos test:** kill the service after commit → the event is still delivered. **Kafka-down test:** APIs keep working, events queue and drain in order when Kafka returns |

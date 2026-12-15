@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:paystream:event:authorization.void_authorization:v1",
+  "title": "authorization.void_authorization v1 (data)",
+  "description": "Command: release an approved authorization (compensation, §2.6).",
+  "type": "object",
+  "required": [
+    "payment_id",
+    "acquirer_request_id",
+    "authorization_request_id"
+  ],
+  "properties": {
+    "payment_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "acquirer_request_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}:void:[1-9][0-9]{0,8}$",
+      "description": "<payment_id>:<operation>:<attempt>. The acquirer's idempotency key: the same for every resend and inquiry of one operation"
+    },
+    "authorization_request_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}:authorize:[1-9][0-9]{0,8}$",
+      "description": "<payment_id>:<operation>:<attempt>. The acquirer's idempotency key: the same for every resend and inquiry of one operation"
+    }
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:paystream:event:authorization.authorize_payment:v1",
+  "title": "authorization.authorize_payment v1 (data)",
+  "description": "Command: authorize the payment at the acquirer. merchant_id and livemode are in the envelope.",
+  "type": "object",
+  "required": [
+    "payment_id",
+    "acquirer_request_id",
+    "amount",
+    "currency",
+    "payment_method"
+  ],
+  "properties": {
+    "payment_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "acquirer_request_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}:authorize:[1-9][0-9]{0,8}$",
+      "description": "<payment_id>:<operation>:<attempt>. The acquirer's idempotency key: the same for every resend and inquiry of one operation"
+    },
+    "amount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Minor units (paise, cents; whole yen). Never a decimal"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$",
+      "description": "ISO 4217"
+    },
+    "payment_method": {
+      "type": "object",
+      "required": [
+        "type",
+        "token"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "card"
+          ],
+          "description": "Open enum"
+        },
+        "token": {
+          "type": "string",
+          "pattern": "^tok_(?!.*[0-9]{13})[a-z0-9_]{1,60}$",
+          "description": "A simulated payment token, never a card number (13+ digits in a row are refused)"
+        }
+      }
+    }
+  }
+}

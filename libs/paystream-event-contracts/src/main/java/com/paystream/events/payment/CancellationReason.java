@@ -13,6 +13,12 @@ public enum CancellationReason {
     FRAUDULENT,
     @JsonProperty("abandoned")
     ABANDONED,
+    /**
+     * Phase 7: an automatic capture was refused, so the payment is cancelled and its authorization
+     * voided (P7-7). Set by the system, never accepted from the merchant.
+     */
+    @JsonProperty("capture_failed")
+    CAPTURE_FAILED,
     @JsonEnumDefaultValue
     @JsonProperty("unknown")
     UNKNOWN
