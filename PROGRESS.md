@@ -10,7 +10,7 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done (tested + documented)
 | 3 | Payment service & DB design | ✅ merged, tagged `phase-03` | ✅ local: 346 tests (169-pair state-machine test, MySQL repository + sweeper ITs), E2E 21/21, Phase 2 E2E 13/13 | ✅ `docs/phases/phase-03-payment-core.md`, `docs/learning/phase-03-concepts.md` |
 | 4 | Redis-based idempotency | ✅ merged, tagged `phase-04` | ✅ local: 392 tests; 50 parallel identical creates → 1 payment (Redis up, and Redis paused); E2E 18/18 incl. Redis stopped | ✅ `docs/phases/phase-04-idempotency.md`, `docs/learning/phase-04-concepts.md` |
 | 5 | Kafka integration & event contracts | ✅ merged, tagged `phase-05` | ✅ local: 551 tests; schema-compat + round-trip (library and real broker); E2E 18/18 on 3 brokers incl. one broker stopped | ✅ `docs/phases/phase-05-kafka-contracts.md`, `docs/learning/phase-05-concepts.md` |
-| 6 | Transactional outbox & reliable consumers | 🟨 design approved; 6a merged (#21); 6b (first producers + chaos E2E) in review | ⬜ | 🟨 `docs/phases/phase-06-outbox.md` |
+| 6 | Transactional outbox & reliable consumers | 🟨 6a merged (#21), 6b merged (#22); 6c (gateway consumer, pub/sub removed) in review | 🟨 local: both exit criteria (kill -9 after commit → delivered; all brokers down → APIs 2xx, drained in order); E2E 33/33; revocation 134 ms via Kafka | ✅ `docs/phases/phase-06-outbox.md`, `docs/learning/phase-06-concepts.md`, ADR-0005, `docs/runbooks/outbox.md` |
 | 7 | Authorization & saga orchestration | ⬜ | ⬜ | ⬜ |
 | 8 | Double-entry ledger | ⬜ | ⬜ | ⬜ |
 | 9 | Refunds & reconciliation | ⬜ | ⬜ | ⬜ |
@@ -38,7 +38,7 @@ No benchmarks have been run yet. Every capacity figure in the docs is a **theore
 | 2026-12-13 | Local (cloud dev container, 4 vCPU / 15 GB) | Kafka 3-broker: stop 1 broker, produce acks=all | Succeeded with ISR {1,2}; ISR back to {1,2,3} after restart (functional, not a performance figure) | [Phase 1 §9](docs/phases/phase-01-foundation.md) |
 
 ## ADR index (to be written as files in `docs/adr/`)
-Written: [ADR-0013 Spring Boot 4](docs/adr/0013-spring-boot-4.md) · [ADR-0014 Least-privilege DB users](docs/adr/0014-least-privilege-database-users.md)
+Written: [ADR-0005 Transactional outbox](docs/adr/0005-transactional-outbox.md) · [ADR-0013 Spring Boot 4](docs/adr/0013-spring-boot-4.md) · [ADR-0014 Least-privilege DB users](docs/adr/0014-least-privilege-database-users.md)
 
 Still summarized in the blueprint §20 (each gets its own file in the phase that implements it):
-ADR-001 Kafka vs RabbitMQ · ADR-002 MySQL vs MongoDB · ADR-003 Redis + DB idempotency · ADR-004 Saga vs 2PC · ADR-005 Outbox · ADR-006 CQRS · ADR-007 Event-driven ≠ event sourcing · ADR-008 Async confirm · ADR-009 UUIDv7 · ADR-010 Kubernetes deferred · ADR-011 DB-scheduled webhook retries · ADR-012 READ COMMITTED
+ADR-001 Kafka vs RabbitMQ · ADR-002 MySQL vs MongoDB · ADR-003 Redis + DB idempotency · ADR-004 Saga vs 2PC · ADR-006 CQRS · ADR-007 Event-driven ≠ event sourcing · ADR-008 Async confirm · ADR-009 UUIDv7 · ADR-010 Kubernetes deferred · ADR-011 DB-scheduled webhook retries · ADR-012 READ COMMITTED

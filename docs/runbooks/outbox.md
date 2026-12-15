@@ -72,3 +72,62 @@ applied. If a consumer can't cope, that consumer has the bug.
 
 **Pausing the relay on one instance** (chaos tests, debugging): start it with
 `OUTBOX_RELAY_ENABLED=false`. It still writes events; another instance relays them.
+
+---
+
+# Consumers: api-gateway revocations (Phase 6c)
+
+The gateway reads `paystream.merchant.events.v1` twice. The consumer group `api-gateway` deletes
+the shared Redis entry (L2) and commits only after the delete succeeds. A group-less broadcast
+listener on every instance evicts that instance's own cache (L1), deleting L2 first.
+
+## Signals
+
+| Metric / command | Normal | Look at it when |
+|---|---|---|
+| lag of group `api-gateway` (`kafka-consumer-groups.sh --describe --group api-gateway`, or `kafka_consumer_fetch_manager_records_lag_max`) | 0 | > 0 for 5 min: Redis is down or the gateways are (revocations wait, see below) |
+| `paystream_consumer_dlt_total{group="api-gateway"}` | 0 | any increase: a message went to the dead-letter topic |
+| `paystream_consumer_processed_total{group="broadcast"}` per instance | grows with revocations | an instance whose counter never moves while others do: it isn't reading Kafka |
+| `paystream_consumer_skipped_total{reason="unknown_type"}` | 0 | rising: a producer emits a type/version this gateway doesn't know (deploy order?) |
+
+## Situations
+
+**Redis down.** A revoke still answers 204. Every gateway evicts the key from L1 at once. The
+`api-gateway` group retries the L2 delete with backoff (≤ 5 s) and does not move past it, so its
+lag grows. It catches up by itself when Redis is back (Phase 6 E2E: lag 0 a few seconds after
+`docker start`). Nothing to replay.
+
+**Every gateway down.** Nothing is lost: the group resumes from its last committed offset and
+deletes the L2 entries. A restarted instance starts with an empty L1.
+
+**A dead letter appeared.** The partition kept flowing; only that one message was set aside.
+Read it:
+
+```bash
+docker exec paystream-kafka-1 /opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server localhost:19092 --topic paystream.merchant.events.v1.api-gateway.dlt \
+  --from-beginning --timeout-ms 10000 --property print.key=true --property print.headers=true
+```
+
+- `kafka_dlt-exception-cause-fqcn` = `…PoisonEventException`: the bytes don't decode. That is a
+  producer bug: fix the producer. If the message was an `api_key.revoked`, the affected key may
+  sit in L2 for up to its 5 min TTL after the revocation. That has passed by the time you read
+  this, so the dead letter has no security effect left. Keep it for the post-mortem.
+- Any other exception class: a gateway bug. Fix and deploy, then replay.
+
+**Replay** (until the admin endpoint exists, Phase 13). Copy the value back to the source topic
+with the **same key**, and only after the fix is deployed. Replaying a revocation is safe because
+eviction is idempotent:
+
+```bash
+# one dead letter, key|value, back onto the source topic
+docker exec -i paystream-kafka-1 /opt/kafka/bin/kafka-console-producer.sh \
+  --bootstrap-server localhost:19092 --topic paystream.merchant.events.v1 \
+  --property parse.key=true --property key.separator='|' <<< 'mer_...|{...}'
+```
+
+The console producer sends no `event_type` header. The gateway doesn't need it: without the
+header it decodes the body.
+
+**Pausing revocations on one gateway** (debugging): start it with `REVOCATION_CONSUMER_ENABLED=false`.
+It then relies on the TTLs (L1 10 s, L2 5 min). Never run a whole environment like this.
