@@ -754,6 +754,7 @@ CREATE TABLE processed_events (            -- "inbox" for idempotent consumers
   PRIMARY KEY (consumer_group, event_id)
 ) ENGINE=InnoDB;
 ```
+> **Phase 6 refinement (P6-2, P6-9):** the implemented `outbox_events` stores `payload MEDIUMBLOB` (the codec's exact bytes, not `JSON`), drops `headers` until tracing exists, and adds `event_version`, `aggregate_version`, `last_error` and an `outbox_relay_lease` table. Canonical DDL: `libs/paystream-outbox/src/main/resources/paystream-outbox/mysql/outbox.sql`.
 
 Key payment_db DDL (indexes are the important part):
 
@@ -1203,7 +1204,7 @@ sequenceDiagram
     DB-->>P: commit OK
     Note over P: process crashes here. With direct publish the event would be lost forever
     Note over OR: relay on a surviving instance (or after restart)
-    OR->>DB: SELECT unpublished ORDER BY id LIMIT 500 FOR UPDATE SKIP LOCKED
+    OR->>DB: SELECT unpublished ORDER BY id LIMIT 200 (no lock, leader only, Phase 6 P6-1/P6-3)
     OR->>K: send batch (acks=all, idempotent producer)
     K--xOR: broker unavailable
     Note over OR: backoff with jitter, rows stay unpublished, metric outbox_oldest_age_seconds grows, alert at 60s
@@ -1733,8 +1734,8 @@ Each phase delivers the 11 items you specified (problem, design, diagram, tech c
 | 3 | Payment service & DB | Payment aggregate, `Money`, state machine, Flyway schema, create/get/cancel APIs | State-machine unit tests cover every legal and illegal transition; repository ITs on real MySQL |
 | 4 | Idempotency | Redis + DB idempotency, fingerprinting, replay | Concurrency test: 50 parallel identical requests → exactly 1 payment; Redis-killed test still correct |
 | 5 | Kafka & contracts | `event-contracts`, topic provisioning, producer/consumer config, envelope, contract tests | Round-trip and schema-compat tests pass |
-| 6 | Outbox & reliable consumers | outbox-starter relay (SKIP LOCKED, batching), inbox-starter, retry topics, DLT. First producers: merchant-service (`api_key.revoked`, `merchant.registered`), payment-service (`payment.*`). First consumers: api-gateway (durable revocation), payment-service (merchant settings) | Chaos test: kill service after commit → event still delivered; Kafka-down test |
-| 7 | Authorization & saga | acquirer-simulator, authorization-service, orchestrator, saga table, timeout sweeper | E2E: success, decline, timeout→UNKNOWN→inquiry resolves; duplicate/out-of-order reply tests |
+| 6 | Outbox & reliable consumers | `paystream-outbox` relay (single leader per service with a fenced DB lease, batching, no locks across Kafka I/O), DLT for poison messages. First producers: merchant-service (`merchant.registered`, `api_key.*`), payment-service (`payment.*`). First consumer: api-gateway (durable revocation: group for L2, broadcast for L1). Inbox → Phase 7, non-blocking retry topics → Phase 10, merchant-settings projection → backlog (Phase 6 P6-8/P6-10) | Chaos test: kill service after commit → event still delivered; Kafka-down test |
+| 7 | Authorization & saga | acquirer-simulator, authorization-service, orchestrator, saga table, timeout sweeper, **inbox library** (first consumer: saga replies; moved from Phase 6, P6-8) | E2E: success, decline, timeout→UNKNOWN→inquiry resolves; duplicate/out-of-order reply tests |
 | 8 | Ledger | Accounts, posting engine, balances, invariant job | Property-based test: random postings always balance; duplicate events post once |
 | 9 | Refunds & reconciliation | Refund aggregate, concurrent refund safety, settlement-file ingestion, three-way match | Concurrent partial refunds never exceed captured; UNKNOWN auto-resolved from file |
 | 10 | Webhooks | Endpoint mgmt, signing, scheduler, backoff, SSRF guard, redelivery | Failing endpoint test follows the schedule; signature verification sample in README |
@@ -1786,6 +1787,7 @@ Summaries below. Each becomes a full ADR file in `docs/adr/` (template: Context,
 - *Decision:* write events to `outbox_events` in the same transaction; a relay publishes them.
 - *Alternatives:* polling relay (chosen first: simple, no extra infrastructure, ~100 ms–1 s latency) vs **Debezium CDC** (reads the binlog, lower latency, no polling load, but needs Kafka Connect to operate); listen-to-yourself (publish only, consume your own event to update the DB: complex, and read-your-writes breaks).
 - *Trade-offs:* at-least-once publication, so consumers must dedupe. Extra writes on the hot path; outbox purging required.
+- *Phase 6 refinements:* one relay leader per service (DB lease + fencing token) because `SKIP LOCKED` across instances reorders events of one aggregate; no row locks held during Kafka I/O; payload stored as the codec's bytes (`MEDIUMBLOB`), not `JSON`. See `docs/phases/phase-06-outbox.md` §2.2–2.5.
 
 **ADR-006 — CQRS for history and reporting**
 - *Problem:* merchant history search and aggregates (filters, date ranges, sums) compete with the write path and need different indexes.
