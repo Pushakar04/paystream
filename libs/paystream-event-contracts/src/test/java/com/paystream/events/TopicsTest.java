@@ -92,6 +92,23 @@ class TopicsTest {
                 .hasMessageContaining("is not published on paystream.merchant.events.v1");
     }
 
+    /**
+     * Phase 8 §5.2: keyed by payment, so a payment's entries (capture, later refunds) stay ordered.
+     */
+    @Test
+    void ledgerEventsAreKeyedByPayment() {
+        assertThat(Topics.LEDGER_EVENTS)
+                .isEqualTo(
+                        new TopicSpec(
+                                "paystream.ledger.events.v1",
+                                6,
+                                Duration.ofDays(7),
+                                TopicSpec.CleanupPolicy.DELETE,
+                                TopicSpec.KeyStrategy.AGGREGATE_ID));
+        var posted = Fixtures.envelope(EventType.LEDGER_ENTRY_POSTED_V1);
+        assertThat(Topics.LEDGER_EVENTS.keyFor(posted)).isEqualTo(Fixtures.PAYMENT);
+    }
+
     @Test
     void everyEventTypeIsOnAKnownTopic() {
         for (EventType type : EventType.values()) {

@@ -18,7 +18,9 @@ public enum IdPrefix {
     EVENT("evt"),
     AUDIT_EVENT("aud"),
     WEBHOOK_ENDPOINT("whe"),
-    REQUEST("req");
+    REQUEST("req"),
+    /** A ledger journal entry (Phase 8): published in {@code ledger.entry_posted}. */
+    JOURNAL_ENTRY("jrn");
 
     private final String value;
 

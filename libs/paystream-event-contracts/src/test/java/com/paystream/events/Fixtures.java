@@ -19,6 +19,10 @@ import com.paystream.events.authorization.UnknownOutcomeReason;
 import com.paystream.events.authorization.Via;
 import com.paystream.events.authorization.VoidAuthorizationV1;
 import com.paystream.events.authorization.VoidSucceededV1;
+import com.paystream.events.ledger.LedgerDirection;
+import com.paystream.events.ledger.LedgerEntryPostedV1;
+import com.paystream.events.ledger.LedgerEntryType;
+import com.paystream.events.ledger.LedgerLine;
 import com.paystream.events.merchant.ApiKeyCreatedV1;
 import com.paystream.events.merchant.ApiKeyRevokedV1;
 import com.paystream.events.merchant.MerchantRegisteredV1;
@@ -41,6 +45,7 @@ import com.paystream.events.payment.PaymentMethodType;
 import com.paystream.events.payment.PaymentOutcomeUnknownV1;
 import com.paystream.events.payment.PaymentStatus;
 import java.time.Instant;
+import java.util.List;
 
 /**
  * One valid event per type, built the way a producer would build it (records + builder), not from
@@ -189,6 +194,27 @@ final class Fixtures {
                     new MerchantRegisteredV1(MERCHANT, MerchantStatus.ACTIVE, NOW);
             case API_KEY_CREATED_V1 -> new ApiKeyCreatedV1(API_KEY, "7QX2M9KD4HZT", NOW);
             case API_KEY_REVOKED_V1 -> new ApiKeyRevokedV1(API_KEY, "7QX2M9KD4HZT", NOW);
+            case LEDGER_ENTRY_POSTED_V1 ->
+                    new LedgerEntryPostedV1(
+                            PublicIds.newId(IdPrefix.JOURNAL_ENTRY),
+                            LedgerEntryType.PAYMENT_CAPTURE,
+                            PAYMENT,
+                            "INR",
+                            100_000,
+                            2_000,
+                            98_000,
+                            List.of(
+                                    new LedgerLine(
+                                            "acquirer_receivable:INR:test",
+                                            LedgerDirection.DEBIT,
+                                            100_000),
+                                    new LedgerLine(
+                                            "merchant_payable:" + MERCHANT + ":INR:test",
+                                            LedgerDirection.CREDIT,
+                                            98_000),
+                                    new LedgerLine(
+                                            "fee_revenue:INR:test", LedgerDirection.CREDIT, 2_000)),
+                            NOW);
         };
     }
 
@@ -196,6 +222,9 @@ final class Fixtures {
         if (type.aggregateType() == AggregateType.MERCHANT
                 || type.aggregateType() == AggregateType.API_KEY) {
             return "merchant-service";
+        }
+        if (type.topic() == Topics.LEDGER_EVENTS) {
+            return "ledger-service";
         }
         return type.topic() == Topics.AUTHORIZATION_REPLIES
                 ? "authorization-service"

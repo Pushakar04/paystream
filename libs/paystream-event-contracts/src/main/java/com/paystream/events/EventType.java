@@ -11,6 +11,7 @@ import com.paystream.events.authorization.OperationFailedV1;
 import com.paystream.events.authorization.OperationOutcomeUnknownV1;
 import com.paystream.events.authorization.VoidAuthorizationV1;
 import com.paystream.events.authorization.VoidSucceededV1;
+import com.paystream.events.ledger.LedgerEntryPostedV1;
 import com.paystream.events.merchant.ApiKeyCreatedV1;
 import com.paystream.events.merchant.ApiKeyRevokedV1;
 import com.paystream.events.merchant.MerchantRegisteredV1;
@@ -193,7 +194,13 @@ public enum EventType {
             1,
             AggregateType.API_KEY,
             Topics.MERCHANT_EVENTS,
-            ApiKeyRevokedV1.class);
+            ApiKeyRevokedV1.class),
+    LEDGER_ENTRY_POSTED_V1(
+            "ledger.entry_posted",
+            1,
+            AggregateType.PAYMENT,
+            Topics.LEDGER_EVENTS,
+            LedgerEntryPostedV1.class);
 
     private final String type;
     private final int version;

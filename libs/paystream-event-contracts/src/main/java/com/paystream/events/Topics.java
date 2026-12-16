@@ -62,10 +62,28 @@ public final class Topics {
                     TopicSpec.CleanupPolicy.DELETE,
                     TopicSpec.KeyStrategy.AGGREGATE_ID);
 
+    /**
+     * The ledger's facts (Phase 8, §5.2), keyed by payment like every other event about a payment:
+     * a payment's capture entry and, from Phase 9, its refund entries stay ordered. Six partitions:
+     * one event per captured payment, a fraction of the payment topic's traffic. Consumers:
+     * reconciliation (Phase 9), reporting (Phase 12).
+     */
+    public static final TopicSpec LEDGER_EVENTS =
+            new TopicSpec(
+                    "paystream.ledger.events.v1",
+                    6,
+                    Duration.ofDays(7),
+                    TopicSpec.CleanupPolicy.DELETE,
+                    TopicSpec.KeyStrategy.AGGREGATE_ID);
+
     private Topics() {}
 
     public static List<TopicSpec> all() {
         return List.of(
-                PAYMENT_EVENTS, MERCHANT_EVENTS, AUTHORIZATION_COMMANDS, AUTHORIZATION_REPLIES);
+                PAYMENT_EVENTS,
+                MERCHANT_EVENTS,
+                AUTHORIZATION_COMMANDS,
+                AUTHORIZATION_REPLIES,
+                LEDGER_EVENTS);
     }
 }
