@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # Phase 7 end-to-end check: a confirmed payment goes through the authorization saga against the
-# fake bank (docs/phases/phase-07-authorization-saga.md). PR 7c part:
-#   - approve + automatic capture -> CAPTURED, each acquirer call made exactly once;
-#   - decline -> DECLINED with the bank's code;
-#   - the bank times out (UNKNOWN) -> inquiries -> CAPTURED, or DECLINED when it never processed it;
-#   - confirm as its own call (202), MANUAL capture stops at AUTHORIZED, an expired payment is 422;
-#   - capture declined on an automatic payment -> CANCELLED (capture_failed) and the authorization
-#     voided at the bank (P7-7).
-# 7d adds: merchant capture, cancel of an AUTHORIZED payment, expiry, late approvals, chaos.
+# fake bank (docs/phases/phase-07-authorization-saga.md). Exit criteria (blueprint §19.2) and more:
+#   7c - approve + automatic capture -> CAPTURED, each acquirer call made exactly once;
+#      - decline -> DECLINED with the bank's code;
+#      - the bank times out (UNKNOWN) -> inquiries -> CAPTURED, or DECLINED when it never processed it;
+#      - confirm as its own call (202), MANUAL stops at AUTHORIZED, an expired payment is 422;
+#      - capture declined on an automatic payment -> CANCELLED (capture_failed) + void (P7-7).
+#   7d - the merchant captures a MANUAL payment (partial);
+#      - cancel of an AUTHORIZED payment -> CANCELLED + void; the bank down for the first void ->
+#        a new void request id (void:2) succeeds (P7-6);
+#      - an authorization never captured expires -> EXPIRED + void (P7-11);
+#      - chaos: authorization-service killed (kill -9) during a POST to the bank, and down while
+#        payments are confirmed -> sagas overdue, nothing re-sent; after a restart every payment
+#        completes and the bank saw each operation once (F7-d, F7-e).
 #
 # Prerequisites:
 #   make up-lite                              # or make up
@@ -17,10 +22,12 @@
 #     ./mvnw -B -DskipTests install
 # Then:  bash scripts/e2e/phase-07.sh      (Linux/macOS, or Git Bash on Windows)
 #
-# Timings used here (shorter than the defaults, so the run takes about a minute):
+# Timings used here (shorter than the defaults, so the run takes 2-3 minutes; most of it is Kafka
+# noticing the killed consumer, session timeout 45 s):
 #   simulator: latency 10-50 ms, slow tokens answer after 3 s (> the 2 s read timeout -> UNKNOWN)
 #   authorization-service: a request unknown to the bank for 3 s counts as not processed
-#   payment-service: inquiries after 1 s, 2 s, 4 s, 8 s
+#   payment-service: inquiries after 1 s, 2 s, 4 s, 8 s; void retries after 1 s, 2 s; overdue
+#   after 5 s; expiry sweeper every 1 s
 #
 # Uses bash, curl, sed, grep, java and docker.
 set -uo pipefail
@@ -93,8 +100,9 @@ history() {
     FROM payment_status_history WHERE payment_id = $(uuid_of "$1")"
 }
 saga() { sql payment_db "SELECT CONCAT(status, ' ', current_step) FROM saga_instances WHERE id = $(uuid_of "$1")"; }
+attempt() { sql authorization_db "SELECT CONCAT(status, ' ', resolved_via) FROM authorization_attempts WHERE acquirer_request_id = '$1'"; }
 
-echo "Phase 7 (7c) E2E against $GW"
+echo "Phase 7 E2E against $GW"
 for jar in "$PAYMENT_JAR" "$AUTH_JAR" "$SIM_JAR"; do
   [[ -f $jar ]] || { fail "not built: $jar (./mvnw -B -DskipTests install)"; exit 1; }
 done
@@ -105,10 +113,15 @@ done
 ACQUIRER_LATENCY_MIN=10ms ACQUIRER_LATENCY_MAX=50ms ACQUIRER_SLOW_DELAY=3s \
   start simulator "$SIM/actuator/health" "$SIM_JAR"
 check '[[ $? == 0 ]]' "acquirer-simulator started (slow tokens: 3 s)"
-start authorization "$AUTH_HEALTH" "$AUTH_JAR" --paystream.acquirer.not-found-after=3s
+start_authorization() {
+  start authorization "$AUTH_HEALTH" "$AUTH_JAR" --paystream.acquirer.not-found-after=3s
+  local r=$?; AUTH_PID=${PIDS[-1]}; return $r
+}
+start_authorization
 check '[[ $? == 0 ]]' "authorization-service started (not-found-after 3 s)"
-start payment "$PAYMENT_URL/actuator/health" "$PAYMENT_JAR" --paystream.saga.inquiry-backoff=1s,2s,4s,8s
-check '[[ $? == 0 ]]' "payment-service started (inquiries after 1 s, 2 s, 4 s, 8 s)"
+start payment "$PAYMENT_URL/actuator/health" "$PAYMENT_JAR" --paystream.saga.inquiry-backoff=1s,2s,4s,8s \
+  --paystream.saga.void-backoff=1s,2s --paystream.saga.overdue-after=5s --paystream.payments.sweeper.interval=1s
+check '[[ $? == 0 ]]' "payment-service started (short inquiry/void backoff, overdue 5 s, sweeper 1 s)"
 
 echo "-- setup"
 EMAIL="e2e-saga-$RUN@example.com"
@@ -121,7 +134,7 @@ check '[[ $STATUS == 201 ]]' "create a test API key"
 KEY=$(json secret "$BODY")
 
 echo "-- approved, automatic capture"
-pay tok_visa
+pay tok_visa; AUTO_ID=$PAY_ID
 check '[[ $STATUS == 202 && $(json status "$BODY") == AUTHORIZATION_PENDING ]]' \
   "create with confirm=true: 202, AUTHORIZATION_PENDING" "status $STATUS, $(json status "$BODY")"
 START=$(date +%s%3N); settle "$PAY_ID"; MS=$(( $(date +%s%3N) - START ))
@@ -180,13 +193,89 @@ check '[[ $(sim_calls "$PAY_ID:void:1") == 1 ]]' "  the authorization was voided
 wait_until 15 '[[ $(saga "$PAY_ID") == "COMPLETED DONE" ]]'
 check '[[ $(saga "$PAY_ID") == "COMPLETED DONE" ]]' "  saga COMPLETED after the void" "$(saga "$PAY_ID")"
 
+# authorized_manual TOKEN -> PAY_ID: a MANUAL payment the bank approved (AUTHORIZED)
+authorized_manual() { pay "$1" MANUAL; settle "$PAY_ID"; }
+cancel() { call POST "/v1/payments/$1/cancel" "$KEY" "" "cancel-$RUN-$RANDOM"; }
+# until_saga ID STATE SECONDS -> waits for the saga's "status step"
+until_saga() { wait_until "${3:-20}" '[[ $(saga "'"$1"'") == "'"$2"'" ]]'; }
+
+echo "-- 7d: the merchant captures a MANUAL payment"
+authorized_manual tok_visa
+call POST "/v1/payments/$PAY_ID/capture" "$KEY" '{"amount":100000}' "capture-$RUN-1"
+check '[[ $STATUS == 202 && $(json status "$BODY") == CAPTURE_PENDING ]]' \
+  "capture 100000 of the authorized 125000: 202 CAPTURE_PENDING" "status $STATUS"
+settle "$PAY_ID"
+check '[[ $STATE == CAPTURED && $(num amount_captured "$BODY") == 100000 ]]' \
+  "$PAY_ID: CAPTURED, 100000 captured (the rest of the hold is released by the bank)" "$STATE"
+check '[[ $(sim_calls "$PAY_ID:capture:1") == 1 ]]' "  the bank saw capture:1 once"
+call POST "/v1/payments/$AUTO_ID/capture" "$KEY" "" "capture-$RUN-2"
+check '[[ $STATUS == 409 && $(json code "$BODY") == CAPTURE_NOT_ALLOWED ]]' \
+  "capture of an AUTOMATIC payment: 409 CAPTURE_NOT_ALLOWED" "status $STATUS $(json code "$BODY")"
+
+echo "-- 7d: cancel an AUTHORIZED payment -> CANCELLED now, the hold voided after (P7-6)"
+authorized_manual tok_visa
+cancel "$PAY_ID"
+check '[[ $STATUS == 200 && $(json status "$BODY") == CANCELLED ]]' "$PAY_ID: cancel 200, CANCELLED at once" "status $STATUS"
+until_saga "$PAY_ID" "COMPLETED DONE"
+check '[[ $(saga "$PAY_ID") == "COMPLETED DONE" && $(sim_calls "$PAY_ID:void:1") == 1 ]]' \
+  "  the bank voided it (void:1 once), saga COMPLETED" "$(saga "$PAY_ID")"
+
+echo "-- 7d: the bank is down for the first void -> a new void request id (§15.2)"
+authorized_manual tok_void_unavailable_once
+cancel "$PAY_ID"
+check '[[ $STATUS == 200 ]]' "$PAY_ID: cancel 200 (the bank will answer the void with 503)"
+until_saga "$PAY_ID" "COMPLETED DONE" 30
+check '[[ $(saga "$PAY_ID") == "COMPLETED DONE" ]]' "  the void eventually landed: saga COMPLETED" "$(saga "$PAY_ID")"
+check '[[ $(sim_calls "$PAY_ID:void:1") == 1 && $(sim_calls "$PAY_ID:void:2") == 1 ]]' \
+  "  void:1 POSTed once (503, then inquired until 'not processed'), void:2 POSTed once (VOIDED)" \
+  "void:1 $(sim_calls "$PAY_ID:void:1"), void:2 $(sim_calls "$PAY_ID:void:2")"
+
+echo "-- 7d: an authorization never captured expires -> EXPIRED + void (P7-11)"
+authorized_manual tok_visa
+sql payment_db "UPDATE payments SET expires_at = NOW(6) - INTERVAL 1 SECOND WHERE id = $(uuid_of "$PAY_ID")"
+wait_until 15 'call GET "/v1/payments/$PAY_ID" "$KEY"; [[ $(json status "$BODY") == EXPIRED ]]'
+check '[[ $(json status "$BODY") == EXPIRED ]]' "$PAY_ID: the sweeper expired it" "$(json status "$BODY")"
+until_saga "$PAY_ID" "COMPLETED DONE"
+check '[[ $(sim_calls "$PAY_ID:void:1") == 1 ]]' "  and the hold was voided (void:1 once)"
+
+echo "-- 7d chaos: authorization-service killed during a POST to the bank, then down (F7-d, F7-e)"
+pay tok_timeout_then_success; INFLIGHT=$PAY_ID   # the bank approves, then answers after 3 s
+wait_until 10 '[[ $(sim_calls "$INFLIGHT:authorize:1") == 1 ]]'
+kill -9 "$AUTH_PID"; wait "$AUTH_PID" 2>/dev/null
+check '[[ $(sim_calls "$INFLIGHT:authorize:1") == 1 ]]' \
+  "kill -9 authorization-service while the bank holds $INFLIGHT's POST (TX1 done, TX2 never)"
+DOWN=()
+for i in 1 2 3; do pay tok_visa; DOWN+=("$PAY_ID"); done
+check '[[ ${#DOWN[@]} == 3 && $STATUS == 202 ]]' "3 more payments confirmed while it is down: 202"
+sleep 7
+OVERDUE=$(curl -s "$PAYMENT_URL/actuator/prometheus" | grep '^paystream_saga_overdue' | awk '{print $2}')
+check '[[ ${OVERDUE%.0} -ge 4 ]]' "after 7 s: paystream_saga_overdue = $OVERDUE (>= 4), and nothing was re-sent" "got $OVERDUE"
+check '[[ $(sql payment_db "SELECT COUNT(*) FROM outbox_events WHERE partition_key = '"'$INFLIGHT'"' AND event_type = '"'authorization.authorize_payment'"'") == 1 ]]' \
+  "  $INFLIGHT still has exactly one authorize command (P7-3)"
+START=$(date +%s)
+start_authorization
+check '[[ $? == 0 ]]' "authorization-service started again"
+ALL_OK=1
+for id in "$INFLIGHT" "${DOWN[@]}"; do
+  settle "$id" 120
+  [[ $STATE == CAPTURED && $(sim_calls "$id:authorize:1") == 1 && $(sim_calls "$id:capture:1") == 1 ]] || { ALL_OK=0; echo "    $id: $STATE, authorize:1 x$(sim_calls "$id:authorize:1")"; }
+done
+check '[[ $ALL_OK == 1 ]]' \
+  "all 4 CAPTURED $(( $(date +%s) - START )) s after the restart; the bank saw each authorize and capture once"
+check '[[ $(attempt "$INFLIGHT:authorize:1") == "SUCCEEDED INQUIRY" ]]' \
+  "  $INFLIGHT: the crashed POST was resolved by inquiry (SUCCEEDED via INQUIRY), not POSTed again"
+
 echo "-- nothing stuck, nothing dead-lettered"
-METRICS=$(curl -s "$PAYMENT_URL/actuator/prometheus")
-STUCK=$(grep '^paystream_saga_stuck' <<<"$METRICS" | awk '{print $2}')
-check '[[ ${STUCK%.0} == 0 ]]' "paystream_saga_stuck = 0" "got $STUCK"
+# This run's payments only: data left by an earlier run (make down keeps volumes) can legitimately
+# end STUCK, e.g. replies consumed after the in-memory simulator forgot its authorizations.
+STUCK=$(sql payment_db "SELECT COUNT(*) FROM saga_instances s JOIN payments p ON p.id = s.id
+  WHERE s.status = 'STUCK' AND p.merchant_id = (SELECT merchant_id FROM payments WHERE id = $(uuid_of "$AUTO_ID"))")
+check '[[ $STUCK == 0 ]]' "no saga of this run is STUCK" "got $STUCK"
+DLT=$(curl -s "$PAYMENT_URL/actuator/prometheus" | grep '^paystream_consumer_dlt_total' | awk '{s += $2} END {print s + 0}')
+check '[[ $DLT == 0 ]]' "no reply dead-lettered (paystream_consumer_dlt_total = $DLT)"
 check '[[ $(sql payment_db "SELECT COUNT(*) FROM outbox_events WHERE published_at IS NULL") == 0 ]]' \
   "payment outbox drained"
 
 echo
-if [[ $FAILED == 0 ]]; then echo "Phase 7 (7c) E2E: all checks passed"; else echo "Phase 7 (7c) E2E: FAILURES above"; fi
+if [[ $FAILED == 0 ]]; then echo "Phase 7 E2E: all checks passed"; else echo "Phase 7 E2E: FAILURES above"; fi
 exit $FAILED
