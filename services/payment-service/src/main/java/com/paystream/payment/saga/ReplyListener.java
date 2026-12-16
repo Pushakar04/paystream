@@ -1,0 +1,35 @@
+package com.paystream.payment.saga;
+
+import com.paystream.events.DecodeResult;
+import com.paystream.events.EventCodec;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.springframework.kafka.listener.MessageListener;
+
+/**
+ * One reply at a time per partition (key = payment id), so one payment's replies are handled in
+ * order. The offset is committed after {@link SagaService#onReply} committed its transaction.
+ */
+public class ReplyListener implements MessageListener<String, byte[]> {
+
+    private final EventCodec codec;
+    private final SagaService service;
+
+    public ReplyListener(EventCodec codec, SagaService service) {
+        this.codec = codec;
+        this.service = service;
+    }
+
+    @Override
+    public void onMessage(ConsumerRecord<String, byte[]> record) {
+        switch (codec.decode(record.value())) {
+            case DecodeResult.Decoded(var envelope) -> service.onReply(envelope);
+            // A reply type this build doesn't know: don't guess. Dead-lettered; the saga goes
+            // overdue and the runbook says to deploy the newer consumer, then replay.
+            case DecodeResult.Unknown u ->
+                    throw new SagaViolationException(
+                            "unknown reply " + u.eventType() + " v" + u.eventVersion());
+            case DecodeResult.Malformed m ->
+                    throw new SagaViolationException("malformed reply: " + m.reason());
+        }
+    }
+}

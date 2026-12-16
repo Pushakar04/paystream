@@ -2,6 +2,7 @@ package com.paystream.payment.infrastructure;
 
 import com.paystream.events.TopicSpec;
 import com.paystream.events.Topics;
+import com.paystream.payment.saga.SagaTopics;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.config.TopicConfig;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
@@ -12,9 +13,10 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.TopicBuilder;
 
 /**
- * Creates the topic this service owns (Phase 5, decision P5-8). Spring's {@code KafkaAdmin} picks
- * up {@link NewTopic} beans at startup and creates the ones that don't exist; it never deletes a
- * topic and (with {@code modify-topic-configs: false}) never changes an existing one.
+ * Creates the topics this service is the only producer of (Phase 5, decision P5-8): payment events,
+ * the saga's commands (Phase 7), and its reply consumer's dead letters. Spring's {@code KafkaAdmin}
+ * picks up {@link NewTopic} beans at startup and creates the ones that don't exist; it never
+ * deletes a topic and (with {@code modify-topic-configs: false}) never changes an existing one.
  *
  * <p>Only when {@code paystream.kafka.provision-topics=true} (local). In AWS the same {@link
  * TopicSpec} is created by IaC and the application has no topic-create rights.
@@ -27,9 +29,6 @@ import org.springframework.kafka.config.TopicBuilder;
 @ConditionalOnBooleanProperty("paystream.kafka.provision-topics")
 public class KafkaTopicsConfig {
 
-    /** The topic(s) this service is the only producer of. */
-    static final TopicSpec OWNED = Topics.PAYMENT_EVENTS;
-
     /**
      * @param replicationFactor {@code null} = the broker's {@code default.replication.factor}
      * @param minInsyncReplicas {@code null} = the broker's {@code min.insync.replicas}
@@ -39,7 +38,17 @@ public class KafkaTopicsConfig {
 
     @Bean
     NewTopic paymentEventsTopic(TopicProperties properties) {
-        return newTopic(OWNED, properties);
+        return newTopic(Topics.PAYMENT_EVENTS, properties);
+    }
+
+    @Bean
+    NewTopic authorizationCommandsTopic(TopicProperties properties) {
+        return newTopic(SagaTopics.COMMANDS, properties);
+    }
+
+    @Bean
+    NewTopic authorizationRepliesDeadLetterTopic(TopicProperties properties) {
+        return newTopic(SagaTopics.REPLIES_DLT, properties);
     }
 
     static NewTopic newTopic(TopicSpec spec, TopicProperties properties) {

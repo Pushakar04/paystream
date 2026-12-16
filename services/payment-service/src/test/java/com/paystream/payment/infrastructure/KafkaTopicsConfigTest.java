@@ -1,6 +1,7 @@
 package com.paystream.payment.infrastructure;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 import com.paystream.events.Topics;
 import java.time.Duration;
@@ -32,7 +33,7 @@ class KafkaTopicsConfigTest {
         runner.withPropertyValues("KAFKA_PROVISION_TOPICS=true")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
-                    assertThat(context).hasSingleBean(NewTopic.class);
+                    assertThat(topics(context)).hasSize(3);
                 });
         Duration took = Duration.ofNanos(System.nanoTime() - start);
         // admin operation-timeout 5s + close-timeout 2s, plus slack for a slow CI machine.
@@ -48,11 +49,31 @@ class KafkaTopicsConfigTest {
         });
     }
 
+    /** Events, the saga's commands (Phase 7) and the reply consumer's dead letters. */
+    @Test
+    void theServiceProvisionsTheTopicsItProduces() {
+        runner.withPropertyValues("KAFKA_PROVISION_TOPICS=true")
+                .run(context ->
+                        assertThat(topics(context))
+                                .extracting(NewTopic::name, NewTopic::numPartitions)
+                                .containsExactlyInAnyOrder(
+                                        tuple(
+                                                Topics.PAYMENT_EVENTS.name(),
+                                                Topics.PAYMENT_EVENTS.partitions()),
+                                        tuple(
+                                                Topics.AUTHORIZATION_COMMANDS.name(),
+                                                Topics.AUTHORIZATION_COMMANDS.partitions()),
+                                        tuple(
+                                                "paystream.authorization.replies.v1"
+                                                        + ".payment-service-saga.dlt",
+                                                Topics.AUTHORIZATION_REPLIES.partitions())));
+    }
+
     @Test
     void replicationIsTheBrokerDefaultUnlessConfigured() {
         runner.withPropertyValues("KAFKA_PROVISION_TOPICS=true")
                 .run(context -> {
-                    NewTopic topic = context.getBean(NewTopic.class);
+                    NewTopic topic = context.getBean("paymentEventsTopic", NewTopic.class);
                     assertThat(topic.name()).isEqualTo(Topics.PAYMENT_EVENTS.name());
                     assertThat(topic.numPartitions()).isEqualTo(Topics.PAYMENT_EVENTS.partitions());
                     assertThat(topic.replicationFactor()).isEqualTo((short) -1);
@@ -69,10 +90,17 @@ class KafkaTopicsConfigTest {
                         "KAFKA_PROVISION_TOPICS=true",
                         "KAFKA_TOPIC_REPLICATION_FACTOR=3",
                         "KAFKA_TOPIC_MIN_INSYNC_REPLICAS=2")
-                .run(context -> {
-                    NewTopic topic = context.getBean(NewTopic.class);
-                    assertThat(topic.replicationFactor()).isEqualTo((short) 3);
-                    assertThat(topic.configs()).containsEntry("min.insync.replicas", "2");
-                });
+                .run(context ->
+                        assertThat(topics(context))
+                                .allSatisfy(topic -> {
+                                    assertThat(topic.replicationFactor()).isEqualTo((short) 3);
+                                    assertThat(topic.configs())
+                                            .containsEntry("min.insync.replicas", "2");
+                                }));
+    }
+
+    private static java.util.Collection<NewTopic> topics(
+            org.springframework.context.ApplicationContext context) {
+        return context.getBeansOfType(NewTopic.class).values();
     }
 }

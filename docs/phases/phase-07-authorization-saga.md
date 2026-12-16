@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design APPROVED (P7-1..14, §11). **7a** merged (#24, §12). **7b** (authorization-service) in review (§13); 7c–7d to do |
+| **Status** | Design APPROVED (P7-1..14, §11). **7a** merged (#24, §12). **7b** merged (#25, §13). **7c** (saga orchestrator) in review (§14); 7d to do |
 | **Branch** | `phase/07-authorization-saga` |
 | **Blueprint sections** | §6 (authorization-service, acquirer-simulator), §8.2 (`saga_instances`), §8.4 (`authorization_db`), §9.1/9.3 (commands and replies), §11 (state machine, saga), §12.1 (success), §12.4 (timeout → unknown → inquiry), §14.1 (timeouts), §19.2 row 7 |
 | **Exit criteria (blueprint §19.2)** | E2E: **success**, **decline**, **timeout → UNKNOWN → inquiry resolves**. Tests for **duplicate** and **out-of-order** replies |
@@ -322,6 +322,8 @@ CREATE TABLE saga_instances (
 Plus `processed_events` (canonical inbox DDL from `libs/paystream-inbox`, copied verbatim like the outbox) and `payments.authorization_code VARCHAR(16) NULL`. Everything else the payment needs already exists since Phase 3: `amount_authorized`, `amount_captured`, `card_brand`, `card_last4`, `acquirer_reference`, `failure_code`, `authorized_at`, `captured_at`, the `CHECK` constraints and `idx_pay_status_expires`.
 
 **Lock order** (to avoid deadlocks): every transaction that touches both locks `payments` first, then `saga_instances`.
+
+> **As built (7c):** the table gained `next_action` (SEND / AWAIT), `capture_amount`, more CHECKs, and `idx_saga_due` covers `next_action`. `inquiry_operation` is AUTHORIZE or CAPTURE only (a void is retried, never inquired). The migration is the source of truth; see §14.2 for why.
 
 ### 4.2 authorization_db `V1__authorization.sql` (new service)
 
@@ -741,3 +743,51 @@ Latency for every other call is configurable, 100–800 ms by default (blueprint
 - A transient DB error retries forever and blocks its partition (P7-8, same as Phase 6c). Visible through consumer lag; alerting is Phase 10.
 - Not smoke-run against `make up` in this PR; the ITs run the same jar wiring against real MySQL, Kafka and the simulator.
 
+## 14. Implementation notes (PR 7c: saga orchestrator in payment-service)
+
+### 14.1 What was built
+
+| Part | Where | Notes |
+|---|---|---|
+| Schema | `V5__saga.sql`, `V6__inbox.sql` (canonical copy) | `saga_instances` (§4.1, as built) and `payments.authorization_code` |
+| Confirm API | `PaymentController`, `PaymentService.confirm` | `POST /v1/payments/{id}/confirm` and `"confirm": true` on create → **202** `AUTHORIZATION_PENDING`. In one transaction: status change, `payment.authorization_pending` and the `authorization.authorize` command in the outbox, saga row. Past `expires_at` → 422 `PAYMENT_EXPIRED` |
+| Decision logic | `saga/PaymentSaga` | A **pure function**: (payment, saga, reply or alarm) → `Decision(APPLIED/STALE, payment changes, next command)`. No I/O, so every §2.8 case is a unit test |
+| Transaction shell | `saga/SagaService` | One transaction per reply or alarm: inbox (`processed_events`) → lock payment, then saga → decide → apply changes (one outbox event each, own `aggregate_version`) → save saga → command to the outbox |
+| Reply consumer | `saga/ReplyListener`, `SagaConfig` | Group `payment-service-saga` on `paystream.authorization.replies.v1`. P7-8: transient DB errors retry forever (200 ms → 5 s), anything else → DLT `paystream.authorization.replies.v1.payment-service-saga.dlt` (12 partitions, 30 d) |
+| Scheduler | `saga/SagaScheduler` | Every 1 s claims due sagas one per transaction (`next_action = 'SEND' AND next_action_at <= now … FOR UPDATE SKIP LOCKED`), so several instances share the work. Only sends inquiries and void retries; a command waiting for its reply is **never** re-sent (P7-3) |
+| Steps in 7c | | AUTHORIZE → (AUTOMATIC) CAPTURE → DONE; MANUAL stops in WAITING. UNKNOWN → INQUIRE (inquiries after `2s, 10s, 60s, 5m`, then STUCK `inquiry_budget_spent`). Failed auto-capture → CANCELLED (`capture_failed`) + VOID, retried with the last backoff forever (P7-6, P7-7) |
+| Metrics | | `paystream.saga.transitions{from,to,reply}`, `paystream.saga.commands{type}`, `paystream.saga.replies.duplicate`, `.stale`, `paystream.saga.scheduler.failures`, gauges `paystream.saga.overdue`, `paystream.saga.stuck`; `paystream.payments.transitions{to}` |
+| E2E | `scripts/e2e/phase-07.sh` (`make e2e`) | Starts its own simulator, authorization-service and payment-service with short timings; 26 checks (§14.3) |
+
+### 14.2 Changes from the design (and why)
+
+1. **`next_action` (SEND / AWAIT) added.** In step INQUIRE one `next_action_at` had two meanings: "send the next inquiry then" and "its reply is due then". The scheduler must act on the first and only *count* the second (P7-3). A column says which, so the claim query never touches a command that is waiting for its reply. `idx_saga_due` includes it.
+2. **`capture_amount` added.** `payment.capture_unknown` and the capture inquiry need the amount in flight; without it the saga would re-derive it from the payment, which a partial capture would make wrong.
+3. **On UNKNOWN the command id is kept until the inquiry is sent.** During a rebalance the final answer to the original command can arrive *after* an UNKNOWN for it (§13.2 note). Until the inquiry goes out, that late final answer is accepted; after that, only the inquiry's reply counts. STUCK also keeps the last command, so a late answer still resolves a stuck saga.
+4. **`operation_failed` while OUTCOME_UNKNOWN → DECLINED.** The state machine (Phase 3) allows only DECLINED from OUTCOME_UNKNOWN. `not_processed` becomes `failure_code = acquirer_not_processed`; other codes keep their wire name (`acquirer_unreachable`, `acquirer_rejected_request`).
+5. **The VOID step is in 7c, not 7d.** A failed automatic capture (P7-7) is a 7c flow, and its compensation is the void. 7d reuses the step for merchant cancel of an AUTHORIZED payment. A declined void (`acquirer_rejected_request`) → STUCK `void_rejected` (§13.2 item 5): it means we sent a void we should not have.
+6. **`inquiry_operation` is AUTHORIZE or CAPTURE.** A void is retried with the same request id (idempotent at the bank), never inquired.
+7. **Poison saga in the scheduler.** A saga that throws while being acted on is pushed back 1 minute and counted (`paystream.saga.scheduler.failures`), so one broken row cannot block the others.
+8. **`capture_failed` is a system-only cancellation reason.** `CancellationReason.fromApiValue` rejects it, so a merchant cannot set it.
+9. **Confirm returns `Location`** on create-and-confirm, like a plain create.
+
+### 14.3 Evidence
+
+- payment-service: **248 unit tests + 80 ITs**, 0 failures. New:
+  - `PaymentSagaTest` (27): every reply × step, duplicate and out-of-order replies, the rebalance race (final after UNKNOWN, UNKNOWN after final), inquiry budget → STUCK, void retry, wrong causation → stale.
+  - `PaymentTest` (+7), `InboxMigrationTest` (V6 = library DDL byte for byte).
+  - `ConfirmIT` (9): 202 both ways with the command in the same transaction, idempotent replay sends nothing twice, confirm twice → 409, past `expires_at` → 422 before the sweeper ran, CANCELLED can't be confirmed, AUTHORIZATION_PENDING can't be cancelled, another merchant's payment → 404, no Idempotency-Key → 400.
+  - `SagaFlowIT` (6, real Kafka): approve → capture → CAPTURED, duplicate reply applied once, a reply to no current command ignored while the flow continues, UNKNOWN → inquiry finds the approval, failed auto-capture → CANCELLED + void, undecodable reply → DLT and the next reply still applies.
+  - `SagaSchedulerIT` (3): parallel schedulers act on each due saga exactly once, an overdue command is counted but never re-sent, a broken saga is pushed back while the others run.
+- Mutations, each caught: *ignore the causation check* (4 unit tests), *scheduler also claims AWAIT and re-sends authorize* (2 ITs), *failed auto-capture leaves the payment AUTHORIZED* (5 unit tests).
+- **E2E** `scripts/e2e/phase-07.sh` against `make up-lite` + merchant-service + gateway: **26 checks passed** (success with one authorize and one capture at the bank; decline; timeout → OUTCOME_UNKNOWN → CAPTURED without a second authorize; never processed → DECLINED `acquirer_not_processed`; separate confirm; MANUAL stays AUTHORIZED; 422 after `expires_at`; capture declined → CANCELLED + one void; nothing stuck; outbox drained). Negative control: the same script with the reply consumer off fails 13 checks. Timings it prints are one laptop run, not a benchmark.
+- Blueprint §19.2 exit criteria covered so far: success, decline, timeout → UNKNOWN → inquiry resolves (E2E); duplicate and out-of-order replies (unit + IT).
+
+### 14.4 Known limitations (by design, for 7d or later)
+
+- No merchant capture API, no cancel → void of an AUTHORIZED payment, no expiry of AUTHORIZED payments (7d).
+- A late *approval* on a payment that is already DECLINED/CANCELLED is ignored as stale. 7d records the discrepancy and voids it (§2.8).
+- Overdue replies are only a gauge (`paystream.saga.overdue`); alerting is Phase 10. A command lost after commit is impossible (outbox), but a stuck authorization-service partition shows up only there.
+- STUCK needs a human; there is no admin endpoint yet (Phase 9 reconciliation / Phase 15 ops).
+- Commands sent by the scheduler (inquiries, void retries) have no `correlation_id`: there is no request to correlate with. Their `causation_id` still points at the reply that caused them.
+- Chaos E2E (kill a service mid-saga, Kafka down) is 7d.

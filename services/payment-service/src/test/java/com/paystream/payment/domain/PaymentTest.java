@@ -109,4 +109,110 @@ class PaymentTest {
                         assertThat(((PaystreamException) e).errorCode())
                                 .isEqualTo(ErrorCode.INVALID_STATE_TRANSITION));
     }
+
+    // --- Phase 7 ---------------------------------------------------------------------------------
+
+    private static Payment.Authorization auth(long amount, Currency currency) {
+        return new Payment.Authorization(amount, currency, "A1B2C3", "acq_1", "visa", "4242");
+    }
+
+    @Test
+    void confirmBeforeExpiryGoesPending() {
+        Payment p = newPayment();
+
+        p.confirm(KEY, T0.plusSeconds(60));
+
+        assertThat(p.getStatus()).isEqualTo(PaymentStatus.AUTHORIZATION_PENDING);
+        assertThat(p.history().getLast().reason()).isEqualTo("confirmed");
+    }
+
+    /** The Phase 3 promise: past expires_at it is expired, whether the sweeper ran or not. */
+    @Test
+    void confirmAtOrAfterExpiryIsPaymentExpiredNotAConflict() {
+        Payment p = newPayment();
+
+        assertThatThrownBy(() -> p.confirm(KEY, T0.plus(EXPIRY)))
+                .isInstanceOfSatisfying(
+                        PaystreamException.class,
+                        e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.PAYMENT_EXPIRED));
+        assertThat(p.getStatus()).isEqualTo(PaymentStatus.CREATED);
+    }
+
+    @Test
+    void confirmTwiceIsAConflict() {
+        Payment p = newPayment();
+        p.confirm(KEY, T0);
+
+        assertThatThrownBy(() -> p.confirm(KEY, T0))
+                .isInstanceOfSatisfying(
+                        PaystreamException.class,
+                        e ->
+                                assertThat(e.errorCode())
+                                        .isEqualTo(ErrorCode.INVALID_STATE_TRANSITION));
+    }
+
+    @Test
+    void anAuthorizationTheBankCouldNotHaveGivenIsRefused() {
+        Payment p = newPayment();
+        p.confirm(KEY, T0);
+        UUID reply = UUID.randomUUID();
+
+        assertThatThrownBy(() -> p.authorized(auth(125_001, Currency.INR), T0, EXPIRY, reply))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> p.authorized(auth(125_000, Currency.USD), T0, EXPIRY, reply))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(p.getStatus()).isEqualTo(PaymentStatus.AUTHORIZATION_PENDING);
+    }
+
+    @Test
+    void anAuthorizationRecordsTheReplyThatCausedIt() {
+        Payment p = newPayment();
+        p.confirm(KEY, T0);
+        UUID reply = UUID.randomUUID();
+
+        p.authorized(auth(125_000, Currency.INR), T0.plusSeconds(1), Duration.ofDays(7), reply);
+
+        StatusChange last = p.history().getLast();
+        assertThat(last.toStatus()).isEqualTo(PaymentStatus.AUTHORIZED);
+        assertThat(last.actor()).isEqualTo(Actor.system());
+        assertThat(last.causationEventId()).isEqualTo(reply);
+        assertThat(p.getExpiresAt()).isEqualTo(T0.plusSeconds(1).plus(Duration.ofDays(7)));
+        assertThat(p.amountCapturable().minorUnits()).isEqualTo(125_000);
+    }
+
+    @Test
+    void aCaptureCanNotExceedTheAuthorization() {
+        Payment p = newPayment();
+        p.confirm(KEY, T0);
+        p.authorized(auth(100_000, Currency.INR), T0, EXPIRY, UUID.randomUUID());
+
+        assertThatThrownBy(() -> p.capturePending(100_001, T0, UUID.randomUUID()))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void onlyPaystreamCancelsAfterAFailedCaptureAndOnlyForAutomatic() {
+        Payment manual =
+                Payment.create(
+                        UUID.randomUUID(),
+                        false,
+                        new Payment.Details(
+                                Money.of(125000, Currency.INR),
+                                CaptureMethod.MANUAL,
+                                "card",
+                                "tok_success",
+                                null,
+                                null,
+                                null,
+                                null),
+                        KEY,
+                        T0,
+                        EXPIRY);
+        manual.confirm(KEY, T0);
+        manual.authorized(auth(125_000, Currency.INR), T0, EXPIRY, UUID.randomUUID());
+
+        assertThatThrownBy(() -> manual.cancelAfterCaptureFailure(T0, UUID.randomUUID()))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(CancellationReason.fromApiValue("capture_failed")).isEmpty();
+    }
 }

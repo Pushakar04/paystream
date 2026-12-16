@@ -69,8 +69,10 @@ public class StatusChange {
             PaymentStatus to,
             String reason,
             Actor actor,
-            Instant at) {
+            Instant at,
+            UUID causationEventId) {
         this.payment = payment;
+        this.causationEventId = causationEventId;
         this.fromStatus = from;
         this.toStatus = to;
         this.reason = reason;
@@ -93,6 +95,11 @@ public class StatusChange {
 
     public Actor actor() {
         return new Actor(actorType, actorId);
+    }
+
+    /** The event that caused this change (an acquirer reply), or null for an API call. */
+    public UUID causationEventId() {
+        return causationEventId;
     }
 
     public Instant createdAt() {

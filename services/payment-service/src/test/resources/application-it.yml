@@ -23,3 +23,10 @@ paystream:
     purge:
       enabled: false   # tests drive IdempotencyPurgeJob directly
   # security.passport.public-jwk is set per test run by AbstractPaymentIT (@DynamicPropertySource)
+  saga:
+    scheduler:
+      enabled: false   # tests drive SagaScheduler.runDue directly, with their own "now"
+    consumer:
+      enabled: false   # SagaFlowIT turns it on (it imports Kafka)
+      retry-initial: 50ms
+      retry-max: 200ms
