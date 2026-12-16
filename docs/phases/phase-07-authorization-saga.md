@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design APPROVED (P7-1..14, §11). **7a** merged (#24, §12). **7b** merged (#25, §13). **7c** (saga orchestrator) in review (§14); 7d to do |
+| **Status** | Design APPROVED (P7-1..14, §11). **7a** merged (#24, §12). **7b** merged (#25, §13). **7c** merged (#26, §14). **7d** (manual capture, cancel/expiry → void, late approvals, chaos E2E) in review (§15). Phase 7 complete when 7d merges |
 | **Branch** | `phase/07-authorization-saga` |
 | **Blueprint sections** | §6 (authorization-service, acquirer-simulator), §8.2 (`saga_instances`), §8.4 (`authorization_db`), §9.1/9.3 (commands and replies), §11 (state machine, saga), §12.1 (success), §12.4 (timeout → unknown → inquiry), §14.1 (timeouts), §19.2 row 7 |
 | **Exit criteria (blueprint §19.2)** | E2E: **success**, **decline**, **timeout → UNKNOWN → inquiry resolves**. Tests for **duplicate** and **out-of-order** replies |
@@ -199,6 +199,8 @@ Blueprint state machine: `AUTHORIZED → CANCELLED : void`. But a void is a call
 **Proposal: the second.** The merchant's decision is final the moment we commit it. Releasing the hold is **compensation**, and a compensation must be:
 - **idempotent**: the same `acquirer_request_id` for every try;
 - **retried until it succeeds**: backoff capped at 5 min, alert after 4 tries, never "give up".
+
+> **As built (7d, §15.2 item 1):** "the same `acquirer_request_id` for every try" holds while a try's outcome is **unknown**. A try that **definitely did not happen** (never sent, never processed) moves to `void:n+1`: authorization-service POSTs a request id at most once, so reusing it would only ever get the same FAILED re-reply.
 
 The same step is used for:
 - authorization **expiry** (7 days without capture → `EXPIRED` + void);
@@ -544,6 +546,8 @@ sequenceDiagram
 
 For an unknown void, the scheduler re-sends the **void** (same `acquirer_request_id`) instead of inquiring. A void is idempotent at the acquirer, and "make it so" is what we want either way.
 
+> **As built (7d, §15.2 item 1):** steps 13–14 differ. authorization-service never POSTs a request id twice: for c6 it finds the UNKNOWN row and **inquires** (`GET /status`). The 503 left nothing at the bank, so once the request is older than `not-found-after` the answer is FAILED `not_processed`, and the saga's next try is `pay_B:void:2`, a fresh POST, which the bank voids. The E2E checks it with `tok_void_unavailable_once`: `void:1` POSTed once, `void:2` POSTed once.
+
 ---
 
 ## 7. Code structure
@@ -608,8 +612,8 @@ services/payment-service/
 | F7-e | authorization-service down for minutes | commands wait in Kafka; sagas **overdue** (alert); all complete after restart, no duplicate commands | E2E |
 | F7-f | Duplicate reply | inbox skips it | IT |
 | F7-g | Stale reply (old inquiry) | causation check ignores it | IT |
-| F7-h | Merchant cancels while the approval is being processed | optimistic lock: one wins. Cancel wins → approval reply finds CANCELLED → late approval → void. Approval wins → cancel sees AUTHORIZED, retried by the client → void | IT |
-| F7-i | Void times out / acquirer down | payment stays CANCELLED, void retried forever, alert after 4 | IT |
+| F7-h | Merchant cancels while the approval is being processed | **As built (7d):** can't happen, the semantic lock answers 409 while AUTHORIZATION_PENDING. The real race is cancel vs capture on an AUTHORIZED payment: the payment row is locked first (`FOR UPDATE`), one wins, the other gets 409, exactly one command follows (§15.2 item 2) | IT (`AuthorizedLifecycleIT`) |
+| F7-i | Void times out / acquirer down | payment stays CANCELLED, void retried forever, alert after 4; a void that definitely failed is retried as `void:n+1` (§15.2 item 1) | unit, E2E |
 | F7-j | Inquiry budget spent (acquirer down for > 5 min) | `OUTCOME_UNKNOWN` + saga STUCK + alert; runbook; Phase 9 resolves | IT |
 | F7-k | Reply undecodable / handler bug | DLT, saga overdue alert, runbook | IT |
 | F7-l | MySQL down in payment-service | API 5xx; reply consumer retries unbounded; nothing lost | IT |
@@ -617,7 +621,7 @@ services/payment-service/
 
 ---
 
-## 10. Learning topics (→ `docs/learning/phase-07-concepts.md`, written with 7d)
+## 10. Learning topics (→ [`docs/learning/phase-07-concepts.md`](../learning/phase-07-concepts.md), written with 7d)
 
 Saga, and orchestration vs choreography · compensation vs retry, and the pivot transaction · unknown outcomes ("timeout ≠ failure") · connect vs read timeout · idempotency keys *towards* third parties · status inquiry · correlation id vs idempotency key · inbox and effectively-once · stale and out-of-order messages · why timed resends are wrong on a durable log · semantic locks (`AUTHORIZATION_PENDING` blocks cancel) · deadlines as data (`next_action_at`) · testing a state machine as a pure function.
 
@@ -791,3 +795,66 @@ Latency for every other call is configurable, 100–800 ms by default (blueprint
 - STUCK needs a human; there is no admin endpoint yet (Phase 9 reconciliation / Phase 15 ops).
 - Commands sent by the scheduler (inquiries, void retries) have no `correlation_id`: there is no request to correlate with. Their `causation_id` still points at the reply that caused them.
 - Chaos E2E (kill a service mid-saga, Kafka down) is 7d.
+
+## 15. Implementation notes (PR 7d: the rest of the payment's life, chaos)
+
+### 15.1 What was built
+
+| Part | Where | Notes |
+|---|---|---|
+| Manual capture | `POST /v1/payments/{id}/capture` `{ "amount"?: n }` → `PaymentService.capture` → `SagaService.capture` | MANUAL only (409 `CAPTURE_NOT_ALLOWED`, a new error code), `AUTHORIZED` (409), before `expires_at` (422 `PAYMENT_EXPIRED`), `0 < amount ≤ amount_authorized` (422 `AMOUNT_EXCEEDS_CAPTURABLE`); amount omitted = all. 202 `CAPTURE_PENDING`; the transition's actor is the merchant's API key. After a failed capture the next one is `capture:n+1` (P7-7, P7-12) |
+| Cancel → void | `Payment.cancel` (now also from `AUTHORIZED`) → `SagaService.releaseHold` | `CANCELLED` and the void command in the cancel's transaction (P7-6). From `CREATED` nothing changes |
+| Expiry → void | `ExpirySweeper` claims `CREATED` and `AUTHORIZED` past `expires_at`, one status per query | `EXPIRED` (`previous_status AUTHORIZED`) + void, same transaction (P7-11) |
+| Late successes | `PaymentSaga.lateSuccess`, checked before the correlation check | Approval for a `DECLINED`/`FAILED` payment → `paystream.saga.discrepancy{kind=late_authorization}` + void (F7-m). Capture success for a payment that isn't capturing → `{kind=late_capture}` + error log, no action (money moved; refunds are Phase 9) |
+| Void retry rule | `PaymentSaga.afterVoid`, `SagaInstance.retryAs` | Unknown → same request id again (authorization-service inquires). Failed (unreachable, not processed) → `void:n+1`. Rejected → STUCK `void_rejected` |
+| Row lock for merchant writes | `PaymentRepository.findByIdForUpdate`, `PaymentService.loadForUpdate` | confirm, capture and cancel lock the payment first; lock failures (deadlock, lock timeout) are retried like optimistic conflicts |
+| Metric | `paystream.payment.confirm_to_terminal{outcome}` (histogram) | §2.11: confirm → AUTHORIZED/DECLINED/FAILED. Reported, not alerted; functional timing, not a benchmark |
+| E2E | `scripts/e2e/phase-07.sh` | 46 checks (7c's 26 + 7d's 20), incl. chaos (§15.3) |
+| Learning doc | `docs/learning/phase-07-concepts.md` | 11 lessons + self-check questions (§10) |
+
+### 15.2 Changes from the design (and why)
+
+1. **A void that definitely failed is retried with a new request id (`void:n+1`). Found while writing the 7d E2E; it was a 7c bug.**
+   - *The bug:* authorization-service POSTs each request id at most once (7b, its core safety rule). A void that failed for sure (connect refused, or `not_processed` after a 503) has a **final FAILED** row. The 7c saga re-sent `void:1`, and every retry got the same FAILED re-reply without reaching the bank. The hold was **never released**, even after the bank came back. That breaks P7-6.
+   - *The fix:* unknown outcome → the same id (it may have landed; authorization-service inquires). Definite failure → `void:n+1`, a fresh POST.
+   - *Why it is safe:* voiding is idempotent **per authorization** at the acquirer (the simulator returns VOIDED again). A bank that refuses a second void answers `acquirer_rejected_request`, which makes the saga STUCK `void_rejected` for a person.
+   - *Why not change authorization-service:* "one POST per request id" is what makes it safe for authorize and capture. Carving out a void exception would weaken it; the saga already owns "what to try next", as with `capture:n+1`.
+2. **Merchant writes lock the payment row (`SELECT … FOR UPDATE`). Found by the 7d race IT; it existed since Phase 3.** Two concurrent writes to one payment (cancel + capture, or two cancels with different idempotency keys) deadlocked. Hibernate flushes the history INSERT first, whose foreign key takes a *shared* lock on the payment, and then both transactions try to UPDATE it. MySQL killed one, and the API answered **500**. With the lock, the second request waits and gets an honest 409. The race test also asserts that no optimistic conflict had to be retried, so it fails if the lock is removed (mutation checked).
+3. **F7-h as designed can't happen.** Cancel is 409 while `AUTHORIZATION_PENDING` (semantic lock, §5.1), so "cancel wins, then a late approval" is unreachable through the API. The real race is cancel vs capture, tested instead.
+4. **F7-m is defence in depth in Phase 7.** With 7b's "a final row is never overwritten" and the correlation check, no normal flow produces an approval for a DECLINED payment. The handler exists for sources that don't exist yet (Phase 9 reconciliation, an operator replaying a reply) and is tested with synthetic replies. A **late capture** is not voided (impossible after capture). It is counted and logged for a person.
+5. **`CAPTURE_NOT_ALLOWED` is checked before the status.** An AUTOMATIC payment is never AUTHORIZED when a merchant could call capture (it moves to CAPTURE_PENDING in the same transaction), so a status check first would always answer the less useful `INVALID_STATE_TRANSITION`.
+6. **The sweeper claims one status per query** (`CREATED`, then `AUTHORIZED`) instead of `status IN (…)`, so `idx_pay_status_expires` gives the order without a filesort.
+7. **A late capture needs a payment that was authorized.** The first cut of the LATE_CAPTURE rule ("a capture success for a payment that isn't capturing") also matched the out-of-order case F7-g: a capture success arriving while the payment is still `AUTHORIZATION_PENDING`. That would have counted a discrepancy for a reply the saga never asked for. The full build caught it (7c's `SagaFlowIT`). Now LATE_CAPTURE also requires `amount_authorized > 0` and a `<payment>:capture:n` request id; anything else falls through to the correlation check and is stale.
+
+### 15.3 Evidence
+
+- payment-service: **266 unit tests + 87 ITs**, 0 failures. New in 7d:
+  - `PaymentSagaTest` 41 (+14): merchant capture (capture:1, capture:2 after a failure, not while busy), release hold (cancel, expiry, not while busy), late successes (approval on DECLINED → void, a second one while voiding is stale, CANCELLED is stale, late capture → no command, a capture success before any authorization is stale, current capture is no discrepancy), void retry rule (unknown → same id forever; failed → void:n+1; a duplicate of the failed reply is stale).
+  - `PaymentTest` 16 (+4): capture rules in order, cancel/expire return "hold to release", in-flight payments can't be cancelled or expired.
+  - `AuthorizedLifecycleIT` 7: partial manual capture end to end (actor API_KEY), capture without an amount + idempotent replay (one command), capture rules over HTTP (409/422/400/404, expired before the sweeper ran), cancel → void → saga completed, expiry → EXPIRED + void with `previous_status AUTHORIZED`, late approval on DECLINED → discrepancy + void and the inbox drops its duplicate, cancel vs capture race × 10 rounds.
+- Mutations, each caught: *failed void re-sent with the same id* (2 unit tests), *no row lock* (race IT: conflicts had to be retried; before the retry fix, a 500).
+- Full build `./mvnw clean verify`: **1037 tests, 0 failures** (7c: 1012). The first run caught item 7 of §15.2: 7c's `SagaFlowIT` out-of-order test did its job.
+- **E2E** `scripts/e2e/phase-07.sh`, against `make up-lite` + merchant-service + gateway: **46 checks passed**. The 7d part:
+  - partial manual capture (`capture:1` once);
+  - `CAPTURE_NOT_ALLOWED`;
+  - cancel → `void:1` once → saga COMPLETED;
+  - `tok_void_unavailable_once` → `void:1` POSTed once, then `void:2` once → COMPLETED;
+  - expiry → EXPIRED + `void:1`;
+  - **chaos:**
+    - authorization-service `kill -9`ed while the bank held a POST (TX1 committed, TX2 never ran);
+    - 3 more payments confirmed while it was down;
+    - after 7 s, `paystream_saga_overdue = 4`, and still exactly one authorize command per payment;
+    - after a restart, all 4 were CAPTURED 39 s later (mostly Kafka's 45 s session timeout for the killed consumer);
+    - the bank saw each authorize and each capture once;
+    - the crashed POST was resolved `SUCCEEDED via INQUIRY`;
+  - no saga of the run STUCK, no reply dead-lettered.
+- E2E note: on a reused Compose volume, an earlier run's leftovers can end STUCK. Example: replies consumed after the in-memory simulator forgot its authorizations → capture declined → void declined → `void_rejected`. That is the correct, conservative outcome, so the script checks only its own payments.
+- Blueprint §19.2 exit criteria: success, decline, timeout → UNKNOWN → inquiry resolves (E2E); duplicate and out-of-order replies (unit + IT). **All met.**
+
+### 15.4 Known limitations (by design, for later phases)
+
+- No admin endpoint for STUCK sagas or discrepancies: a person uses the runbook and SQL (ops tooling in Phase 15). Alert rules for `paystream.saga.overdue`, `.stuck`, `.discrepancy` and `paystream.consumer.dlt` are wired in Phase 18; Phase 7 only exposes the metrics.
+- The simulator is in memory (P7-10): restarting it forgets every authorization. Persistence and settlement files come with reconciliation in Phase 9, which is also what finds holds that no message ever reported (a NOT_FOUND that was wrong, §2.5).
+- `paystream.saga.overdue` is one gauge, not per step as §2.11 suggested. Splitting it is a one-line change when Phase 18 writes the alerts.
+- One expiry batch is one transaction: if releasing one payment's hold threw (an AUTHORIZED payment without a saga, which only bad data can produce), its whole batch would roll back on every run. Not hardened, because no code path creates such a row.
+- The chaos E2E kills authorization-service only. Killing payment-service mid-reply is covered by the outbox and inbox guarantees (Phase 6 E2E kills it after a commit; the inbox makes the reply handler idempotent) rather than by a Phase 7 script.

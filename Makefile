@@ -55,7 +55,7 @@ run-authorization: ## Run authorization-service against local infra (needs the a
 	./mvnw -B -pl services/authorization-service -am -DskipTests install && \
 	java -jar services/authorization-service/target/authorization-service-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 
-e2e:            ## End-to-end check of the latest phase: the payment saga (starts its own simulator, authorization- and payment-service; make up-lite + merchant + gateway)
+e2e:            ## End-to-end check of the latest phase: the payment saga incl. chaos (starts its own simulator, authorization- and payment-service, kills one; make up-lite + merchant + gateway)
 	bash scripts/e2e/phase-07.sh
 
 e2e-06:         ## End-to-end check of Phase 6 (kills/starts its own payment-service, stops/starts all Kafka brokers and Redis; make up + merchant + gateway)
