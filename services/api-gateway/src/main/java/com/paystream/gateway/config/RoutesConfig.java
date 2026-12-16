@@ -66,7 +66,7 @@ public class RoutesConfig {
                 .route(
                         "payments",
                         r ->
-                                r.path("/v1/payments", "/v1/payments/**")
+                                r.path("/v1/payments", "/v1/payments/**", "/v1/refunds/**")
                                         .metadata(ACCESS, PROTECTED)
                                         .metadata(RATE_LIMIT, "payments")
                                         .uri(payment))
