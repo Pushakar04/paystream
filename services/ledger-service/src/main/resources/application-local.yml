@@ -8,6 +8,8 @@ spring:
     password: ${DB_MIGRATOR_PASSWORD:local-migrator-pw-change-me}
 
 DB_HOST: localhost
+KAFKA_BOOTSTRAP_SERVERS: localhost:9092
+KAFKA_PROVISION_TOPICS: true
 DB_SSL_MODE: PREFERRED
 
 logging:
