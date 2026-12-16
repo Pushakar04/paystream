@@ -553,20 +553,14 @@ class PaymentSagaTest {
             assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.CANCELLED); // unchanged
         }
 
+        /** Unknown: it may have landed, so the same request id again (an inquiry at 7b). */
         @Test
-        void unknownOrUnreachableRetriesTheSameVoidForever() {
+        void anUnknownVoidRetriesTheSameRequestIdForever() {
             Run r = inVoid();
             String key = r.key(AcquirerOperation.VOID);
 
             for (int attempt = 1; attempt <= 10; attempt++) {
-                if (attempt % 2 == 0) {
-                    r.reply(r.unknown(AcquirerOperation.VOID));
-                } else {
-                    r.reply(
-                            r.failed(
-                                    AcquirerOperation.VOID,
-                                    OperationFailureCode.ACQUIRER_UNREACHABLE));
-                }
+                r.reply(r.unknown(AcquirerOperation.VOID));
                 Duration expected = VOID.get(Math.min(attempt - 1, VOID.size() - 1));
                 assertThat(r.s.nextActionAt()).isEqualTo(r.now.plus(expected));
                 var again = (SagaCommand.Void) r.due().command();
@@ -575,6 +569,52 @@ class PaymentSagaTest {
 
             assertThat(r.s.status()).isEqualTo(SagaStatus.RUNNING);
             assertThat(r.s.stepAttempt()).isEqualTo(11);
+        }
+
+        /**
+         * Never sent / never processed: the same request id would only get the same FAILED re-reply
+         * forever (one POST per request id, 7b), so each try is a new operation.
+         */
+        @Test
+        void aVoidThatDidNotHappenIsTriedAgainAsANewOperation() {
+            Run r = inVoid();
+
+            for (int n = 1; n <= 6; n++) {
+                assertThat(r.s.operationKey())
+                        .isEqualTo(
+                                AcquirerRequestIds.of(r.p.publicId(), AcquirerOperation.VOID, n));
+                OperationFailureCode code =
+                        n % 2 == 0
+                                ? OperationFailureCode.NOT_PROCESSED
+                                : OperationFailureCode.ACQUIRER_UNREACHABLE;
+                r.reply(
+                        new OperationFailedV1(
+                                r.p.publicId(), AcquirerOperation.VOID, r.s.operationKey(), code));
+                assertThat(r.s.currentCommandId()).isNull(); // nothing in flight until resent
+                var again = (SagaCommand.Void) r.due().command();
+                assertThat(again.acquirerRequestId())
+                        .isEqualTo(
+                                AcquirerRequestIds.of(
+                                        r.p.publicId(), AcquirerOperation.VOID, n + 1));
+                assertThat(again.authorizationRequestId())
+                        .isEqualTo(r.key(AcquirerOperation.AUTHORIZE));
+            }
+            assertThat(r.s.status()).isEqualTo(SagaStatus.RUNNING);
+
+            r.reply(new VoidSucceededV1(r.p.publicId(), r.s.operationKey(), Via.REQUEST));
+            assertThat(r.s.status()).isEqualTo(SagaStatus.COMPLETED);
+        }
+
+        @Test
+        void aDuplicateOfTheFailedReplyAfterMovingOnIsStale() {
+            Run r = inVoid();
+            String failedCommand = r.last.eventId();
+            var failed =
+                    r.failed(AcquirerOperation.VOID, OperationFailureCode.ACQUIRER_UNREACHABLE);
+            r.reply(failed);
+
+            assertThat(r.replyTo(failedCommand, failed).verdict())
+                    .isEqualTo(Decision.Verdict.STALE);
         }
 
         @Test

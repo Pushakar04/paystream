@@ -92,7 +92,7 @@ public final class PaymentSaga {
         return switch (s.step()) {
             case AUTHORIZE -> afterAuthorize(p, s, data, now);
             case CAPTURE -> afterCapture(p, s, data, now);
-            case VOID -> afterVoid(s, data, now);
+            case VOID -> afterVoid(p, s, data, now);
             case INQUIRE ->
                     s.inquiryOperation() == AcquirerOperation.CAPTURE
                             ? afterCapture(p, s, data, now)
@@ -213,19 +213,41 @@ public final class PaymentSaga {
         return Decision.applied(changes, command);
     }
 
-    /** P7-6: a void is retried until it succeeds; only a refusal needs a person. */
-    private Decision afterVoid(SagaInstance s, EventPayload data, Instant now) {
+    /**
+     * P7-6: a void is retried until it succeeds; only a refusal needs a person.
+     *
+     * <ul>
+     *   <li>Unknown: the void may have landed, so the <b>same</b> request id goes again, and
+     *       authorization-service inquires instead of POSTing (7b: one POST per request id).
+     *   <li>Failed (never sent, never processed): it did not happen, and the same request id would
+     *       only get the same FAILED re-reply forever. The next try is {@code void:n+1}, a fresh
+     *       POST: voiding is idempotent per authorization at the acquirer (§15.2).
+     * </ul>
+     */
+    private Decision afterVoid(Payment p, SagaInstance s, EventPayload data, Instant now) {
         switch (data) {
             case VoidSucceededV1 v -> s.complete(now);
             case OperationFailedV1 f
                     when f.failureCode() == OperationFailureCode.ACQUIRER_REJECTED_REQUEST ->
                     // e.g. already captured: retrying can't help (7b §13.2 item 5)
                     s.stuck(VOID_REJECTED, now);
-            case OperationFailedV1 f -> s.sendAt(now.plus(voidDelay(s)), now);
+            case OperationFailedV1 f -> {
+                int next = attemptOf(s.operationKey()) + 1;
+                s.retryAs(
+                        AcquirerRequestIds.of(p.publicId(), AcquirerOperation.VOID, next),
+                        now.plus(voidDelay(s)),
+                        now);
+            }
             case OperationOutcomeUnknownV1 u -> s.sendAt(now.plus(voidDelay(s)), now);
             default -> throw violation(s, data);
         }
         return Decision.applied(List.of(), null);
+    }
+
+    /** n in {@code <payment>:<operation>:<n>} (P7-2). */
+    static int attemptOf(String acquirerRequestId) {
+        return Integer.parseInt(
+                acquirerRequestId.substring(acquirerRequestId.lastIndexOf(':') + 1));
     }
 
     // --- shared moves --------------------------------------------------------------------------
@@ -262,8 +284,8 @@ public final class PaymentSaga {
     }
 
     /**
-     * One void per payment: always {@code <payment>:void:1}, so every try, and even a second
-     * release of the same hold, is the same operation at the acquirer (idempotent, P7-6).
+     * A void starts as {@code <payment>:void:1}; tries whose outcome is unknown reuse it, a try
+     * that definitively failed moves to {@code void:n+1} (see {@code afterVoid}).
      */
     private SagaCommand beginVoid(Payment p, SagaInstance s, Instant now) {
         String key = AcquirerRequestIds.of(p.publicId(), AcquirerOperation.VOID, 1);

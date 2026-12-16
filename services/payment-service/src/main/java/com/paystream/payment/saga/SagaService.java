@@ -239,6 +239,16 @@ public class SagaService {
             outbox.append(event(change, p, previous, correlationId, causationEventId));
             meters.counter("paystream.payments.transitions", "to", p.getStatus().name())
                     .increment();
+            if (change instanceof PaymentChange.Authorized
+                    || change instanceof PaymentChange.Declined
+                    || change instanceof PaymentChange.Failed) {
+                // §2.11: reported, not alerted; a functional timing, not a benchmark (Phase 15)
+                meters.timer(
+                                "paystream.payment.confirm_to_terminal",
+                                "outcome",
+                                p.getStatus().name())
+                        .record(Duration.between(s.createdAt(), now));
+            }
         }
         sagas.saveAndFlush(s);
         if (d.command() != null) {
