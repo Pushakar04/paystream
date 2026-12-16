@@ -76,7 +76,7 @@ docker compose --project-directory deploy/docker-compose -f deploy/docker-compos
 | http://localhost:8180/actuator/health | api-gateway health (management port, never public) |
 | http://localhost:8081/actuator/health | merchant-service health |
 | http://localhost:8082/actuator/health | payment-service health |
-| http://localhost:8184/actuator/health | ledger-service health (`make run-ledger`; books captures from PR 8b) |
+| http://localhost:8184/actuator/health | ledger-service health (`make run-ledger`). Books captures from Kafka; `GET /v1/balances` goes through the gateway (start ledger-service before checking balances) |
 | http://localhost:3000 | Grafana (admin / `GRAFANA_ADMIN_PASSWORD` from `.env`) → *Paystream / Service Overview* |
 | http://localhost:9090 | Prometheus |
 | http://localhost:8089 | Kafka UI (start with `--profile tools`) |

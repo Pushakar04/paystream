@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design APPROVED (P8-1..12, §11). **8a** merged (#28, §12). **8b** (`payment.captured` consumer, idempotent booking, `ledger.entry_posted`) in review (§13) |
+| **Status** | Design APPROVED (P8-1..12, §11). **8a** merged (#28, §12), **8b** merged (#29, §13). **8c** (`GET /v1/balances`, invariant checker, E2E, learning doc) in review (§14). **Exit criteria met** (§14.3) |
 | **Branch** | `phase/08-ledger` |
 | **Blueprint sections** | §6 (ledger-service), §8.1 (DB rules), §8.3 (`ledger_db`, ledger rules, chart of accounts, hot accounts), §9.1 (`paystream.ledger.events.v1`), §9.4 (blocking retries for the ledger), §11.2 (the saga's LEDGER step), §14 F7 (posting fails after capture), §17 (ledger alerts), §19.2 row 8, ADR-0014 (ledger grants) |
 | **Exit criteria (blueprint §19.2)** | **Property-based test:** random postings always balance. **Duplicate events post once.** |
@@ -354,7 +354,7 @@ Notes:
 ```
 
 - The mode is the calling key's (§2.4). A merchant with no postings gets `"payable": []`.
-- No query parameters in Phase 8. A dashboard user (JWT) gets 403, as for payments; dashboard balances come with the dashboard work.
+- No query parameters in Phase 8. A dashboard user (JWT) gets 403; dashboard balances come with the dashboard work. (*As built:* payment-service lets dashboard users **read** payments; balances are stricter on purpose, until the dashboard work decides which roles may see money.)
 - **Eventually consistent** by design: a capture shows in the balance once the ledger has consumed it (blueprint NFR: ledger lag p99 < 5 s, a target that Phase 15 will measure, not a claim). The response doesn't pretend otherwise.
 
 ### 5.2 Topic
@@ -400,7 +400,9 @@ Keyed by payment, like everything about one payment, so a payment's capture and 
 | `paystream.ledger.fee-rate-bps` | `200` | Platform fee, 0–10,000 |
 | `paystream.ledger.invariants.interval` | `60s` | Checker period |
 | `server.port` / `management.server.port` | `8084` / `8184` | Next free pair |
-| gateway `paystream.gateway.ledger-service-url` | `http://localhost:8084` | Route `/v1/balances` |
+| gateway `paystream.gateway.ledger-service-url` | `LEDGER_SERVICE_URL` (local: `http://localhost:8084`) | Route `GET /v1/balances` |
+| `paystream.ledger.invariants.enabled` | `true` | *As built (8c):* off in ITs, which call the checker directly |
+| gateway rate limit `balances` | 20 burst, 10/s per merchant | *As built (8c):* its own bucket, so polling balances can't use up the `payments` budget. Starting values, not capacity claims |
 
 ---
 
@@ -506,7 +508,7 @@ services/api-gateway: route /v1/balances → ledger-service
 | F8-f | Someone inserts a bad entry as root | invariant gauge > 0 within 60 s | IT |
 | F8-g | ledger-service crashes after commit, before the offset commit | redelivery → inbox no-op | IT (Phase 7 pattern) / E2E kill |
 | F8-h | Two captures of one merchant at the same moment | balance row lock serializes them; both posted; balance exact | IT |
-| F8-i | A merchant's first two payments posted at once (account doesn't exist yet) | unique `code`; the loser's insert fails/deadlocks → transient → retried, finds the account | IT |
+| F8-i | A merchant's first two payments posted at once (account doesn't exist yet) | unique `code`; the loser's insert waits, gets a duplicate key, reads the winner's account with a locking read (*as built, §14.2*) | IT (`LedgerGrantsIT`, deterministic race) |
 | F8-j | Fee rate changed, then an old event replayed from the DLT | posted at the **new** rate (§2.5). Documented limitation | — |
 | F8-k | `payment.captured` for an unsupported currency or a malformed payload | contract validation → DLT | IT |
 
@@ -642,3 +644,62 @@ t2  offset committed; the relay publishes ledger.entry_posted on paystream.ledge
 - No balance API, invariant checker or end-to-end run on the Compose stack yet (8c).
 - The inbox and outbox tables are purged by the libraries' own jobs (`InboxPurgeJob`, 14 d by default; `OutboxPurgeJob`), on by default here as in the other services. The ledger's own tables are never purged: that's the point of a ledger.
 - A DLT'd capture is money not yet booked: the alert is `paystream.consumer.dlt{group=ledger-service}` > 0. Inspecting it follows `docs/runbooks/outbox.md` ("A dead letter appeared"); replaying it is a manual step, still unscripted.
+
+## 14. Implementation notes (PR 8c: balances, invariant checker, E2E)
+
+### 14.1 What was built
+
+| Part | Where | Notes |
+|---|---|---|
+| Balance API | ledger-service `api/BalanceController`, `application/BalanceQuery`, `infrastructure/BalanceStore` | `GET /v1/balances`: API keys only (`Caller.requireApiKey`), mode from the key. One indexed read of the merchant's `merchant_payable` running balances, ordered by currency. Passport security and RFC 9457 errors from the shared starters |
+| Gateway route | `RoutesConfig` route `balances`: `GET /v1/balances` only, PROTECTED, rate limit `balances`; `LEDGER_SERVICE_URL` | Other methods and sub-paths are not routed (404) |
+| Invariant checker | `application/InvariantChecker`, `InvariantSchedule` (every 60 s; `paystream.ledger.invariants.*`), `infrastructure/InvariantQueries` | 3 gauges (§2.10), the offenders logged at ERROR (up to 20 per check), `paystream.ledger.invariants.errors` when a run fails |
+| Scrape targets | `observability/prometheus/prometheus.yml` | ledger-service `:8184` added, and authorization-service `:8183`, which Phase 7 had left out |
+| E2E | `scripts/e2e/phase-08.sh`, `make e2e` (Phase 7's moved to `make e2e-07`) | §14.3 |
+| Learning doc | `docs/learning/phase-08-concepts.md` | §10's topics, plus the two lessons of §14.2 |
+
+### 14.2 Changes from the design, and two bugs the E2E found
+
+1. **Bug (8a): opening an account needed a privilege the service doesn't have.** `AccountStore` used `INSERT … ON DUPLICATE KEY UPDATE id = id`. MySQL checks the **UPDATE** privilege for that clause even when nothing is updated, and `ledger_app` has no UPDATE on `accounts` (§2.7, on purpose). Error 1142 arrives as `BadSqlGrammarException`, which isn't on the retry list, so **the first E2E run dead-lettered every capture** and the balance stayed empty. All 19 ledger ITs of 8a and 8b passed: the 14 Spring ITs connect as the Testcontainers user, which can do anything, and the 5 in `LedgerGrantsIT` do connect as `ledger_app`, but with hand-written SQL, not the service's statements.
+   - Fix: a plain `INSERT`, and the duplicate key is caught. InnoDB rolls back only that statement, as for the journal header (§12.2 item 2).
+   - Test: `LedgerGrantsIT.theServicePostsAsLedgerApp` runs `PostingService` itself as `ledger_app`. Before the fix it failed with exactly the E2E's error.
+   - Recovery, for real: the 5 dead-lettered captures of that run were booked later in the E2E, when the consumer group was rewound. That is the "deploy a fixed ledger, then replay" path of §13.2 item 2.
+2. **Bug (8a): after losing the account-opening race, the loser could read an old snapshot.** The re-read after the collision was a plain `SELECT`. Under REPEATABLE READ it reads the transaction's snapshot, which can predate the winner's commit. The result was "account neither found nor created", a non-transient error, so the capture went to the DLT. F8-i assumed a deadlock and a retry instead.
+   - Fix: the re-read is `SELECT … FOR SHARE`. A locking read sees the latest committed row. In MySQL 8 it needs only SELECT.
+   - Test: `LedgerGrantsIT.twoTransactionsOpeningTheSameAccountAgreeOnOne` makes the race deterministic: B takes its snapshot, A opens the account, B blocks on the unique key, A commits. With a plain read it fails with exactly that error.
+   - `JournalStore.existing()` (the replay-or-conflict check after a duplicate idempotency key) had the same shape. It worked only because no read happens earlier in the posting transaction. It now uses locking reads too, with its own race test (`aReplayRacingTheOriginalIsRecognisedAsADuplicate`).
+3. **The invariant checks run in one read-only REPEATABLE READ transaction.** All three see one snapshot. Otherwise a capture committed between the lines query and the balance query would look like drift: a false page.
+4. **An entry with no lines at all counts as unbalanced.** `SUM()` over no rows is NULL, and `NULL <> 0` is not true, so the "Σ ≠ 0" query alone misses it. `COUNT(lines) < 2` catches it. The first version of the test had only a one-line entry and couldn't tell the difference; the mutation below proved that, and the test now has both.
+5. **Balances have their own rate-limit bucket** (§5.4), and the gateway routes only `GET`.
+
+### 14.3 Evidence
+
+- **Exit criterion 1, "random postings always balance":** 8a, `LedgerPropertyTest` (6,300 generated cases per run). Unchanged.
+- **Exit criterion 2, "duplicate events post once":**
+  - ITs: `PaymentEventsIT` (8b) covers the same event twice and the same capture under a new event id.
+  - New race test: the replay that collides with the original.
+  - **E2E:** the consumer group was rewound to the start of `paystream.payment.events.v1` and the whole topic (289 records) consumed again. This merchant still had 5 entries and the same balance (539,000), and `paystream_ledger_entries_duplicate_total` = 5. Afterwards **each of the 27 CAPTURED payments in the database had exactly one journal entry**.
+- **E2E `scripts/e2e/phase-08.sh` on Compose (up-lite, all 6 processes), 34/34 checks passed** (one laptop run; timings incl. polling, not benchmarks):
+  - `GET /v1/balances`: new merchant → `[]`; dashboard token 403; no credential 401; POST 404;
+  - automatic capture → one entry `receivable DEBIT 125000 = payable CREDIT 122500 + fee CREDIT 2500`, `ledger.entry_posted` published, balance visible 40 ms after CAPTURED was seen;
+  - partial manual capture → 50,000 booked, not the 125,000 authorized; a decline → nothing;
+  - **ledger killed (`kill -9`)**: 3 payments still CAPTURED (the saga doesn't wait, P8-5); `GET /v1/balances` → 503, not a stale number; after a restart all 3 booked within 41 s (mostly Kafka's 45 s session timeout for the dead consumer), one entry each;
+  - invariant gauges 0; 1 paisa added to a balance by hand (as root) → drift gauge 1 within one 2 s interval, the log naming `merchant_payable:mer_…:INR:test`; put back → 0;
+  - no dead letters in that run; ledger outbox drained.
+- ITs: `BalancesIT` 4 (per-currency sums after Kafka captures, empty list, mode and merchant isolation, 403/401), `InvariantCheckerIT` 3 (clean ledger; one-sided **and empty** entries → unbalanced + trial balance per book; hand-edited balance → drift; gauges back to 0 after repair), `LedgerGrantsIT` +3 (the service as `ledger_app`, two races). Gateway: `ApiKeyGatewayIT` +1 (route, passport, GET only).
+- **Mutations, each caught:**
+  1. the balance query ignores the mode → `BalancesIT` (a live key saw test money);
+  2. no line-count check → `InvariantCheckerIT` (after the test was fixed, §14.2 item 4; the first run of this mutation **survived**);
+  3. drift query ignores the lines → all 3 checker tests;
+  4. plain re-read after the account collision → the account race test;
+  5. plain reads in `existing()` → the replay race test.
+- ledger-service: 36 unit + 29 IT. **Full build** `./mvnw clean verify`: **1119 tests, 0 failures** (8b: 1108, +11).
+
+### 14.4 Known limitations (carried to later phases)
+
+- The invariant checker scans everything every 60 s. Fine at this size; a large ledger would check incrementally from a watermark (Phase 15 measures it).
+- Gauges and logs exist, but **no alert rule fires on them yet**. Alert rules (blueprint §17) come with Phase 18 ("final dashboards, alerts"). Until then the gauges are visible in Prometheus only.
+- Replaying the DLT is a manual step (the E2E rewound the whole consumer group, which is safe only because of the two duplicate locks).
+- The fee rate is read at posting time (§2.5, F8-j): a replay after a rate change books the new rate.
+- `GET /v1/balances` shows only what the platform owes merchants. Payouts, refunds and settlement (and with them `available` vs `pending`) come with the phases that move that money.
+

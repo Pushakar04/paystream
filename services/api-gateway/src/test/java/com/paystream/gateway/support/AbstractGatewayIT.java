@@ -40,6 +40,7 @@ public abstract class AbstractGatewayIT {
     static void stubUrl(DynamicPropertyRegistry registry) {
         registry.add("paystream.gateway.merchant-service-url", STUB::url);
         registry.add("paystream.gateway.payment-service-url", STUB::url);
+        registry.add("paystream.gateway.ledger-service-url", STUB::url);
     }
 
     protected final HttpClient http = HttpClient.newHttpClient();

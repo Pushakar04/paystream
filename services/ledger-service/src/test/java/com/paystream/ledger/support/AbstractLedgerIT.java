@@ -11,6 +11,11 @@ import com.paystream.events.payment.PaymentStatus;
 import com.paystream.ledger.messaging.LedgerTopics;
 import com.paystream.test.containers.KafkaContainerConfig;
 import com.paystream.test.containers.MySqlContainerConfig;
+import com.paystream.test.passport.TestPassports;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -35,18 +40,24 @@ import org.junit.jupiter.api.AfterAll;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.kafka.KafkaContainer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The whole service against MySQL and Kafka, consumer and outbox relay running as in production.
- * Tests play payment-service: they publish payment events and read what the ledger booked and
- * announced. One context (and one pair of containers) for every ledger IT.
+ * The whole service against MySQL and Kafka, consumer and outbox relay running as in production,
+ * HTTP on a random port with gateway passports from {@link TestPassports}. Tests play
+ * payment-service and the gateway: they publish payment events, call the API, and read what the
+ * ledger booked and announced. One context (and one pair of containers) for every ledger IT.
  */
-@SpringBootTest
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import({
     MySqlContainerConfig.class,
     KafkaContainerConfig.class,
@@ -56,11 +67,19 @@ import org.testcontainers.kafka.KafkaContainer;
 public abstract class AbstractLedgerIT {
 
     protected static final EventCodec CODEC = new EventCodec();
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final HttpClient HTTP = HttpClient.newHttpClient();
 
     @Autowired protected KafkaContainer kafka;
+    @LocalServerPort protected int port;
     @Autowired protected JdbcTemplate jdbc;
 
     private static KafkaProducer<String, byte[]> producer;
+
+    @DynamicPropertySource
+    static void passportKey(DynamicPropertyRegistry registry) {
+        registry.add("paystream.security.passport.public-jwk", TestPassports::publicJwkJson);
+    }
 
     /** In production payment-service provisions it; here the test is the producer. */
     @TestConfiguration(proxyBeanMethods = false)
@@ -82,10 +101,15 @@ public abstract class AbstractLedgerIT {
 
     /** {@code payment.captured} as payment-service writes it (aggregate version 4). */
     protected static EventEnvelope captured(String merchant, String payment, long amount) {
+        return captured(merchant, payment, amount, "INR");
+    }
+
+    protected static EventEnvelope captured(
+            String merchant, String payment, long amount, String currency) {
         Instant now = Instant.now();
         return EventEnvelope.builder(
                         new PaymentCapturedV1(
-                                payment, PaymentStatus.CAPTURED, amount, "INR", amount, now))
+                                payment, PaymentStatus.CAPTURED, amount, currency, amount, now))
                 .aggregateVersion(4)
                 .merchantId(merchant)
                 .livemode(false)
@@ -107,6 +131,24 @@ public abstract class AbstractLedgerIT {
             throw new IllegalStateException(e);
         }
     }
+
+    /** GET with a passport (or none); the body parsed when there is one. */
+    protected Response get(String path, String passport) {
+        HttpRequest.Builder b =
+                HttpRequest.newBuilder(URI.create("http://localhost:" + port + path));
+        if (passport != null) {
+            b.header("Authorization", "Bearer " + passport);
+        }
+        try {
+            HttpResponse<String> r = HTTP.send(b.build(), HttpResponse.BodyHandlers.ofString());
+            return new Response(
+                    r.statusCode(), r.body().isBlank() ? null : JSON.readTree(r.body()));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public record Response(int status, JsonNode body) {}
 
     protected int entriesFor(String payment) {
         return jdbc.queryForObject(

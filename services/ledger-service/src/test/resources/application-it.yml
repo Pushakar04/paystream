@@ -16,3 +16,6 @@ paystream:
     consumer:
       retry-initial: 50ms
       retry-max: 200ms
+    invariants:
+      enabled: false      # InvariantCheckerIT calls the checker directly
+  # security.passport.public-jwk is set per run by AbstractLedgerIT (@DynamicPropertySource)

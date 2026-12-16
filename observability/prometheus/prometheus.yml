@@ -17,3 +17,5 @@ scrape_configs:
           - host.docker.internal:8081   # merchant-service
           - host.docker.internal:8082   # payment-service
           - host.docker.internal:8180   # api-gateway (management port; 8080 serves only the public API)
+          - host.docker.internal:8183   # authorization-service (management port)
+          - host.docker.internal:8184   # ledger-service (management port): invariant gauges, consumer DLT

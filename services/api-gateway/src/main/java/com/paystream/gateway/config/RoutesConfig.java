@@ -30,6 +30,7 @@ public class RoutesConfig {
     RouteLocator routes(RouteLocatorBuilder builder, GatewayProperties properties) {
         String merchant = properties.merchantServiceUrl().toString();
         String payment = properties.paymentServiceUrl().toString();
+        String ledger = properties.ledgerServiceUrl().toString();
         return builder.routes()
                 .route(
                         "merchant-register",
@@ -69,6 +70,15 @@ public class RoutesConfig {
                                         .metadata(ACCESS, PROTECTED)
                                         .metadata(RATE_LIMIT, "payments")
                                         .uri(payment))
+                .route(
+                        "balances", // read-only; its own bucket, so polling can't eat payments'
+                        r ->
+                                r.path("/v1/balances")
+                                        .and()
+                                        .method(HttpMethod.GET)
+                                        .metadata(ACCESS, PROTECTED)
+                                        .metadata(RATE_LIMIT, "balances")
+                                        .uri(ledger))
                 .build();
     }
 }
