@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design **proposed**, awaiting approval (decisions P8-1..12, §11) |
+| **Status** | Design APPROVED (P8-1..12, §11). **8a** (ledger-service, schema, grants, posting engine) in review (§12) |
 | **Branch** | `phase/08-ledger` |
 | **Blueprint sections** | §6 (ledger-service), §8.1 (DB rules), §8.3 (`ledger_db`, ledger rules, chart of accounts, hot accounts), §9.1 (`paystream.ledger.events.v1`), §9.4 (blocking retries for the ledger), §11.2 (the saga's LEDGER step), §14 F7 (posting fails after capture), §17 (ledger alerts), §19.2 row 8, ADR-0014 (ledger grants) |
 | **Exit criteria (blueprint §19.2)** | **Property-based test:** random postings always balance. **Duplicate events post once.** |
@@ -230,7 +230,7 @@ Each failure is also logged with the ids. At portfolio scale a full scan every 6
 | Same event delivered twice | consumer crash after commit, before the Kafka offset commit | **inbox** (`processed_events`, Phase 7 library), first |
 | Same business fact, different event | an operator republishes `payment.captured` with a new `event_id`; a future bug publishes it twice | **`journal_entries.idempotency_key` UNIQUE** = `payment_capture:<payment_id>` (one capture per payment, P7-12) |
 
-The second lock is why the key is derived from the **business fact**, not the message. The inbox alone would post the republished event a second time.
+The second lock is why the key is derived from the **business fact**, not the message. The inbox alone would post the republished event a second time. (As built: the same key with **different numbers** is a conflict, not a duplicate; see §12.2 item 3.)
 
 ### 2.12 Consumer failure policy and ordering
 
@@ -442,6 +442,8 @@ t2  evt_9 payment.captured pay_A   → inbox: new; INSERT journal_entries hits u
 
 Why the rollback and a second transaction: after a constraint violation the first transaction is unusable. The inbox row for evt_9 is written again in a new one, so evt_9 isn't re-examined forever.
 
+> **As built (8a, §12.2 items 2–3):** no second transaction is needed: InnoDB rolls back only the failed `INSERT`, so the inbox row stays in the same transaction. And a key collision counts as a duplicate only if currency, mode, merchant and amount match. Otherwise it's a `ConflictingFactException`, which goes to the DLT.
+
 ### 6.3 Ledger down for 10 minutes (blueprint §14 F7)
 
 ```
@@ -514,7 +516,7 @@ Double-entry and why Σdebit = Σcredit makes money conservation checkable · no
 
 ---
 
-## 11. Decisions (proposed)
+## 11. Decisions (approved)
 
 | # | Decision | Recommendation |
 |---|---|---|
@@ -530,3 +532,61 @@ Double-entry and why Σdebit = Σcredit makes money conservation checkable · no
 | **P8-10** | Duplicates: inbox **and** `idempotency_key = payment_capture:<payment_id>` UNIQUE | **Yes** (§2.11) |
 | **P8-11** | API: `GET /v1/balances` only (API keys, caller's mode). Balance-transaction listing → Phase 12; admin invariants endpoint → metrics + logs now, endpoint with ops tooling | **Yes** (§5.1) |
 | **P8-12** | PR split: **8a** service + schema + grants + posting engine + property tests · **8b** consumer + idempotent posting + `ledger.entry_posted` · **8c** balances API + gateway route + invariant checker + E2E + learning doc | **Yes** |
+
+---
+
+## 12. Implementation notes (PR 8a: ledger-service, schema, grants, posting engine)
+
+### 12.1 What was built
+
+| Part | Where | Notes |
+|---|---|---|
+| Module | `services/ledger-service` (:8084, management :8184), `make run-ledger` | No Kafka yet: nothing posts in a running system until 8b's consumer |
+| Domain (pure) | `domain/`: `AccountType` (chart, normal side, running balance or not), `AccountKey` (code incl. mode), `Line`, `JournalEntry`, `FeeSchedule`, `CaptureFact`, `PostingRules` | `JournalEntry` can't be constructed unbalanced, with < 2 lines, mixed currency or mode, or crediting another merchant. Sums use `addExact`: an overflow fails instead of wrapping into a "balanced" entry |
+| Fee | `FeeSchedule.feeOn`: `q × bps + round_half_up(r × bps / 10,000)` with `amount = q × 10,000 + r` | Exact half-up without the intermediate product, so no amount up to `Long.MAX_VALUE` overflows |
+| Schema | `V1__ledger.sql` | As §4, plus CHECKs on `owner_type` and `normal_balance` values |
+| Posting | `PostingService.post` (one transaction), `AccountStore`, `JournalStore` (JDBC) | Header first (duplicate → no-op, nothing else locked), accounts opened in code order, lines batched, balances moved in id order with `balance = balance + ?` |
+| Grants | `deploy/docker-compose/mysql/init/02-ledger-grants.sql`, `make db-grants` | §2.7 option A; ADR-0014 updated |
+| Property tests | `LedgerPropertyTest` (jqwik 1.10.2) | Exit criterion, §12.3 |
+
+### 12.2 Changes from the design (and why)
+
+1. **JDBC, not JPA.** §3 planned JPA entities with `@Immutable` for accounts and entries. An append-only ledger has no entity state to track: every write is one known `INSERT` (or the atomic balance `UPDATE`), and plain SQL makes it obvious that nothing else is issued, which is exactly what the grants enforce. No Hibernate in this service.
+2. **A duplicate doesn't need a second transaction.** §6.2 said the duplicate's transaction rolls back and a fresh one records the inbox row. In InnoDB a duplicate-key error rolls back only the failed **statement**, so the transaction (and, in 8b, its inbox row) stays usable. That's MySQL behaviour (PostgreSQL would abort the whole transaction) and is noted in `JournalStore.insertHeader`.
+3. **Same key, different numbers = conflict, not replay (design gap).** §2.11 treated every idempotency-key collision as a duplicate to ignore. But "capture of pay_A for ₹500" arriving after "capture of pay_A for ₹600" was booked is not a replay: one of the two messages is wrong. `PostingService` compares currency, mode, merchant and amount with the booked entry. Equal → `DUPLICATE`. Different → `ConflictingFactException`, which is not transient, so 8b dead-letters it (P1). It's the same idea as Phase 4's request fingerprint (same key, different body → 422).
+4. **The ledger checks the currency's shape, not a list.** payment-service decides which currencies are allowed. The ledger books whatever was captured, so it doesn't keep a second list that could drift.
+5. **`jrn_` prefix and `ledger.entry_posted` move to 8b**, with the event that needs them. No contract changes in 8a.
+6. **MySQL CHECK violations aren't translated by Spring.** Error 3819 arrives as `UncategorizedSQLException`, not `DataIntegrityViolationException`. That matters for 8b's consumer: only an allow-list of transient errors is retried, so this one correctly goes to the DLT. `PostingIT` pins it.
+7. **A property test that didn't run.** The first property class, `LedgerProperties`, compiled, and jqwik was on the classpath, but Surefire only runs classes named `*Test`/`*Tests`. The build was green with the exit criterion untested. Renamed to `LedgerPropertyTest`; the evidence below counts its 5 properties.
+
+### 12.3 Evidence
+
+- **Exit criterion 1, "random postings always balance":** `LedgerPropertyTest`, 5 properties, **6,300 generated cases** per run:
+  - every capture (amount 1 to 2^53−1, 5 currencies, both modes, fee 0–10,000 bps) gives an entry with Σdebit = Σcredit = amount, every line > 0, fee ≤ amount, the line count right and the merchant credited exactly amount − fee;
+  - the fee is the exact value rounded half up: the error is within (−½, +½] of a minor unit, checked with BigInteger;
+  - a bigger amount never has a smaller fee;
+  - a random history of up to 200 captures: trial balance per (currency, mode), the accounting equation (receivable = payables + fee revenue), and running balances = signed sums of lines;
+  - the `JournalEntry` constructor accepts **exactly** the balanced sets of 2+ lines.
+- **Exit criterion 2, "duplicate events post once":** the idempotency-key half is `PostingIT.theSameCaptureFromAnotherEventIsBookedOnce` (new event id, same payment → one entry, counted). The inbox half (same event twice) comes with 8b's consumer.
+- Unit: `JournalEntryTest` 10, `PostingRulesTest` 14 (incl. the §2.5 rounding table and `Long.MAX_VALUE`).
+- `PostingIT` 7, real MySQL:
+  - one entry with three lines and a balance;
+  - replay vs conflict;
+  - test and live accounts kept apart;
+  - **40 concurrent captures of one merchant on 8 threads, in a new currency**: balance exact, version 40, each account opened once (0 transient lock failures needed a retry in the recorded run);
+  - a seeded random history of 200 postings, checked by SQL: no unbalanced entry, trial balance per (currency, mode), no balance drift, no platform balance rows;
+  - CHECK constraints and FK refuse a bad line.
+- `LedgerGrantsIT` 5, against the real init scripts: append works; UPDATE/DELETE on history, DDL and other schemas are refused (1142/1044); balances can change; re-running the grants is a no-op.
+- **Mutations, each caught:**
+  1. Balance check removed from `JournalEntry` → property fails; jqwik **shrinks** to two 1-paisa debits, the smallest unbalanced entry.
+  2. `REVOKE` removed from the grants → 2 grants tests fail.
+  3. Balance as read-modify-write (`SELECT`, then `SET balance = ?`) → the concurrent test expected 803,600 and got **319,480**: 60% of the money lost to overwritten updates.
+- **Full build** `./mvnw clean verify`: **1078 tests, 0 failures** (7d: 1037, +41).
+- **On the Compose stack:** `make db-grants` on a pre-Phase-8 volume changed `SHOW GRANTS FOR ledger_app` from `SELECT, INSERT, UPDATE, DELETE ON ledger_db.*` to `SELECT, INSERT` plus the four table grants. `make run-ledger` then gave health UP; Flyway history shows V1 installed by `ledger_migrator`; `DELETE FROM ledger_lines` as `ledger_app` → ERROR 1142.
+
+### 12.4 Known limitations (by design, for later PRs)
+
+- Nothing posts in a running system yet: the `payment.captured` consumer is 8b.
+- Each posting looks its accounts up by code (one indexed SELECT each). An in-memory cache must fill only **after commit**, or a rolled-back account would be cached. Not worth it before Phase 15 measures it.
+- The fee rate is read at posting time (§2.5, F8-j).
+- The account-opening race is handled by the unique key and a retry of transient lock failures. In the recorded run no retry was needed; the retry path itself is the consumer's (8b).
