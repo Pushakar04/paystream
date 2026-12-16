@@ -29,3 +29,6 @@ terraform.tfvars
 *.log
 logs/
 load-tests/k6/results/raw/
+
+# jqwik property-test failure database (local only)
+.jqwik-database

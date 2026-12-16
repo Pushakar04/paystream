@@ -21,7 +21,7 @@ For every service `<svc>`:
 
 Neither user has rights on any other service's schema. Isolation between services is **enforced by MySQL grants**, not only by convention.
 
-The ledger goes further in Phase 8: `ledger_app` gets only `SELECT, INSERT` on journal tables (immutability enforced by the database).
+The ledger goes further in Phase 8: `ledger_app` gets only `SELECT, INSERT` on journal tables (immutability enforced by the database). Mechanism (Phase 8 §2.7, P8-7): `deploy/docker-compose/mysql/init/02-ledger-grants.sql` revokes `UPDATE, DELETE` on `ledger_db.*` and grants them back on the four mutable tables only (`account_balances`, outbox, outbox lease, inbox). Those table-level grants include `CREATE`, because MySQL accepts a grant on a not-yet-existing table only with `CREATE`, and the init script runs before Flyway. Existing volumes: `make db-grants`.
 
 ## Alternatives considered
 
@@ -43,3 +43,5 @@ The migrator credentials are still loaded by the app at startup (portfolio deplo
 ## Verification
 
 Phase 1 evidence: `merchant_app` gets ERROR 1142 on `CREATE TABLE` and ERROR 1044 on `payment_db`; `flyway_schema_history.installed_by = merchant_migrator`.
+
+Phase 8 evidence (`LedgerGrantsIT`, against the real init scripts): `ledger_app` can INSERT into all ledger tables; gets ERROR 1142 on UPDATE/DELETE of `journal_entries`, `ledger_lines` and `accounts`, on `CREATE TABLE`, `DROP TABLE` and `ALTER TABLE … DROP CHECK`; ERROR 1044 on `USE payment_db`; can UPDATE `account_balances`. Re-running the grants file leaves `SHOW GRANTS` unchanged. Mutation (no `REVOKE`): 2 tests fail.

@@ -1,0 +1,16 @@
+# Profile "local": run against the Docker Compose infrastructure. LOCAL-ONLY credentials matching
+# deploy/docker-compose/.env.example; they protect nothing but your laptop.
+
+spring:
+  datasource:
+    password: ${DB_APP_PASSWORD:local-app-pw-change-me}
+  flyway:
+    password: ${DB_MIGRATOR_PASSWORD:local-migrator-pw-change-me}
+
+DB_HOST: localhost
+DB_SSL_MODE: PREFERRED
+
+logging:
+  structured:
+    format:
+      console: ""

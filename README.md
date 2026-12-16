@@ -29,6 +29,10 @@ cp deploy/docker-compose/.env.example deploy/docker-compose/.env
 ```bash
 make up          # infra with 3 Kafka brokers; or `make up-lite` for 1 broker
 ```
+**MySQL volume created before Phase 8?** The ledger's append-only grants are set when the volume is first created. Apply them once to an existing volume (idempotent):
+```bash
+make db-grants
+```
 ```bash
 make build       # format check + all tests (Testcontainers needs Docker)
 ```
@@ -72,6 +76,7 @@ docker compose --project-directory deploy/docker-compose -f deploy/docker-compos
 | http://localhost:8180/actuator/health | api-gateway health (management port, never public) |
 | http://localhost:8081/actuator/health | merchant-service health |
 | http://localhost:8082/actuator/health | payment-service health |
+| http://localhost:8184/actuator/health | ledger-service health (`make run-ledger`; books captures from PR 8b) |
 | http://localhost:3000 | Grafana (admin / `GRAFANA_ADMIN_PASSWORD` from `.env`) → *Paystream / Service Overview* |
 | http://localhost:9090 | Prometheus |
 | http://localhost:8089 | Kafka UI (start with `--profile tools`) |
