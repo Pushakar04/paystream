@@ -1,0 +1,534 @@
+# Phase 9: Refunds & reconciliation
+
+| | |
+|---|---|
+| **Status** | Design **FOR APPROVAL** (decisions P9-1..14, §11). No code yet |
+| **Branch** | `phase/09-refunds-recon` |
+| **Blueprint sections** | §2.1 FR-6 (refunds), FR-11 (reconciliation); §2.4 F5 (unknown outcomes); §7.2 (refund endpoints, admin reconciliation); §8.2 (`refunds`, `chk_pay_refunded`); §8.4 (`recon_db`); §9.1/§9.3 (refund events, `reconciliation.events`); §11.1 (refund state machine); §12.4 (timeout → reconciliation), §12.5 (partial refund); §19.2 row 9 |
+| **Exit criteria (blueprint §19.2)** | **Concurrent partial refunds never exceed the captured amount.** **An UNKNOWN outcome is resolved automatically from the acquirer's file.** |
+| **Planned PRs** | **9a** refund API, refund aggregate, reservation under the payment lock · **9b** refunds at the bank: contracts, authorization-service, simulator `/refund`, refund processor, ledger refund entries · **9c** simulator activity files + persistence, **reconciliation-service**: ingestion, projections, three-way match, discrepancies · **9d** UNKNOWN resolution from the file, E2E, learning doc (P9-14) |
+| **Headline challenges** | (1) A real **settlement file lists money that settled, not authorizations**: it can't prove an authorization never happened (§2.8). (2) A refund is **not a second saga**: it is one acquirer operation and needs a small state machine, not a generalized `saga_instances` (§2.3). (3) An operation at 23:59:59 can land in **the next day's file**: "not in the file" means nothing until D+1 is in (§2.10). (4) The fee isn't returned, so a refund can drive the **merchant's balance negative** (§2.6). (5) The blueprint's `/admin/v1` API needs a platform-admin identity that **doesn't exist yet** (§2.12) |
+
+---
+
+## 1. Business problem
+
+Two things can't be done on Paystream today.
+
+**A merchant can't give money back.** Acme Shoes sold a ₹1,250 pair of shoes; the customer returns them.
+
+```
+t0  pay_A CAPTURED ₹1,250                Acme's balance ₹1,225 (after the 2 % fee)
+t1  Acme: "refund ₹400" (one shoe was damaged)
+t2  ??? there is no refund endpoint. Acme refunds by hand at its bank, outside Paystream:
+    the payer's statement, our books and the acquirer's books now disagree forever
+```
+
+Refunds are also where money safety gets hard: two support agents clicking "refund ₹1,000" at the same moment on a ₹1,250 payment must not refund ₹2,000.
+
+**Nobody checks our records against the bank's.** Phase 7 resolves an unknown outcome by asking the bank (inquiry). When the bank's status endpoint is down for longer than the inquiry budget (~5 min), the saga goes **STUCK** and stays stuck: a payment that may have been charged sits in `OUTCOME_UNKNOWN` until a person looks. Phase 8 books every capture, but if a capture event were lost, or the bank captured something we think failed, **nothing would notice**.
+
+Every acquirer sends a **daily file** listing what it actually processed. Reconciliation compares three views of the same money and explains every difference:
+
+```
+                our payments  (payment-service: "pay_A captured ₹1,250, refunded ₹400")
+                   ↕
+                our books     (ledger: capture entry ₹1,250, refund entry ₹400)
+                   ↕
+                the bank      (file: pay_A:capture:1 ₹1,250 SETTLED, pay_A:refund:1 ₹400 SETTLED)
+```
+
+### 1.1 What Phase 9 delivers
+
+| In | Out (later phase) |
+|---|---|
+| `POST /v1/payments/{id}/refunds` (full or partial, several per payment), `GET /v1/refunds/{id}` | Refunds of payments older than N days, refund reasons that drive rules (not needed yet) |
+| Over-refund safety under concurrency (**exit criterion**), enforced by the domain, a row lock and a CHECK | |
+| Refunds at the bank: send, unknown outcome, inquiry, STUCK | Refund webhooks (Phase 10 consumes `refund.*`) |
+| Ledger refund entries (merchant payable ↓, acquirer receivable ↓) | Settlement entries (cash received from the acquirer, acquirer fees): §2.11 |
+| Simulator: `/refund`, a **daily activity file**, persistence through that file | Real file transport (S3, SFTP): Phase 17 |
+| **reconciliation-service**: file ingestion (once per file), three-way match, discrepancies, metrics | A discrepancy UI; an admin API with platform-admin auth (Phase 13) |
+| **UNKNOWN resolved from the file** (**exit criterion**) for authorize, capture, void and refund | Merchant-visible "disputes"/chargebacks (not in the roadmap) |
+
+---
+
+## 2. System design
+
+### 2.1 The picture
+
+```mermaid
+flowchart LR
+    M[merchant] -->|"POST /v1/payments/pay_A/refunds"| GW[api-gateway]
+    GW --> PS
+    subgraph payment-service
+        PS["RefundService<br/>reserve under payment lock"]
+        RP["RefundProcessor<br/>send / await / inquire"]
+        PDB[(payment_db<br/>payments, refunds)]
+    end
+    PS --> PDB
+    RP --> PDB
+    PDB -->|"outbox: authorization.refund_payment"| K[(Kafka)]
+    K --> AZ["authorization-service<br/>POST /refund"]
+    AZ <-->|"/refund, /status"| SIM["acquirer-simulator<br/>activity file per day"]
+    AZ -->|"refund_succeeded / operation_failed / outcome_unknown"| K
+    K --> RP
+    PDB -->|"refund.succeeded"| K
+    K --> L[ledger-service<br/>refund entry]
+    SIM -->|"activity-YYYY-MM-DD.csv<br/>(shared directory)"| R
+    subgraph reconciliation-service ["reconciliation-service (new, :8085)"]
+        R["FileIngestor<br/>sha256 once"]
+        MA["Matcher<br/>three-way"]
+        RDB[(recon_db)]
+    end
+    K -->|"authorization replies,<br/>payment events, ledger events"| MA
+    R --> RDB
+    MA --> RDB
+    MA -->|"reconciliation.outcome_resolved<br/>reconciliation.discrepancy_detected"| K
+    K -->|"outcome_resolved"| RP
+    K -->|"outcome_resolved"| SAGA["PaymentSaga (Phase 7)"]
+```
+
+Two halves, deliberately independent:
+
+- **Refunds** extend what exists: payment-service owns the refund (same database as the payment it reduces), authorization-service talks to the bank, the ledger books it.
+- **Reconciliation** is a new reader of everything plus the bank's file. Its only *write* to the rest of the system is an event: "the bank says this operation succeeded / didn't happen", which payment-service applies like an inquiry answer.
+
+### 2.2 The refund aggregate and over-refund safety (exit criterion)
+
+A payment can have several refunds. The rule is **Σ succeeded + Σ pending ≤ captured**: a refund that's still at the bank already "uses" its amount, otherwise two in-flight refunds could each see the full amount available.
+
+```
+t0  pay_A captured 125,000; refunded 0; pending 0
+t1  agent 1: POST refunds 100,000 ┐ both arrive at once
+t1  agent 2: POST refunds 100,000 ┘
+t2  agent 1's transaction: SELECT … FOR UPDATE pay_A  → gets the lock
+      available = 125,000 − 0 − 0 = 125,000 ≥ 100,000 → insert re_1 PENDING, pending = 100,000, commit
+t3  agent 2's transaction: was waiting on the lock; now reads pending = 100,000
+      available = 125,000 − 0 − 100,000 = 25,000 < 100,000 → 422 REFUND_EXCEEDS_AVAILABLE
+```
+
+Three layers, like the ledger's:
+
+1. **Domain**: `Payment.reserveRefund(amount)` refuses more than `captured − refunded − pending`.
+2. **Row lock**: refunds take `SELECT … FOR UPDATE` on the payment, the pattern 7d uses for capture vs cancel (it found that optimistic locking plus a second write deadlocked; phase-07 §14). Refunds of one payment queue behind each other; refunds of different payments don't interact.
+3. **Database**: a new column `payments.amount_refund_pending` and `CHECK (amount_refunded + amount_refund_pending <= amount_captured)`. Even a bug that skipped the domain check can't commit an over-refund.
+
+The blueprint's alternative is optimistic locking (`version`) with a retry. Same safety, but contention turns into retries in application code; the row lock makes the second request simply wait ~ms. **Recommendation: row lock** (P9-2).
+
+When a refund ends:
+
+| Outcome | `amount_refund_pending` | `amount_refunded` | payment status |
+|---|---|---|---|
+| SUCCEEDED | − amount | + amount | `PARTIALLY_REFUNDED`, or `REFUNDED` when refunded = captured |
+| FAILED (bank said no, or never processed) | − amount | — | unchanged |
+
+The payment status changes **only when money moved**. A pending refund doesn't make a payment "partially refunded".
+
+### 2.3 Challenge: a refund is not a second saga
+
+The blueprint says "saga_type REFUND" (phase-07 §4 left room for it). But look at what a refund needs:
+
+- one operation at the bank (`refund`), no next step, no compensation (a refund is itself after the pivot: it can only be retried or resolved, never undone);
+- the same unknown-outcome handling as any operation: await, inquire with backoff, STUCK.
+
+`saga_instances` is shaped for the payment's multi-step flow (`capture_attempt`, `capture_amount`, `inquiry_operation`, `id = payment id` with a foreign key to `payments`). Generalizing it for a one-step process would weaken its constraints for no gain.
+
+**Proposal (P9-3):** the `refunds` row carries its own processing state (`next_action`, `next_action_at`, `step_attempt`, `current_command_id`), driven by a **pure decision function** `RefundProcess` (the PaymentSaga pattern: `(refund, reply, now) → (change, command)`), and a `RefundScheduler` that claims due refunds with `FOR UPDATE SKIP LOCKED` (the SagaScheduler pattern). Replies arrive on the existing reply topic and listener; it dispatches on the reply's operation: `refund` → `RefundService`, everything else → `SagaService`. One inbox, one consumer group.
+
+```
+PENDING ──send──▶ AWAITING ──refund_succeeded──▶ SUCCEEDED
+                     │ ──operation_failed──────▶ FAILED
+                     └─unknown─▶ INQUIRING (2 s, 10 s, 60 s, 5 min) ──found──▶ SUCCEEDED | FAILED
+                                    └─budget spent─▶ STUCK ──reconciliation (§2.9)──▶ SUCCEEDED | FAILED
+```
+
+Public API status stays simple: `pending | succeeded | failed`. AWAITING, INQUIRING and STUCK are all `pending` to the merchant: they can't act on the difference, and STUCK is our problem, not theirs.
+
+### 2.4 Naming a refund at the bank
+
+Phase 7's acquirer request id is `<payment_id>:<operation>:<attempt>`, and every reply and inquiry relies on its shape. A refund gets **`pay_A:refund:<n>`, where n is the refund's sequence number within its payment** (1st refund of pay_A = `pay_A:refund:1`), assigned under the payment lock (`payments.refund_count + 1`).
+
+- It fits the released pattern `^([^:]+):([a-z]+):([1-9][0-9]{0,8})$`: no contract change to the id.
+- It is stable for the refund's whole life: a resent command and every inquiry use it, so the bank can never refund twice (the P7-2 rule).
+- A refund that FAILED is never retried with a new number: the merchant creates a **new refund** (new id, new n). That's also what Stripe-style APIs do, and it keeps "one refund = one bank operation".
+
+### 2.5 Refunds at the bank (authorization-service, simulator)
+
+authorization-service gains one operation, the same way it does capture: `authorization.refund_payment` command → attempt row (`operation = REFUND`) → `POST /refund {request_id, capture_request_id, amount, currency}` → reply. Failures and unknown outcomes reuse the generic replies (`operation_failed`, `operation_outcome_unknown`), whose `operation` enum grows by `refund` in a new schema revision (open enums, P5-3). Inquiry works unchanged: `/status/{request_id}`.
+
+The simulator enforces its own rule: **Σ refunds ≤ captured per capture**. If our reservation ever failed, the bank would still refuse (`refund_exceeds_captured`): defence in depth, and a test of it. New token behaviours, keyed by the *payment's* token (as capture's are): `tok_refund_declined`, `tok_refund_timeout` (processed, 504: inquiry finds it).
+
+### 2.6 Ledger: a refund entry, and the fee
+
+```
+Refund re_1 of pay_A, ₹400:
+  merchant_payable:mer_A:INR:test     DEBIT   400.00   we owe Acme ₹400 less
+  acquirer_receivable:INR:test        CREDIT  400.00   the bank owes us ₹400 less (it paid the payer back)
+```
+
+Idempotency key `payment_refund:<re_id>`; source event `refund.succeeded`, on the payment topic keyed by the payment, so the ledger sees it **after** the capture (same partition, blocking retries, phase-08 §2.12).
+
+**The fee is not returned** (blueprint §8.3; most PSPs keep it). On a full refund Acme loses the ₹25 fee. Consequence: if Acme had already been paid out, or refunds more than it has earned since, **its payable goes negative**: Acme owes Paystream. The ledger must allow that (the refund already happened at the bank; refusing to book it would just hide money). `GET /v1/balances` will then show a negative amount, which is the truth. Refusing refunds when the balance is too low is a risk-policy decision for a later phase, not a bookkeeping rule. (P9-6)
+
+### 2.7 Simulator: one activity file per day, which is also its memory
+
+The simulator is in memory (P7-10): a restart forgets every authorization, and Phase 7 deferred persistence to "with the settlement files". One mechanism does both:
+
+- every operation the simulator **records** is appended, at that moment, to `activity-<YYYY-MM-DD>.csv.part` (UTC business date) in a configured directory;
+- at day close (or on demand: `POST /_sim/files/close?date=…`, for tests), the file gets a **trailer** (`TRAILER,<record count>,<sum of amounts>`) and is renamed to `activity-<date>.csv`: the rename is atomic, so a reader never sees half a file;
+- on startup, the simulator **rebuilds its state** by reading its files back.
+
+```
+request_id,operation,status,amount,currency,acquirer_reference,processed_at
+pay_01J…:authorize:1,authorize,APPROVED,125000,INR,acq_7f3…,2026-12-20T10:15:30.123Z
+pay_01J…:capture:1,capture,SUCCEEDED,125000,INR,acq_7f3…,2026-12-20T10:15:30.410Z
+pay_01J…:refund:1,refund,SUCCEEDED,40000,INR,acq_91c…,2026-12-20T11:02:05.007Z
+TRAILER,3,290000
+```
+
+No card data in the file (only request ids, amounts, references): P7 rule "tokens only" holds.
+
+### 2.8 Challenge: a settlement file can't resolve an authorization
+
+The exit criterion says "UNKNOWN auto-resolved from file". A real acquirer's **settlement file** lists what *settled*: captures and refunds, with fees, per settlement day. An authorization that was approved but never captured isn't in it, and neither is a decline. So from a real settlement file:
+
+| Unknown operation | Can the settlement file resolve it? |
+|---|---|
+| capture, refund | **Yes**: in the file → it happened; absent from D and D+1 → it didn't |
+| authorize | **No**: absent proves nothing (approved-not-captured and declined both look absent). Needs the acquirer's *authorization report*, or the inquiry |
+| void | Partly: real files rarely list voids |
+
+**Proposal (P9-7):** the simulator produces a **daily activity file** with every operation and its outcome (as many acquirers offer next to the settlement file), and the design is written as if it were the two real reports: operations of type capture/refund are the "settlement" part, authorize/void the "authorization report" part. The doc states the simplification, and §9 lists what a real integration would need. The alternative, a capture/refund-only file, would make the exit criterion achievable for CAPTURE_UNKNOWN and refunds only.
+
+### 2.9 Reconciliation: what it reads, what it decides
+
+reconciliation-service builds a **local projection** from events, so it never queries another service's database (blueprint §8.1):
+
+| Projection | From | Holds, per acquirer request id / payment |
+|---|---|---|
+| `our_operations` | `paystream.authorization.replies.v1` | our last known outcome of each operation: SUCCEEDED / DECLINED / FAILED / UNKNOWN, amount |
+| `money_movements` | `paystream.payment.events.v1` (`payment.captured`, `refund.succeeded`) | what payment-service says moved |
+| `ledger_postings` | `paystream.ledger.events.v1` (`ledger.entry_posted`) | what the books say moved |
+| `file_records` | the activity file | what the bank says it did |
+
+A **run** for business date D starts when the file for D is ingested. It matches by acquirer request id (and payment id / refund id for the ledger) and records one of:
+
+| Result | Meaning | Action |
+|---|---|---|
+| MATCHED | bank, our operations, payments and ledger agree | none |
+| **RESOLVED** | the bank has a final outcome for an operation **we** still have as UNKNOWN | emit `reconciliation.outcome_resolved` → payment-service applies it (§2.10) |
+| MISSING_AT_BANK | we say succeeded; not in D or D+1 | discrepancy (P1: money we think moved didn't) |
+| MISSING_AT_US | the bank succeeded; we have no record or a final non-success | discrepancy; for an authorize also `outcome_resolved` (payment-service's late-success handler voids it, F7-m) |
+| MISSING_IN_LEDGER | succeeded at bank and at us, no ledger entry | discrepancy (P1: unbooked money) |
+| AMOUNT_MISMATCH | same operation, different amounts | discrepancy |
+
+Discrepancies are rows (`OPEN` → `RESOLVED` by a later run that matches them), gauges `paystream.recon.discrepancies.open{kind}`, a log line, and `reconciliation.discrepancy_detected` (for Phase 10/12 consumers). Reconciliation **never** changes money itself: it explains, and for UNKNOWN it supplies the missing fact.
+
+### 2.10 Challenge: "not in the file" and the day boundary
+
+```
+t0  2026-12-20T23:59:59.900Z  we send pay_B:capture:1; the bank processes it at 00:00:00.200 on the 21st
+t1  file for the 20th: no pay_B:capture:1
+t2  naïve rule "absent = not processed" → capture marked failed, but the money moved
+```
+
+**Rule (P9-8):** an operation sent on day D is judged **absent** only when the files for **D and D+1** are both ingested and neither lists it. "Present" is decided on the first file that lists it. Until then it is `AWAITING_FILE`, not a discrepancy. Files must arrive in date order; a gap (D+1 before D) is itself reported and the run waits.
+
+**Ingest once (P9-9):** `recon_files.sha256 UNIQUE` and `(business_date) UNIQUE`. Re-delivering the same file is a no-op; a *different* file for the same date is refused and alerted (a corrected file is a manual decision). The trailer (count, sum) is checked before a single record is used; a truncated file is rejected whole.
+
+### 2.11 Applying a resolution (exit criterion)
+
+`reconciliation.outcome_resolved` carries `{payment_id, acquirer_request_id, operation, outcome: SUCCEEDED | DECLINED | NOT_PROCESSED, amount, business_date}` on `paystream.reconciliation.events.v1` (keyed by payment). payment-service consumes it (its own group, own inbox) and treats it **exactly like an inquiry answer** (`Via.RECONCILIATION`, a new value of the open enum):
+
+```
+t0  pay_C authorize:1 times out → OUTCOME_UNKNOWN; inquiries at 2 s, 10 s, 60 s, 5 min fail (bank status down)
+t1  saga STUCK, alert                                        (Phase 7 behaviour, unchanged)
+t2  next day: activity file lists pay_C:authorize:1 APPROVED
+t3  recon: our_operations says UNKNOWN → RESOLVED → reconciliation.outcome_resolved SUCCEEDED
+t4  payment-service: saga for pay_C is waiting on pay_C:authorize:1 → AUTHORIZED → capture (AUTOMATIC) → CAPTURED
+t5  the next run sees pay_C:capture:1 and a ledger entry: MATCHED
+```
+
+- A resolution for an operation the saga **isn't** waiting on (already resolved by an inquiry, or stale) is acknowledged and ignored: the same correlation rule as Phase 7.
+- A resolution that contradicts a final state (bank approved, we have DECLINED) goes through the existing late-success path: discrepancy metric + void (F7-m). Phase 7 built that handler "for sources that don't exist yet"; reconciliation is that source.
+- Refund resolutions go to `RefundService` the same way.
+- Settlement **entries** in the ledger (cash in from the bank, acquirer fees) are not part of this: the file in Phase 9 is evidence, not a posting source. Booking settlements needs a bank-cash account, acquirer-fee expense and payout flows: a phase of its own (P9-11).
+
+### 2.12 Challenge: the admin API has no admin
+
+The blueprint lists `POST /admin/v1/reconciliation/runs` and `GET /admin/v1/reconciliation/discrepancies` "ADMIN role, private network only". Paystream has merchant roles (OWNER…VIEWER), not a platform operator identity. Inventing one now would be a security design done in passing.
+
+**Proposal (P9-12):** reconciliation is **scheduled** (a run whenever a new file appears, polled every 60 s) and exposes **actuator endpoints on its management port** (`:8185`, private, never routed by the gateway, like `/actuator/prometheus`): `GET /actuator/reconciliation` (runs, open discrepancies), `POST /actuator/reconciliation/rescan`. Phase 13 (security hardening) adds operator authentication and can move them to `/admin/v1`.
+
+### 2.13 Challenge: a new service, or a job?
+
+The blueprint itself notes reconciliation "could be a scheduled job in authorization-service (D-1)". Weighing it:
+
+| | New reconciliation-service | Job in authorization-service |
+|---|---|---|
+| Data it needs | replies, payment events, ledger events, files: reads from 3 domains | authorization-service would start consuming payment and ledger events it doesn't otherwise need |
+| Workload | batch file processing, its own schedule, failure of a run doesn't touch the money path | a bad file run competes with live bank calls for threads and DB connections |
+| Laptop cost | +1 JVM (~300 MB) | none |
+| Blueprint | §5.3, §8.4 `recon_db` | D-1 alternative |
+
+**Recommendation (P9-10): a new reconciliation-service** with `recon_db`. The deciding argument is isolation: reconciliation is the component that checks the others, and it reads three domains' events, which no existing service should take on. The cost is one more JVM; 7 JVMs + Compose fit the 16 GB laptop (`up-lite` ~2.5 GB + ~2.5 GB services).
+
+---
+
+## 3. Technology choices
+
+| Choice | Why | Rejected |
+|---|---|---|
+| Refund state in `refunds` + `RefundProcess` (pure) + `RefundScheduler` | Same proven pattern as the saga (P7-1), with constraints that fit a one-step process | Generalizing `saga_instances` (weaker constraints); a workflow engine (P7-1 rejected it) |
+| `SELECT … FOR UPDATE` on the payment for refunds | Phase 7 pattern; contention = a short wait, not retries | Optimistic version + retry loop |
+| CSV activity file, trailer, atomic rename | What acquirers actually send; trivially inspectable; append-only gives the simulator persistence | JSON lines (fine, but CSV is the realistic shape); a simulator database (more moving parts for a fake bank) |
+| Local shared directory for files | Laptop and CI need no cloud; Phase 17 swaps in S3 behind the same `FileSource` port | S3/LocalStack now (a new container for no Phase 9 learning) |
+| reconciliation-service: JDBC like ledger-service | Mostly bulk inserts and set-based SQL matching | JPA (nothing entity-shaped to track) |
+| Matching in SQL (joins by request id), not in Java loops | One run = a few set-based statements; scales to large files without loading them into memory | In-memory maps (fine for 100 rows, not for 1 M) |
+
+---
+
+## 4. Database design
+
+### 4.1 payment_db `V7__refunds.sql`
+
+```sql
+ALTER TABLE payments
+  ADD COLUMN amount_refund_pending BIGINT NOT NULL DEFAULT 0 AFTER amount_refunded,
+  ADD COLUMN refund_count          INT    NOT NULL DEFAULT 0 AFTER amount_refund_pending,
+  DROP CHECK chk_pay_refunded,
+  ADD CONSTRAINT chk_pay_refunded CHECK (
+      amount_refunded >= 0 AND amount_refund_pending >= 0
+      AND amount_refunded + amount_refund_pending <= amount_captured);   -- exit criterion, layer 3
+
+CREATE TABLE refunds (
+  id                   BINARY(16)   NOT NULL,                  -- UUIDv7 behind re_
+  payment_id           BINARY(16)   NOT NULL,
+  merchant_id          BINARY(16)   NOT NULL,
+  sequence             INT          NOT NULL,                  -- n in <payment>:refund:<n>
+  amount               BIGINT       NOT NULL,
+  currency             CHAR(3)      NOT NULL,
+  livemode             BOOLEAN      NOT NULL,
+  reason               VARCHAR(32)  NULL,                      -- requested_by_customer | duplicate | fraudulent
+  status               VARCHAR(16)  NOT NULL,                  -- PENDING | AWAITING | INQUIRING | STUCK | SUCCEEDED | FAILED
+  failure_code         VARCHAR(48)  NULL,
+  acquirer_reference   VARCHAR(64)  NULL,
+  resolved_via         VARCHAR(16)  NULL,                      -- REQUEST | INQUIRY | RECONCILIATION
+  current_command_id   BINARY(16)   NULL,
+  step_attempt         INT          NOT NULL DEFAULT 0,
+  next_action          VARCHAR(8)   NULL,                      -- SEND | AWAIT
+  next_action_at       DATETIME(6)  NULL,
+  metadata             JSON         NULL,
+  created_at           DATETIME(6)  NOT NULL,
+  completed_at         DATETIME(6)  NULL,
+  updated_at           DATETIME(6)  NOT NULL,
+  version              INT          NOT NULL DEFAULT 0,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_refund_sequence (payment_id, sequence),        -- one bank operation per refund
+  KEY idx_refund_due (next_action, next_action_at),
+  CONSTRAINT fk_refund_payment FOREIGN KEY (payment_id) REFERENCES payments (id),
+  CONSTRAINT chk_refund_amount CHECK (amount > 0),
+  CONSTRAINT chk_refund_status CHECK (status IN ('PENDING','AWAITING','INQUIRING','STUCK','SUCCEEDED','FAILED'))
+) ENGINE=InnoDB;
+```
+
+`idempotency_records.resource_type` gets `'refund'` (phase-04 §4 planned it).
+
+### 4.2 authorization_db `V3__refund_operation.sql`
+
+The `operation` CHECK grows by `REFUND`, `resolved_via` by `RECONCILIATION` is *not* added: authorization-service doesn't consume resolutions (P9-13); its attempt stays `UNKNOWN`, and the reconciliation projection is the record of how it ended.
+
+### 4.3 ledger_db
+
+No schema change: `entry_type` is a VARCHAR; `EntryType.PAYMENT_REFUND` is new in code. `reference_id` holds the refund's UUID, so the invariant checker and balances work unchanged.
+
+### 4.4 recon_db `V1__recon.sql` (new service; outbox + inbox copied verbatim as V2/V3)
+
+```sql
+recon_files      (id, business_date UNIQUE, file_name, sha256 CHAR(64) UNIQUE, record_count,
+                  amount_sum, ingested_at)
+file_records     (file_id, request_id UNIQUE, payment_id, operation, status, amount, currency,
+                  acquirer_reference, processed_at)
+our_operations   (request_id PK, payment_id, operation, status, amount, sent_at, updated_at,
+                  last_event_id)                            -- from authorization replies
+money_movements  (kind CAPTURE|REFUND, reference PK (pay_ or re_), payment_id, request_id NULL,
+                  amount, occurred_at)                      -- from payment events
+ledger_postings  (reference PK, entry_type, amount, journal_entry_id)   -- from ledger events
+recon_runs       (id, business_date, status, matched, resolved, discrepancies, started_at, finished_at)
+discrepancies    (id, kind, request_id NULL, payment_id, reference NULL, business_date,
+                  details JSON, status OPEN|RESOLVED, first_seen_run, resolved_run,
+                  UNIQUE (kind, request_id, reference))    -- the same problem is one row, not one per run
+```
+
+`recon_app` gets SELECT/INSERT/UPDATE (it upserts projections), no DDL (ADR-0014).
+
+---
+
+## 5. Contracts
+
+### 5.1 API
+
+```
+POST /v1/payments/{id}/refunds          Idempotency-Key required; API keys only (like capture)
+{ "amount": 40000, "reason": "requested_by_customer", "metadata": {"rma": "R-77"} }   amount optional = all remaining
+
+202 Accepted
+{ "id": "re_01J…", "object": "refund", "payment_id": "pay_01J…", "amount": 40000, "currency": "INR",
+  "status": "pending", "reason": "requested_by_customer", "failure_code": null,
+  "livemode": false, "created_at": "…", "metadata": {"rma": "R-77"} }
+
+GET /v1/refunds/{id}                    API keys and dashboard users (like GET /v1/payments/{id})
+```
+
+| Error | When |
+|---|---|
+| 409 `REFUND_NOT_ALLOWED` | payment not `CAPTURED`/`PARTIALLY_REFUNDED` (e.g. AUTHORIZED: cancel it instead) |
+| 422 `REFUND_EXCEEDS_AVAILABLE` | amount > captured − refunded − pending (blueprint §7.4 code) |
+| 400 | amount ≤ 0, unknown reason, metadata too large (same limits as payments) |
+| 404 | another merchant's or another mode's payment/refund |
+
+`GET /v1/payments/{id}` gains `amount_refund_pending` (optional field, additive). The gateway's `payments` route gains `/v1/refunds/**`.
+
+### 5.2 Events (new types; revisions of existing ones)
+
+| Type | Topic (key = payment id) | Producer | Notes |
+|---|---|---|---|
+| `refund.created` v1 | payment.events | payment-service | aggregate payment; `refund_id, payment_id, amount, currency, reason` |
+| `refund.succeeded` v1 | payment.events | payment-service | + `acquirer_request_id`, `amount_refunded` (payment total), `payment_status` |
+| `refund.failed` v1 | payment.events | payment-service | + `failure_code` |
+| `authorization.refund_payment` v1 | authorization.commands | payment-service | `refund_id, acquirer_request_id, capture_request_id, amount, currency` |
+| `authorization.refund_succeeded` v1 | authorization.replies | authorization-service | `refund_id, acquirer_request_id, amount, acquirer_reference, via` |
+| `authorization.operation_failed` / `operation_outcome_unknown` / `inquire_status` | (existing) | | new revision each: `operation` enum + `refund` |
+| `reconciliation.outcome_resolved` v1 | **reconciliation.events** (new, 3 partitions, 7 d) | reconciliation-service | §2.11 |
+| `reconciliation.discrepancy_detected` v1 | reconciliation.events | reconciliation-service | `kind, payment_id, request_id?, reference?, business_date` |
+| `ledger.entry_posted` | (existing) | ledger-service | revision: `entry_type` + `PAYMENT_REFUND`, optional `refund_id` |
+| `Via` (in replies) | | | open enum + `RECONCILIATION` (used by payment-service events only) |
+
+Dropped from the blueprint catalogue: `refund.outcome_unknown` (merchants can't act on it; the reply already exists internally) and a dedicated `RefundFailed` reply (`operation_failed` is the generic one Phase 7 built). Same reasoning as P8-8.
+
+All refund events use **aggregate `payment`** (the envelope enum is closed, phase-08 §13.2), and each changes the payment row (reservation, settle), so `aggregate_version` is the payment's real version.
+
+### 5.3 Configuration
+
+| Property | Default | Meaning |
+|---|---|---|
+| `paystream.refunds.inquiry-backoff` | `2s, 10s, 60s, 5m` | same as payments (P7-3); then STUCK |
+| `paystream.refunds.overdue-after` | `30s` | metric only, never resend (P7-3) |
+| simulator `ACQUIRER_FILES_DIR` | `./var/acquirer-files` | where activity files are written |
+| recon `paystream.recon.files-dir` | same directory | where it looks for `activity-*.csv` |
+| recon `paystream.recon.poll-interval` | `60s` | new-file check |
+| recon `server.port` / management | `8085` / `8185` | next free pair (phase-01 port map) |
+
+---
+
+## 6. Flows
+
+### 6.1 Partial refund, happy path
+
+```
+t0  POST /v1/payments/pay_A/refunds {40000}  (Idempotency-Key k1)
+t1  TX: lock pay_A; reserve 40,000 (pending 40,000, refund_count 1); insert re_1 PENDING seq 1;
+        idempotency record; outbox: refund.created + authorization.refund_payment (pay_A:refund:1)  → 202 pending
+t2  authorization-service: attempt pay_A:refund:1 → POST /refund → 200 SUCCEEDED → reply refund_succeeded
+t3  payment-service TX: inbox; lock pay_A; re_1 SUCCEEDED; pending −40,000, refunded +40,000;
+        pay_A PARTIALLY_REFUNDED; outbox: refund.succeeded
+t4  ledger: refund entry (payable −40,000, receivable −40,000); Acme's balance 122,500 → 82,500
+t5  next day's file: pay_A:refund:1 SUCCEEDED 40,000 → MATCHED with refund.succeeded and the ledger entry
+```
+
+### 6.2 Concurrent refunds (exit criterion)
+
+§2.2. Tested with N parallel HTTP requests whose sum exceeds the captured amount: Σ accepted ≤ captured, the rest 422, and `chk_pay_refunded` never violated.
+
+### 6.3 Refund outcome unknown, resolved by the file (exit criterion, refund side)
+
+```
+t0  re_2 sent; bank status endpoint down (simulator switch); POST times out → UNKNOWN → INQUIRING
+t1  4 inquiries fail → STUCK (paystream.refunds.stuck gauge +1); merchant still sees "pending"
+t2  file D: pay_A:refund:2 SUCCEEDED → recon RESOLVED → outcome_resolved SUCCEEDED
+t3  payment-service: re_2 SUCCEEDED (via RECONCILIATION), refunded += amount, refund.succeeded → ledger books it
+```
+
+### 6.4 Payment UNKNOWN resolved by the file
+
+§2.11.
+
+---
+
+## 7. Code structure
+
+```
+services/payment-service/…/refund/      Refund (entity), RefundStatus, RefundProcess (pure), RefundService,
+                                        RefundScheduler, RefundController (api/), RefundEvents
+services/payment-service/…/saga/        ReplyListener dispatches refund replies; ResolutionListener (recon events)
+services/authorization-service/         REFUND operation in the attempt flow + AcquirerClient.refund
+simulators/acquirer-simulator/          /refund, ActivityFiles (append, close, replay), status-outage switch
+services/ledger-service/                PostingRules.refund, listener books refund.succeeded
+services/reconciliation-service/ (new)  ingest/ (FileSource, ActivityFileParser, Ingestor)
+                                        projection/ (listeners for replies, payment, ledger events)
+                                        matching/ (Matcher: SQL), resolution/ (outbox events), ops/ (actuator endpoint)
+libs/paystream-event-contracts/         events/refund, events/reconciliation, revisions
+```
+
+---
+
+## 8. Test plan
+
+| Level | What | Exit criterion? |
+|---|---|---|
+| **Property (jqwik)** | random sequences of reserve / succeed / fail on one payment: refunded + pending ≤ captured always; status `REFUNDED` iff refunded = captured | **Yes: refunds never exceed captured** |
+| Unit | `RefundProcess` table: every (status, reply, current/stale) case; refund API validation; activity-file parser (trailer mismatch, truncated, bad row) | |
+| Contract | new types + revisions; schema evolution rules; `schemas.lock` | |
+| IT (payment-service) | **N parallel refund requests over HTTP, Σ > captured → Σ accepted ≤ captured**; the CHECK refuses a direct over-refund UPDATE; idempotent replay of POST refunds | **Yes** |
+| IT (Kafka) | refund end to end with the simulator: success, decline, timeout→inquiry, STUCK; ledger refund entry; capture-before-refund order | |
+| IT (recon) | same file twice → ingested once; corrupt trailer → rejected; D+1 rule; every result kind of §2.9 from crafted files and events | |
+| IT (resolution) | `outcome_resolved` for a STUCK authorize → CAPTURED; for a stale operation → ignored; for a DECLINED payment → void (F7-m) | **Yes: UNKNOWN resolved from the file** |
+| **E2E** `scripts/e2e/phase-09.sh` | Compose: refunds incl. a concurrent burst; simulator status endpoint down → payment STUCK; close the day's file → recon resolves → CAPTURED; a refund STUCK → resolved; ledger and recon agree (0 open discrepancies); a hand-made discrepancy is reported | **Both** |
+
+---
+
+## 9. Failure scenarios
+
+| # | Scenario | Behaviour | Test |
+|---|---|---|---|
+| F9-a | Two refunds race on one payment | row lock serializes; the second sees the reservation | IT, E2E |
+| F9-b | Over-refund bug bypasses the domain | `chk_pay_refunded` refuses the commit; the bank would refuse too | IT |
+| F9-c | Refund POST times out at the bank | UNKNOWN → inquiries → resolved; never re-POSTed with a new id | IT |
+| F9-d | Bank status down for hours | refund/payment STUCK → resolved by the next file | IT, E2E |
+| F9-e | `refund.succeeded` reaches the ledger before `payment.captured` was booked | can't happen in order (same partition); if the capture was DLT'd, the refund still books and recon reports MISSING_IN_LEDGER for the capture | IT (order), recon IT |
+| F9-f | Same file delivered twice | `sha256` UNIQUE: no-op | IT |
+| F9-g | A different file for an already-ingested date | refused, alert; manual decision | IT |
+| F9-h | Truncated / half-written file | trailer check fails; nothing ingested; `.part` files ignored | IT |
+| F9-i | Operation near midnight | D+1 rule (§2.10) | IT |
+| F9-j | Bank approved an authorization we marked DECLINED | MISSING_AT_US + `outcome_resolved` → late-success void (F7-m) | IT |
+| F9-k | reconciliation-service down for a day | files wait in the directory; runs happen in date order on restart; nothing on the money path notices | IT |
+| F9-l | Simulator restarted mid-day | state rebuilt from its files; requests are still deduplicated | simulator test |
+| F9-m | Merchant refunds more than its current balance | allowed; payable negative (§2.6) | ledger IT |
+| **Real-world limits** | A real integration needs: the acquirer's real formats (and their quirks), settlement-day ≠ calendar-day cut-offs, fees and FX in the file, an authorization report or inquiry for authorizations (§2.8) | documented only | — |
+
+---
+
+## 10. Learning topics (→ `docs/learning/phase-09-concepts.md`, written with 9d)
+
+Reservations vs balances (why pending money must count) · pessimistic vs optimistic locking, chosen per contention · a process that is not a saga · after the pivot: retry or resolve, never undo · idempotency at the bank with stable request ids · reconciliation as "explain every difference" · settlement vs authorization data (what a file can prove) · the day boundary and late data · ingest-once files (hash, trailer, atomic rename) · projections instead of shared databases · a negative balance is information, not an error.
+
+---
+
+## 11. Decisions (for approval)
+
+| # | Decision | Recommendation |
+|---|---|---|
+| **P9-1** | Refunds live in payment-service (`refunds` table, same DB as the payment they reduce), several per payment, full or partial; `re_` ids; API keys create, keys and dashboard users read | **Yes** (§2.2, §5.1) |
+| **P9-2** | Over-refund safety: domain check + `SELECT … FOR UPDATE` on the payment + `amount_refund_pending` column + widened `chk_pay_refunded` | **Yes** (§2.2) |
+| **P9-3** | Refund processing is **not a saga type**: state on the `refunds` row, pure `RefundProcess`, `RefundScheduler`; one reply listener dispatching by operation | **Yes** (§2.3, blueprint change) |
+| **P9-4** | Bank request id `pay_X:refund:<n>` (n = refund sequence per payment); a failed refund is never renumbered, the merchant creates a new one | **Yes** (§2.4) |
+| **P9-5** | Public refund status `pending | succeeded | failed`; payment status changes only when money moved | **Yes** (§2.3) |
+| **P9-6** | Ledger refund entry Dr merchant_payable / Cr acquirer_receivable; **fee not returned**; payable may go negative | **Yes** (§2.6) |
+| **P9-7** | Simulator writes a **daily activity file** (all operations), treated as settlement file + authorization report; simplification documented | **Yes** (§2.8) |
+| **P9-8** | "Absent" only after the files for D and D+1; files in date order | **Yes** (§2.10) |
+| **P9-9** | Ingest once (`sha256` + `business_date` UNIQUE), trailer check, `.part` + atomic rename | **Yes** (§2.10, §2.7) |
+| **P9-10** | **New reconciliation-service** (`recon_db`, :8085/:8185) fed by projections from events + files | **Yes** (§2.13) |
+| **P9-11** | No ledger settlement entries in Phase 9 (file = evidence, not a posting source) | **Yes** (§2.11) |
+| **P9-12** | No `/admin/v1` yet: scheduled runs + actuator endpoints on the management port; operator auth in Phase 13 | **Yes** (§2.12, blueprint change) |
+| **P9-13** | Resolutions are applied by payment-service only (`Via.RECONCILIATION`); authorization attempts stay UNKNOWN, the recon projection records the end | **Yes** (§4.2) |
+| **P9-14** | PR split: **9a** refund API + aggregate + reservation (+ property and concurrency tests) · **9b** refunds at the bank (contracts, authorization-service, simulator, processor, ledger) · **9c** activity files + reconciliation-service (ingest, projections, match, discrepancies) · **9d** resolution of UNKNOWN, E2E, learning doc | **Yes** |
