@@ -3,6 +3,7 @@ package com.paystream.payment.api;
 import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
 import com.paystream.payment.api.PaymentDtos.CancelPaymentRequest;
+import com.paystream.payment.api.PaymentDtos.CapturePaymentRequest;
 import com.paystream.payment.api.PaymentDtos.CreatePaymentRequest;
 import com.paystream.payment.api.PaymentDtos.PaymentResponse;
 import com.paystream.payment.application.CreatePayment;
@@ -103,6 +104,25 @@ public class PaymentController {
                 payments.confirm(
                         caller,
                         PublicIds.decode(IdPrefix.PAYMENT, paymentId),
+                        call,
+                        render(HttpStatus.ACCEPTED)),
+                false);
+    }
+
+    /** Design §5.1: MANUAL payments only; 202, the bank's answer comes later. */
+    @PostMapping("/{paymentId}/capture")
+    public ResponseEntity<String> capture(
+            @AuthenticationPrincipal Caller caller,
+            @PathVariable String paymentId,
+            @RequestHeader(value = IdempotencyKeys.HEADER, required = false) String idempotencyKey,
+            @Valid @RequestBody(required = false) CapturePaymentRequest request) {
+        IdempotentCall call =
+                call(idempotencyKey, PAYMENTS + "/" + paymentId + "/capture", request);
+        return respond(
+                payments.capture(
+                        caller,
+                        PublicIds.decode(IdPrefix.PAYMENT, paymentId),
+                        request == null ? null : request.amount(),
                         call,
                         render(HttpStatus.ACCEPTED)),
                 false);

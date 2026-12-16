@@ -47,6 +47,9 @@ public final class PaymentDtos {
     public record CancelPaymentRequest(
             @Pattern(regexp = CancellationReason.API_PATTERN, message = "is not a valid reason") String cancellationReason) {}
 
+    /** {@code amount} omitted = capture everything authorized (P7-12). */
+    public record CapturePaymentRequest(@Positive Long amount) {}
+
     public record PaymentResponse(
             String id,
             String object,

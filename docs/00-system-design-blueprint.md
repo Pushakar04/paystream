@@ -619,6 +619,7 @@ Idempotency-Replayed: false
 | 409 | `INVALID_STATE_TRANSITION` | e.g. capture a DECLINED payment |
 | 409 | `CONCURRENT_MODIFICATION` | Optimistic-lock conflict after internal retries |
 | 422 | `IDEMPOTENCY_KEY_REUSED` | Same key, different fingerprint |
+| 409 | `CAPTURE_NOT_ALLOWED` | Capture of an `AUTOMATIC` payment (Phase 7 §5.1) |
 | 422 | `AMOUNT_EXCEEDS_CAPTURABLE` / `REFUND_EXCEEDS_AVAILABLE` | Business rule |
 | 422 | `PAYMENT_EXPIRED` | Confirm after `expires_at` |
 | 429 | `RATE_LIMITED` | Token bucket exhausted |

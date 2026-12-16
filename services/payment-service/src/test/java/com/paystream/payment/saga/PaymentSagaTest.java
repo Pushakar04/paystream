@@ -591,6 +591,198 @@ class PaymentSagaTest {
         }
     }
 
+    /** 7d: the merchant captures a MANUAL payment (§5.1, P7-12). */
+    @Nested
+    class MerchantCapture {
+
+        private Run authorizedManual() {
+            Run r = new Run(CaptureMethod.MANUAL);
+            r.reply(r.approved());
+            return r;
+        }
+
+        private SagaCommand.Capture capture(Run r, long amount) {
+            r.p.requestCapture(amount, Actor.apiKey(UUID.randomUUID()), r.now);
+            var c = (SagaCommand.Capture) saga.capture(r.p, r.s, amount, r.now);
+            r.last = c;
+            return c;
+        }
+
+        @Test
+        void aCaptureLeavesWaitingAndAwaitsTheBank() {
+            Run r = authorizedManual();
+
+            SagaCommand.Capture c = capture(r, 100_000);
+
+            assertThat(c.acquirerRequestId()).isEqualTo(r.key(AcquirerOperation.CAPTURE));
+            assertThat(c.authorizationRequestId()).isEqualTo(r.key(AcquirerOperation.AUTHORIZE));
+            assertThat(c.amount()).isEqualTo(100_000);
+            assertThat(r.s.step()).isEqualTo(SagaStep.CAPTURE);
+            assertThat(r.s.status()).isEqualTo(SagaStatus.RUNNING);
+            assertThat(r.s.nextAction()).isEqualTo(NextAction.AWAIT);
+            assertThat(r.s.captureAmount()).isEqualTo(100_000L);
+            assertThat(r.s.currentCommandId()).isEqualTo(PaymentSaga.uuid(c.eventId()));
+        }
+
+        /** P7-7 MANUAL: back to AUTHORIZED, and a retry is a new operation at the bank. */
+        @Test
+        void aCaptureAfterAFailedOneIsCaptureTwo() {
+            Run r = authorizedManual();
+            capture(r, 125_000);
+            r.reply(
+                    new CaptureFailedV1(
+                            r.p.publicId(),
+                            r.key(AcquirerOperation.CAPTURE),
+                            "authorization_expired",
+                            Via.REQUEST));
+            assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.AUTHORIZED);
+            assertThat(r.s.status()).isEqualTo(SagaStatus.WAITING);
+
+            SagaCommand.Capture again = capture(r, 125_000);
+
+            assertThat(again.acquirerRequestId())
+                    .isEqualTo(AcquirerRequestIds.of(r.p.publicId(), AcquirerOperation.CAPTURE, 2));
+        }
+
+        @Test
+        void aSagaThatIsNotWaitingCanNotCapture() {
+            Run r = new Run(CaptureMethod.AUTOMATIC).inCapture();
+
+            assertThatThrownBy(() -> saga.capture(r.p, r.s, 1, r.now))
+                    .isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    /** 7d: cancel or expiry of an AUTHORIZED payment → final status now, void after (P7-6). */
+    @Nested
+    class ReleaseHold {
+
+        private Run authorizedManual() {
+            Run r = new Run(CaptureMethod.MANUAL);
+            r.reply(r.approved());
+            return r;
+        }
+
+        @Test
+        void aCancelledAuthorizationIsVoidedThenTheSagaCompletes() {
+            Run r = authorizedManual();
+            assertThat(
+                            r.p.cancel(
+                                    CancellationReason.REQUESTED_BY_CUSTOMER,
+                                    Actor.apiKey(UUID.randomUUID()),
+                                    r.now))
+                    .isTrue();
+
+            var v = (SagaCommand.Void) saga.releaseHold(r.p, r.s, r.now);
+            r.last = v;
+
+            assertThat(v.acquirerRequestId()).isEqualTo(r.key(AcquirerOperation.VOID));
+            assertThat(v.authorizationRequestId()).isEqualTo(r.key(AcquirerOperation.AUTHORIZE));
+            assertThat(r.s.step()).isEqualTo(SagaStep.VOID);
+            assertThat(r.s.nextAction()).isEqualTo(NextAction.AWAIT);
+            r.reply(new VoidSucceededV1(r.p.publicId(), v.acquirerRequestId(), Via.REQUEST));
+            assertThat(r.s.status()).isEqualTo(SagaStatus.COMPLETED);
+            assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.CANCELLED);
+        }
+
+        @Test
+        void anExpiredAuthorizationIsVoided() {
+            Run r = authorizedManual();
+            assertThat(r.p.expire(r.p.getExpiresAt())).isTrue();
+
+            var v = (SagaCommand.Void) saga.releaseHold(r.p, r.s, r.p.getExpiresAt());
+
+            assertThat(v.acquirerRequestId()).isEqualTo(r.key(AcquirerOperation.VOID));
+            assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.EXPIRED);
+        }
+
+        @Test
+        void onlyAWaitingSagaReleasesAHold() {
+            Run r = new Run(CaptureMethod.MANUAL); // still waiting for the authorize reply
+
+            assertThatThrownBy(() -> saga.releaseHold(r.p, r.s, r.now))
+                    .isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    /** §2.6, §2.8, F7-m: the bank reports a success on a payment Paystream already ended. */
+    @Nested
+    class LateSuccess {
+
+        private Run declined() {
+            Run r = new Run(CaptureMethod.AUTOMATIC);
+            r.reply(
+                    new AuthorizationDeclinedV1(
+                            r.p.publicId(),
+                            r.key(AcquirerOperation.AUTHORIZE),
+                            "do_not_honor",
+                            Via.REQUEST));
+            return r;
+        }
+
+        @Test
+        void anApprovalForADeclinedPaymentVoidsTheHold() {
+            Run r = declined();
+
+            Decision d = r.replyTo(PublicIds.newId(IdPrefix.EVENT), r.approved());
+
+            assertThat(d.verdict()).isEqualTo(Decision.Verdict.DISCREPANCY);
+            assertThat(d.discrepancy()).isEqualTo(Decision.Discrepancy.LATE_AUTHORIZATION);
+            assertThat(d.changes()).isEmpty();
+            var v = (SagaCommand.Void) d.command();
+            assertThat(v.acquirerRequestId()).isEqualTo(r.key(AcquirerOperation.VOID));
+            assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.DECLINED); // the answer stands
+            assertThat(r.s.step()).isEqualTo(SagaStep.VOID);
+            assertThat(r.s.status()).isEqualTo(SagaStatus.RUNNING);
+        }
+
+        @Test
+        void aSecondLateApprovalWhileVoidingIsStale() {
+            Run r = declined();
+            r.replyTo(PublicIds.newId(IdPrefix.EVENT), r.approved());
+
+            Decision d = r.replyTo(PublicIds.newId(IdPrefix.EVENT), r.approved());
+
+            assertThat(d.verdict()).isEqualTo(Decision.Verdict.STALE);
+        }
+
+        @Test
+        void aLateApprovalForACancelledPaymentIsStaleItsHoldIsAlreadyReleased() {
+            Run r = new Run(CaptureMethod.MANUAL);
+            r.reply(r.approved());
+            r.p.cancel(CancellationReason.DUPLICATE, Actor.apiKey(UUID.randomUUID()), r.now);
+            r.last = saga.releaseHold(r.p, r.s, r.now);
+
+            Decision d = r.replyTo(PublicIds.newId(IdPrefix.EVENT), r.approved());
+
+            assertThat(d.verdict()).isEqualTo(Decision.Verdict.STALE);
+        }
+
+        @Test
+        void aLateCaptureCanNotBeVoidedAndNeedsAPerson() {
+            Run r = new Run(CaptureMethod.AUTOMATIC).inCapture();
+            r.reply(r.failed(AcquirerOperation.CAPTURE, OperationFailureCode.ACQUIRER_UNREACHABLE));
+            r.reply(
+                    new VoidSucceededV1(
+                            r.p.publicId(), r.key(AcquirerOperation.VOID), Via.REQUEST));
+
+            Decision d = r.replyTo(PublicIds.newId(IdPrefix.EVENT), r.captured());
+
+            assertThat(d.verdict()).isEqualTo(Decision.Verdict.DISCREPANCY);
+            assertThat(d.discrepancy()).isEqualTo(Decision.Discrepancy.LATE_CAPTURE);
+            assertThat(d.command()).isNull();
+            assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.CANCELLED);
+            assertThat(r.s.status()).isEqualTo(SagaStatus.COMPLETED);
+        }
+
+        @Test
+        void aCurrentCaptureSuccessIsNoDiscrepancy() {
+            Run r = new Run(CaptureMethod.AUTOMATIC).inCapture();
+
+            assertThat(r.reply(r.captured()).verdict()).isEqualTo(Decision.Verdict.APPLIED);
+        }
+    }
+
     @Test
     void anAlarmWithNothingToSendIsRefused() {
         Run r = new Run(CaptureMethod.AUTOMATIC); // AWAIT: a reply is expected, nothing to send

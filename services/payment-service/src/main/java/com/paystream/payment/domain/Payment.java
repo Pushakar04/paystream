@@ -199,26 +199,43 @@ public class Payment extends BaseEntity {
     }
 
     /** Merchant cancels a payment that hasn't been authorized (Phase 7 adds voiding AUTHORIZED). */
-    public void cancel(CancellationReason reason, Actor actor, Instant now) {
+    /**
+     * The merchant cancels. From {@code CREATED} nothing was reserved; from {@code AUTHORIZED} the
+     * hold on the card must be released: the caller starts the void (Phase 7 P7-6). Anything in
+     * flight (pending, unknown) can't be cancelled until its outcome lands (semantic lock, §5.1).
+     *
+     * @return true when a hold must be released (the payment was AUTHORIZED)
+     */
+    public boolean cancel(CancellationReason reason, Actor actor, Instant now) {
         Objects.requireNonNull(reason, "reason");
-        if (status != PaymentStatus.CREATED) {
+        if (status != PaymentStatus.CREATED && status != PaymentStatus.AUTHORIZED) {
             throw illegal(PaymentStatus.CANCELLED);
         }
+        boolean holdToRelease = status == PaymentStatus.AUTHORIZED;
         transitionTo(PaymentStatus.CANCELLED, reason.apiValue(), actor, now, null);
         this.cancellationReason = reason;
         this.cancelledAt = now;
+        return holdToRelease;
     }
 
-    /** The merchant never confirmed it in time. Only the ExpirySweeper calls this. */
-    public void expire(Instant now) {
-        if (status != PaymentStatus.CREATED) {
+    /**
+     * The state the payment waited in ran out (P7-11): never confirmed ({@code CREATED}, 30 min) or
+     * authorized but never captured ({@code AUTHORIZED}, 7 days; the caller voids the hold). Only
+     * the ExpirySweeper calls this.
+     *
+     * @return true when a hold must be released (the payment was AUTHORIZED)
+     */
+    public boolean expire(Instant now) {
+        if (status != PaymentStatus.CREATED && status != PaymentStatus.AUTHORIZED) {
             throw illegal(PaymentStatus.EXPIRED);
         }
         if (now.isBefore(expiresAt)) {
             throw new IllegalStateException(
                     "Payment " + publicId() + " expires at " + expiresAt + ", not before");
         }
+        boolean holdToRelease = status == PaymentStatus.AUTHORIZED;
         transitionTo(PaymentStatus.EXPIRED, "expired", Actor.system(), now, null);
+        return holdToRelease;
     }
 
     // --- Phase 7: confirmation and the acquirer's outcomes
@@ -288,6 +305,40 @@ public class Payment extends BaseEntity {
     }
 
     /** One capture per payment, at most what was authorized (P7-12). */
+    /**
+     * The merchant captures a {@code MANUAL} payment (P7-12): one capture, {@code 0 < amount <=
+     * amount_authorized}; the acquirer releases the rest of the hold. The checks are ordered from
+     * "wrong payment" to "wrong amount", so each request gets the most useful error. The capture
+     * method comes first: it never changes, and an AUTOMATIC payment is never AUTHORIZED when a
+     * merchant could call this (it moves on to CAPTURE_PENDING at once).
+     */
+    public void requestCapture(long captureAmount, Actor actor, Instant now) {
+        if (captureMethod != CaptureMethod.MANUAL) {
+            throw new PaystreamException(
+                    ErrorCode.CAPTURE_NOT_ALLOWED,
+                    "This payment is captured automatically; only MANUAL payments are captured"
+                            + " with this call.");
+        }
+        if (status != PaymentStatus.AUTHORIZED) {
+            throw illegal(PaymentStatus.CAPTURE_PENDING);
+        }
+        if (!now.isBefore(expiresAt)) {
+            throw new PaystreamException(
+                    ErrorCode.PAYMENT_EXPIRED,
+                    "The authorization expired at "
+                            + expiresAt
+                            + " and can no longer be captured.");
+        }
+        if (captureAmount <= 0 || captureAmount > amountAuthorized) {
+            throw new PaystreamException(
+                    ErrorCode.AMOUNT_EXCEEDS_CAPTURABLE,
+                    "Capture amount must be between 1 and the authorized "
+                            + amountAuthorized
+                            + ".");
+        }
+        transitionTo(PaymentStatus.CAPTURE_PENDING, "capture_requested", actor, now, null);
+    }
+
     public void capturePending(long captureAmount, Instant now, UUID causation) {
         if (captureAmount <= 0 || captureAmount > amountAuthorized) {
             throw new IllegalStateException(

@@ -78,6 +78,37 @@ public class SagaService {
         meters.counter("paystream.saga.commands", "type", "authorize").increment();
     }
 
+    /**
+     * The merchant captured a MANUAL payment (already CAPTURE_PENDING and flushed): send the
+     * capture. Runs in the caller's transaction, like {@link #start}.
+     */
+    public void capture(Payment p, long amount, Instant now, String correlationId) {
+        SagaInstance s = sagaOf(p);
+        SagaCommand command = saga.capture(p, s, amount, now);
+        sagas.saveAndFlush(s);
+        send(command, p, now, correlationId, null);
+    }
+
+    /**
+     * The payment was cancelled or expired while AUTHORIZED (already flushed): void the hold. Runs
+     * in the caller's transaction, so the final status and the void commit together (P7-6).
+     *
+     * @param correlationId the merchant's request, or null for the expiry sweeper
+     */
+    public void releaseHold(Payment p, Instant now, String correlationId) {
+        SagaInstance s = sagaOf(p);
+        SagaCommand command = saga.releaseHold(p, s, now);
+        sagas.saveAndFlush(s);
+        send(command, p, now, correlationId, null);
+    }
+
+    private SagaInstance sagaOf(Payment p) {
+        return sagas.findById(p.getId())
+                .orElseThrow(() ->
+                        new IllegalStateException(
+                                "Authorized payment " + p.publicId() + " has no saga"));
+    }
+
     /** One reply from authorization-service, one transaction. */
     public void onReply(EventEnvelope reply) {
         tx.executeWithoutResult(status -> {
@@ -101,6 +132,23 @@ public class SagaService {
             Instant now = clock.instant();
             SagaStep before = s.step();
             Decision d = saga.onReply(p, s, reply, now);
+            if (d.verdict() == Decision.Verdict.DISCREPANCY) {
+                meters.counter(
+                                "paystream.saga.discrepancy",
+                                "kind",
+                                d.discrepancy().name().toLowerCase(java.util.Locale.ROOT))
+                        .increment();
+                log.error( // §2.11: alerted (Phase 18); a person checks every one
+                        "Discrepancy {}: {} ({}) for {} which is {}{}",
+                        d.discrepancy(),
+                        reply.eventId(),
+                        reply.eventType(),
+                        reply.aggregateId(),
+                        p.getStatus(),
+                        d.command() != null ? ": voiding the hold" : ": needs a person");
+                apply(p, s, d, now, reply.correlationId(), reply.eventId());
+                return;
+            }
             if (d.verdict() == Decision.Verdict.STALE) {
                 meters.counter("paystream.saga.replies.stale").increment();
                 log.info(

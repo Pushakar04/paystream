@@ -8,7 +8,9 @@ import com.paystream.payment.domain.CaptureMethod;
 import com.paystream.payment.domain.Currency;
 import com.paystream.payment.domain.Money;
 import com.paystream.payment.domain.Payment;
+import com.paystream.payment.domain.PaymentStatus;
 import com.paystream.payment.infrastructure.PaymentRepository;
+import com.paystream.payment.saga.SagaService;
 import com.paystream.payment.support.AbstractPaymentIT;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
@@ -37,6 +39,7 @@ class ExpirySweeperIT extends AbstractPaymentIT {
     @Autowired TransactionTemplate tx;
     @Autowired Clock clock;
     @Autowired OutboxWriter outbox;
+    @Autowired SagaService saga;
 
     @Test
     void onlyCreatedPaymentsPastTheirExpiryChange() {
@@ -113,7 +116,8 @@ class ExpirySweeperIT extends AbstractPaymentIT {
             Future<?> sweep =
                     pool.submit(() ->
                             tx.executeWithoutResult(s -> {
-                                payments.claimExpired(later, 1000).forEach(p -> p.expire(later));
+                                payments.claimExpired("CREATED", later, 1000)
+                                        .forEach(p -> p.expire(later));
                                 payments.flush(); // UPDATE sent, row locked
                                 expiredNotCommitted.countDown();
                                 await(commit);
@@ -139,7 +143,7 @@ class ExpirySweeperIT extends AbstractPaymentIT {
 
     private void drain(ExpirySweeper s, Instant now, CountDownLatch start, AtomicInteger batches) {
         await(start);
-        while (s.expireOneBatch(now) > 0) {
+        while (s.expireOneBatch(PaymentStatus.CREATED, now) > 0) {
             batches.incrementAndGet();
         }
     }
@@ -152,7 +156,7 @@ class ExpirySweeperIT extends AbstractPaymentIT {
                         properties.maxRequestBody(),
                         new PaymentProperties.Sweeper(
                                 true, Duration.ofSeconds(30), batchSize, 1000));
-        return new ExpirySweeper(payments, tx, small, new SimpleMeterRegistry(), outbox);
+        return new ExpirySweeper(payments, tx, small, new SimpleMeterRegistry(), outbox, saga);
     }
 
     private Payment newPayment(Instant now) {
