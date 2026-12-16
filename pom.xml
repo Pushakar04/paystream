@@ -42,6 +42,7 @@
         <module>services/payment-service</module>
         <module>services/api-gateway</module>
         <module>services/authorization-service</module>
+        <module>services/ledger-service</module>
         <module>simulators/acquirer-simulator</module>
     </modules>
 
@@ -58,6 +59,8 @@
         <java-uuid-generator.version>5.2.0</java-uuid-generator.version>
         <!-- JSON Schema draft 2020-12 validation (event contract tests). 3.x is built on Jackson 3. -->
         <json-schema-validator.version>3.0.9</json-schema-validator.version>
+        <!-- Property-based testing with shrinking (Phase 8, ledger invariants) -->
+        <jqwik.version>1.10.2</jqwik.version>
 
         <!-- Build plugins -->
         <spotless-maven-plugin.version>3.12.0</spotless-maven-plugin.version>
@@ -119,6 +122,12 @@
                 <groupId>com.networknt</groupId>
                 <artifactId>json-schema-validator</artifactId>
                 <version>${json-schema-validator.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>net.jqwik</groupId>
+                <artifactId>jqwik</artifactId>
+                <version>${jqwik.version}</version>
             </dependency>
 
             <!-- UUIDv7 generation (RFC 9562), see ADR-0009 -->

@@ -1,0 +1,58 @@
+# ledger-service: configuration shared by every environment (Phase 8).
+#
+# Rules (same as the other services):
+#   - No secrets in this file. Credentials come from environment variables.
+#   - Anything that differs between environments is a ${PLACEHOLDER} with no default,
+#     so a missing setting fails fast at startup instead of silently using a dev value.
+
+server:
+  port: ${SERVER_PORT:8084}      # GET /v1/balances from PR 8c
+  shutdown: graceful
+
+spring:
+  application:
+    name: ledger-service
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+  datasource:
+    url: jdbc:mysql://${DB_HOST}:${DB_PORT:3306}/ledger_db?sslMode=${DB_SSL_MODE:REQUIRED}&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+    # ledger_app may only SELECT and INSERT on the journal tables (design §2.7, ADR-0014)
+    username: ${DB_APP_USER:ledger_app}
+    password: ${DB_APP_PASSWORD}
+    hikari:
+      pool-name: ledger-db
+      maximum-pool-size: 10
+      minimum-idle: 10
+      connection-timeout: 2000
+
+  flyway:                        # DDL as a separate privileged user (ADR-0014)
+    user: ${DB_MIGRATOR_USER:ledger_migrator}
+    password: ${DB_MIGRATOR_PASSWORD}
+    locations: classpath:db/migration
+
+paystream:
+  ledger:
+    fee-rate-bps: ${LEDGER_FEE_RATE_BPS:200}   # 2.00% platform fee (P8-6)
+
+# Actuator on its own port (8184), like every service.
+management:
+  server:
+    port: ${MANAGEMENT_PORT:8184}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+logging:
+  structured:
+    format:
+      console: logstash
