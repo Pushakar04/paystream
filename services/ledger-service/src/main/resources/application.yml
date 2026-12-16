@@ -6,7 +6,7 @@
 #     so a missing setting fails fast at startup instead of silently using a dev value.
 
 server:
-  port: ${SERVER_PORT:8084}      # GET /v1/balances from PR 8c
+  port: ${SERVER_PORT:8084}      # GET /v1/balances, through the gateway
   shutdown: graceful
 
 spring:
@@ -30,6 +30,9 @@ spring:
     user: ${DB_MIGRATOR_USER:ledger_migrator}
     password: ${DB_MIGRATOR_PASSWORD}
     locations: classpath:db/migration
+
+  jackson:
+    property-naming-strategy: SNAKE_CASE
 
   # Kafka: same delivery settings as the other services (Phase 5). Values are EventCodec bytes.
   kafka:
@@ -75,6 +78,13 @@ paystream:
       concurrency: 4               # consumer threads; 12 partitions are spread over instances x 4
       retry-initial: 200ms         # transient DB errors only (P7-8): 200 ms, 400 ms, ... 5 s, unbounded
       retry-max: 5s
+    invariants:                    # design §2.10: read-only checks, gauges paystream.ledger.*
+      enabled: ${LEDGER_INVARIANTS_ENABLED:true}
+      interval: ${LEDGER_INVARIANTS_INTERVAL:60s}
+  security:
+    passport:                      # the gateway's passports (GET /v1/balances)
+      jwk-set-uri: ${PASSPORT_JWKS_URI:}
+      public-jwk: ${PASSPORT_PUBLIC_JWK:}
 
 # Actuator on its own port (8184), like every service.
 management:

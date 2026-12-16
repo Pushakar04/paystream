@@ -10,6 +10,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public record GatewayProperties(
         URI merchantServiceUrl,
         URI paymentServiceUrl,
+        URI ledgerServiceUrl,
         Passport passport,
         UserToken userToken,
         ApiKeyCache apiKeyCache,

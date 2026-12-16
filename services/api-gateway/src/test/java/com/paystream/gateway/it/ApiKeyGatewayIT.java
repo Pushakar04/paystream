@@ -163,6 +163,24 @@ class ApiKeyGatewayIT extends AbstractGatewayIT {
         assertThat(get("/v1/paymentsx", key).status()).isEqualTo(404);
     }
 
+    @Test
+    void balancesAreRoutedForGetOnly() throws Exception {
+        String merchant = PublicIds.newId(IdPrefix.MERCHANT);
+        String key = newKey(PublicIds.newId(IdPrefix.API_KEY), merchant, null);
+
+        Response balances = get("/v1/balances", key);
+        assertThat(balances.status()).isEqualTo(200);
+        assertThat(balances.body().path("path").asString()).isEqualTo("/v1/balances");
+        SignedJWT passport = SignedJWT.parse(balances.forwarded("Authorization").substring(7));
+        assertThat(passport.getJWTClaimsSet().getStringClaim("mer")).isEqualTo(merchant);
+
+        assertThat(get("/v1/balances", null).status()).isEqualTo(401);
+        // Read-only: nothing else is routed to the ledger.
+        assertThat(send("POST", "/v1/balances", Map.of("Authorization", "Bearer " + key)).status())
+                .isEqualTo(404);
+        assertThat(get("/v1/balances/x", key).status()).isEqualTo(404);
+    }
+
     private static String newKey(String keyId, String merchantId, Instant expiresAt) {
         String key = ApiKeyFormat.generate(ApiKeyMode.TEST).plaintext();
         STUB.registerKey(key, new KeyInfo(keyId, merchantId, "test", expiresAt));
