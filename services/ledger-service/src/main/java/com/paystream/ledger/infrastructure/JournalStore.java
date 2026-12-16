@@ -103,26 +103,38 @@ public class JournalStore {
         }
     }
 
-    /** The entry already booked for this business fact: its currency, mode and amount moved. */
+    /**
+     * The entry already booked for this business fact: its currency, mode and amount moved.
+     *
+     * <p>Locking reads ({@code FOR SHARE}): called right after {@link #insertHeader} lost to
+     * another transaction, so the entry was committed <b>after</b> this transaction may have taken
+     * its REPEATABLE READ snapshot. A plain SELECT would then miss it (§14.2).
+     */
     public Optional<Booked> existing(String idempotencyKey) {
         return jdbc
                 .query(
                         """
-                        SELECT e.currency, e.livemode, e.merchant_id,
-                               (SELECT COALESCE(SUM(l.amount), 0) FROM ledger_lines l
-                                 WHERE l.journal_entry_id = e.id AND l.direction = 'DEBIT')
-                        FROM journal_entries e WHERE e.idempotency_key = ?
+                        SELECT e.id, e.currency, e.livemode, e.merchant_id
+                          FROM journal_entries e WHERE e.idempotency_key = ? FOR SHARE
                         """,
                         (rs, n) ->
                                 new Booked(
-                                        rs.getString(1),
-                                        rs.getBoolean(2),
+                                        rs.getString(2),
+                                        rs.getBoolean(3),
                                         PublicIds.encode(
-                                                IdPrefix.MERCHANT, Binary.uuid(rs.getBytes(3))),
-                                        rs.getLong(4)),
+                                                IdPrefix.MERCHANT, Binary.uuid(rs.getBytes(4))),
+                                        debits(rs.getBytes(1))),
                         idempotencyKey)
                 .stream()
                 .findFirst();
+    }
+
+    private long debits(byte[] entryId) {
+        return jdbc.queryForObject(
+                "SELECT COALESCE(SUM(amount), 0) FROM ledger_lines"
+                        + " WHERE journal_entry_id = ? AND direction = 'DEBIT' FOR SHARE",
+                Long.class,
+                entryId);
     }
 
     /** What an existing entry booked, to tell a replay from a conflicting fact. */
