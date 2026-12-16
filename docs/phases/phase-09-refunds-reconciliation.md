@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design **FOR APPROVAL** (decisions P9-1..14, §11). No code yet |
+| **Status** | Design approved (P9-1..14, §11). **9a in review** (refund API, reservation, `refund.created`; §12) |
 | **Branch** | `phase/09-refunds-recon` |
 | **Blueprint sections** | §2.1 FR-6 (refunds), FR-11 (reconciliation); §2.4 F5 (unknown outcomes); §7.2 (refund endpoints, admin reconciliation); §8.2 (`refunds`, `chk_pay_refunded`); §8.4 (`recon_db`); §9.1/§9.3 (refund events, `reconciliation.events`); §11.1 (refund state machine); §12.4 (timeout → reconciliation), §12.5 (partial refund); §19.2 row 9 |
 | **Exit criteria (blueprint §19.2)** | **Concurrent partial refunds never exceed the captured amount.** **An UNKNOWN outcome is resolved automatically from the acquirer's file.** |
@@ -514,7 +514,7 @@ Reservations vs balances (why pending money must count) · pessimistic vs optimi
 
 ---
 
-## 11. Decisions (for approval)
+## 11. Decisions (approved)
 
 | # | Decision | Recommendation |
 |---|---|---|
@@ -532,3 +532,49 @@ Reservations vs balances (why pending money must count) · pessimistic vs optimi
 | **P9-12** | No `/admin/v1` yet: scheduled runs + actuator endpoints on the management port; operator auth in Phase 13 | **Yes** (§2.12, blueprint change) |
 | **P9-13** | Resolutions are applied by payment-service only (`Via.RECONCILIATION`); authorization attempts stay UNKNOWN, the recon projection records the end | **Yes** (§4.2) |
 | **P9-14** | PR split: **9a** refund API + aggregate + reservation (+ property and concurrency tests) · **9b** refunds at the bank (contracts, authorization-service, simulator, processor, ledger) · **9c** activity files + reconciliation-service (ingest, projections, match, discrepancies) · **9d** resolution of UNKNOWN, E2E, learning doc | **Yes** |
+
+---
+
+## 12. Implementation notes (PR 9a: refund API, reservation, `refund.created`)
+
+### 12.1 What was built
+
+| Part | Where | Notes |
+|---|---|---|
+| Schema | payment-service `V7__refunds.sql` | `payments.amount_refund_pending`, `payments.refund_count`, `chk_pay_refunded` widened to `refunded + pending <= captured`; `refunds` table with `uk_refund_sequence (payment_id, sequence)` and CHECKs tying status to `completed_at` / `failure_code` |
+| Domain | `Payment.reserveRefund / refundSucceeded / refundFailed`, `Refund`, `RefundStatus`, `RefundReason` | Only the payment creates a refund and changes the counters, so the rule lives in one class. `refundSucceeded` / `refundFailed` exist now (the property test needs them) and are called by the processor from 9b |
+| Use case | `RefundService` | Payment row lock (`findByIdForUpdate`) → domain check → refund row → flush → `refund.created` in the outbox → idempotency record: one transaction |
+| API | `RefundController`: `POST /v1/payments/{id}/refunds` (202), `GET /v1/refunds/{id}` | No body = refund everything still available. API keys create; keys of the same mode and dashboard users read. `GET /v1/payments/{id}` gains `amount_refund_pending` |
+| Errors | `REFUND_NOT_ALLOWED` (409, new code), `REFUND_EXCEEDS_AVAILABLE` (422, blueprint code) | The 409 tells an AUTHORIZED payment's caller to cancel instead |
+| Contract | `refund.created` v1 (`refund_id, payment_id, amount, currency, created_at`, optional open-enum `reason`) on `paystream.payment.events.v1`, aggregate payment | ledger-service skips it (not a capture) before its inbox; no other consumer yet |
+| Gateway | `payments` route gains `/v1/refunds/**` | Same rate-limit bucket as payments |
+
+### 12.2 Changes from the design (and why)
+
+1. **The refund status is just the outcome; processing state is separate (refines §2.3, §4.1).** The design put AWAITING / INQUIRING / STUCK into `refunds.status`. But the merchant sees only `pending | succeeded | failed` (P9-5), and the saga already separates its outcome from its `next_action`. So `chk_refund_status` is `PENDING | SUCCEEDED | FAILED`, and 9b adds the processing columns (next action, inquiry attempt, stuck) in its own migration, next to the code that uses them. 9a creates no column it doesn't use.
+2. **Existing layers, not a `refund/` package (§7).** Refund code sits next to the payment code it belongs with (`domain/`, `application/`, `api/`, `infrastructure/`); 9b's processor will sit with the saga.
+3. **Shared request plumbing extracted.** Ownership and mode checks, the idempotency scope, the actor, metadata limits and the one retry after a concurrency failure moved from `PaymentService` into `MerchantRequests`; the idempotent HTTP plumbing (key, fingerprint, stored response, `Location`) moved into `IdempotentHttp`. Behaviour unchanged: the existing payment ITs pass untouched.
+4. **A malformed id is a 400, not a 404.** `GET /v1/refunds/pay_…` is rejected before any lookup ("Expected an ID starting with 're_'"), like every other id in the API since Phase 3.
+
+### 12.3 Evidence
+
+- **Exit criterion 1, "concurrent partial refunds never exceed captured":**
+  - `RefundApiIT.concurrentRefundsNeverExceedTheCapturedAmount`: 5 rounds of **12 simultaneous HTTP requests** of 30,000 against 125,000 captured. Every round: exactly 4 accepted (202), 8 refused with `REFUND_EXCEEDS_AVAILABLE`, `amount_refund_pending = 120,000`, sequences exactly 1-4, 4 `refund.created` events.
+  - `…OfDifferentAmountsStayWithinTheCapturedAmount`: 9 simultaneous refunds of 10,000-50,000. The accepted sum is ≤ 125,000 and equals the reservation, and every refused amount is larger than what was left: no request was turned away wrongly.
+  - `RefundPropertyTest` (jqwik): random histories of up to 60 steps (requests of −5 to 140,000 or "everything", bank approvals and refusals of random pending refunds) against a model, 1,000 tries per run. After every step: refunded and pending equal the model, **refunded + pending ≤ captured**, refundable = captured − refunded − pending, the refund count matches, and the status is CAPTURED / PARTIALLY_REFUNDED / REFUNDED exactly when it should be. A refused request changes nothing.
+  - Layer 3: `theDatabaseRefusesAnOverRefund` writes past the domain with plain SQL; `chk_pay_refunded` refuses pending > captured, refunded + pending > captured, and negative pending, and accepts exactly captured.
+- **Mutations** (each run, caught, reverted):
+
+  | Mutation | Caught by | What happened |
+  |---|---|---|
+  | M1: no row lock (`findById` instead of `findByIdForUpdate`) | both concurrency ITs | 8 of 12 requests answered **500**. MySQL reported "Deadlock found": each transaction's refund INSERT takes a shared lock on the payment row (foreign key), then its UPDATE of the payment needs an exclusive one. That is the 7d cancel-vs-capture deadlock again; the lock is what makes refunds queue instead. No money was over-refunded |
+  | M2: the domain ignores the pending amount | `RefundPropertyTest` (shrunk to "refund everything of a 1-paisa capture") and the concurrency IT (the CHECK refused the commits: 500s) | Without layer 1, layer 3 still held the money, but the merchant got errors instead of 422s |
+
+- Other ITs: partial refund (body, `Location`, payment unchanged but reserved, event version = the payment's version after the reservation, correlation id), refund of the remainder, every rule over HTTP (amount, reason, metadata, missing key, not captured, other merchant, other mode, dashboard user, unknown payment), retrieval rules, idempotent replay plus key reuse with a different amount (`IDEMPOTENCY_KEY_REUSED`), and `uk_refund_sequence`.
+- Gateway: `ApiKeyGatewayIT.refundsAreRoutedToPaymentService`. (`/v1/refunds/**` also matches `/v1/refunds`; payment-service answers that with 404.)
+- Full build: **1,146 tests**, all passing (1,119 after Phase 8).
+
+### 12.4 Known limitations (by design, for later PRs)
+
+- Refunds stay `pending`: nothing sends them to the bank until 9b. `refundSucceeded` / `refundFailed` are tested but have no caller yet.
+- No list endpoint (`GET /v1/payments/{id}/refunds`): not in the blueprint's §7.2 list, and nothing needs it yet.
