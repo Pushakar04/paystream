@@ -27,6 +27,7 @@ import com.paystream.events.payment.PaymentDeclinedV1;
 import com.paystream.events.payment.PaymentExpiredV1;
 import com.paystream.events.payment.PaymentFailedV1;
 import com.paystream.events.payment.PaymentOutcomeUnknownV1;
+import com.paystream.events.refund.RefundCreatedV1;
 import java.util.Optional;
 
 /**
@@ -177,6 +178,12 @@ public enum EventType {
             AggregateType.PAYMENT,
             Topics.PAYMENT_EVENTS,
             PaymentCaptureFailedV1.class),
+    REFUND_CREATED_V1(
+            "refund.created",
+            1,
+            AggregateType.PAYMENT,
+            Topics.PAYMENT_EVENTS,
+            RefundCreatedV1.class),
     MERCHANT_REGISTERED_V1(
             "merchant.registered",
             1,
