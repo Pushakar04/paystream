@@ -30,8 +30,8 @@ import org.springframework.transaction.annotation.Transactional;
  *       settlements will move two, blueprint §8.1 lock order).
  * </ol>
  *
- * <p>{@code MANDATORY} from 8b, when the consumer's transaction also holds the inbox row; until
- * then each call is its own transaction ({@code REQUIRED}).
+ * <p>{@code REQUIRED}: called from {@link CaptureBooking} it joins the transaction that also holds
+ * the inbox row and the outbox event; called alone (tests) it is its own transaction.
  */
 @Service
 public class PostingService {

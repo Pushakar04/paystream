@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design APPROVED (P8-1..12, §11). **8a** (ledger-service, schema, grants, posting engine) in review (§12) |
+| **Status** | Design APPROVED (P8-1..12, §11). **8a** merged (#28, §12). **8b** (`payment.captured` consumer, idempotent booking, `ledger.entry_posted`) in review (§13) |
 | **Branch** | `phase/08-ledger` |
 | **Blueprint sections** | §6 (ledger-service), §8.1 (DB rules), §8.3 (`ledger_db`, ledger rules, chart of accounts, hot accounts), §9.1 (`paystream.ledger.events.v1`), §9.4 (blocking retries for the ledger), §11.2 (the saga's LEDGER step), §14 F7 (posting fails after capture), §17 (ledger alerts), §19.2 row 8, ADR-0014 (ledger grants) |
 | **Exit criteria (blueprint §19.2)** | **Property-based test:** random postings always balance. **Duplicate events post once.** |
@@ -361,9 +361,11 @@ Notes:
 
 | Topic | Key | Partitions | Retention | Producer | Consumers |
 |---|---|---|---|---|---|
-| `paystream.ledger.events.v1` | `reference_id` (the payment) | 6 | 7 d | ledger-service (provisions it) | reconciliation (Phase 9), reporting (Phase 12) |
+| `paystream.ledger.events.v1` | `aggregate_id` (the payment) | 6 | 7 d | ledger-service (provisions it) | reconciliation (Phase 9), reporting (Phase 12) |
 
 Keyed by payment, like everything about one payment, so a payment's capture and refund entries stay ordered for their consumers.
+
+> **As built (8b, §13.2 item 1):** the key is the envelope's `aggregate_id`, which is the payment id: the event belongs to the **payment** aggregate, not a new `journal_entry` one.
 
 ### 5.3 Message `ledger.entry_posted` v1 (schema + compatibility tests, `schemas.lock`)
 
@@ -371,8 +373,7 @@ Keyed by payment, like everything about one payment, so a payment's capture and 
 {
   "journal_entry_id": "jrn_01J…",
   "entry_type": "PAYMENT_CAPTURE",
-  "reference_type": "PAYMENT",
-  "reference_id": "pay_01J…",
+  "payment_id": "pay_01J…",
   "currency": "INR",
   "amount": 125000,
   "fee": 2500,
@@ -387,6 +388,7 @@ Keyed by payment, like everything about one payment, so a payment's capture and 
 ```
 
 - New public id prefix `jrn_` (`IdPrefix.JOURNAL_ENTRY`).
+- **As built (8b, §13.2 item 1):** `reference_type`/`reference_id` became `payment_id`, and the envelope is `aggregate_type: payment`, `aggregate_id: pay_…`, `aggregate_version` = the version of the payment event that was booked. Released as `schemas/ledger.entry_posted/v1/r1.json` with the sample `capture-with-fee.json`.
 - `merchant_id` and `livemode` travel on the envelope, as for every event.
 - `amount`, `fee` and `net` are a convenience for Phase 9. The constructor checks `net + fee = amount` and that the lines balance.
 - `ledger.posting_failed` (in the blueprint's list) is **dropped**: a posting that fails goes to the DLT, which already has an alert metric (P8-8). An event that says "I failed" would be published by the same transaction that failed.
@@ -590,3 +592,53 @@ Double-entry and why Σdebit = Σcredit makes money conservation checkable · no
 - Each posting looks its accounts up by code (one indexed SELECT each). An in-memory cache must fill only **after commit**, or a rolled-back account would be cached. Not worth it before Phase 15 measures it.
 - The fee rate is read at posting time (§2.5, F8-j).
 - The account-opening race is handled by the unique key and a retry of transient lock failures. In the recorded run no retry was needed; the retry path itself is the consumer's (8b).
+
+## 13. Implementation notes (PR 8b: consumer, idempotent booking, `ledger.entry_posted`)
+
+### 13.1 What was built
+
+| Part | Where | Notes |
+|---|---|---|
+| Contract | `paystream-event-contracts`: `events/ledger/` (`LedgerEntryPostedV1`, `LedgerLine`, `LedgerDirection`, `LedgerEntryType`), `EventType.LEDGER_ENTRY_POSTED_V1`, `Topics.LEDGER_EVENTS`; schema + sample in `schemas.lock` | The constructor checks `net + fee = amount`, ≥ 2 lines in one currency, debits = credits = amount, account codes by regex. `entry_type` is an open enum (unknown → `UNKNOWN`) |
+| Id prefix | `IdPrefix.JOURNAL_ENTRY` = `jrn` | |
+| Migrations | `V2__outbox.sql`, `V3__inbox.sql` | Verbatim copies of the libraries' DDL, pinned by `OutboxConventionsTest` and `InboxMigrationTest` |
+| Consumer | `messaging/PaymentEventsListener`, `KafkaConfig`, `LedgerTopics`, `ConsumerProperties` | Group `ledger-service` on `paystream.payment.events.v1`, record ack, 4 threads. Error policy P7-8 unchanged: 3 transient DB exceptions retried forever with backoff (200 ms → 5 s), the rest to `paystream.payment.events.v1.ledger-service.dlt` on the same partition, `paystream.consumer.dlt{group}` |
+| Booking | `application/CaptureBooking.book` | One transaction: inbox row → `PostingRules.capture` → `PostingService.post` → outbox row only if `POSTED` |
+| Event | `application/LedgerEvents.posted` | fee = Σ `fee_revenue` lines, net = total − fee; causation = the payment event, correlation copied |
+| Topics | `ledger-service` provisions `paystream.ledger.events.v1` (6, 7 d) and its DLT (12, 30 d) when `KAFKA_PROVISION_TOPICS=true` | |
+| Metrics | `paystream.ledger.posting` (timer), `paystream.ledger.events.skipped{type}`, `paystream.ledger.entries.duplicate{reason=inbox\|idempotency_key}` | + 8a's `entries.posted` and the outbox relay's metrics |
+
+```
+t0  payment.captured evt_1 (pay_A, ₹1,250, v4)  → listener: PAYMENT_CAPTURED_V1
+t1  BEGIN
+      INSERT processed_events (ledger-service, evt_1)        lock 1: the inbox
+      INSERT journal_entries … payment_capture:pay_A          lock 2: the idempotency key
+      INSERT ledger_lines ×3; UPDATE account_balances +122,500
+      INSERT outbox_events ledger.entry_posted (pay_A, v4, causation evt_1)
+    COMMIT                                                    all four, or none
+t2  offset committed; the relay publishes ledger.entry_posted on paystream.ledger.events.v1
+```
+
+### 13.2 Changes from the design (and why)
+
+1. **`ledger.entry_posted` belongs to the payment aggregate (design gap).** §5.3 planned a journal entry as the subject, with `reference_type`/`reference_id`. But the released envelope schema closes `aggregate_type` to `payment | merchant | api_key`, and `AggregateType.fromWireName` throws on anything else; adding `journal_entry` would mean editing a released file (forbidden by `schemas.lock`) or a new envelope version for every event. Treating the event as "the payment's money was booked" fits better anyway: the key (§5.2) was already the payment, consumers (reconciliation, reporting) look things up by payment, and `aggregate_version` = the payment event's version lets them order it against the payment's own events. Rejected: keying by merchant (one hot partition per big merchant) and a `journal_entry` aggregate (needs an envelope change). The journal entry keeps its own id, `jrn_…`, in the payload.
+2. **An unknown `payment.captured` version is dead-lettered; other unknown types are skipped.** The design said "skip unknown events". For the ledger, skipping a capture it can't read is silently losing money, so `payment.captured` v2 goes to the DLT (deploy a ledger that knows v2, then replay). An unknown *type* (say a future `payment.disputed`) is not a capture, so it's skipped and counted. Undecodable bytes can't be told apart, so they go to the DLT.
+3. **Skip before the inbox.** ~10 event types per payment, 1 booked: the 9 others are acknowledged without a database write. The inbox only records events the ledger acted on.
+4. **DLT name** follows the Phase 7 convention `<topic>.<group>.dlt`: `paystream.payment.events.v1.ledger-service.dlt`, provisioned by ledger-service.
+5. **ITs run with the consumer and the relay on**, as in production. 8a's `PostingIT` now shares one context (MySQL + Kafka) with `PaymentEventsIT`: tests use their own merchants and payments, so they don't see each other's money.
+
+### 13.3 Evidence
+
+- **Exit criterion 2, "duplicate events post once", both halves now on Kafka** (`PaymentEventsIT`, real MySQL and Kafka):
+  - the **same event twice** → one entry, one inbox row, one `ledger.entry_posted` in the outbox, merchant balance 49,000 (₹500 − 2 %);
+  - the **same capture under a new event id** → both inbox rows, still one entry and one outbox event (the idempotency key).
+- Also in `PaymentEventsIT` (7 tests): a capture is booked and announced with the right numbers, version 4 and causation; the same capture with another amount → DLT, balance unchanged, the conflicting event's inbox row rolled back; another payment event type → no inbox row; garbage bytes and `payment.captured` v2 → DLT, nothing booked; an unknown event type → skipped, and the capture behind it on the partition is booked.
+- Unit: `ErrorHandlerTest` 2 (rejected, conflicting and violating events → DLT on the same partition; lock timeout, lost connection and no transaction retried 20× and never dead-lettered), `LedgerEventsTest` 2, `OutboxConventionsTest` 2, `InboxMigrationTest` 1. Contracts: `LedgerContractsTest` 5, `TopicsTest` +1, plus the shared sample/schema/compatibility suites over the new files.
+- **Mutation, caught:** writing the outbox event on `DUPLICATE` too → `theSameCaptureUnderANewEventIdIsBookedOnce` fails (2 events, expected 1).
+- ledger-service: 36 unit + 19 IT. **Full build** `./mvnw clean verify`: **1108 tests, 0 failures** (8a: 1078, +30).
+
+### 13.4 Known limitations (for 8c and later)
+
+- No balance API, invariant checker or end-to-end run on the Compose stack yet (8c).
+- The inbox and outbox tables are purged by the libraries' own jobs (`InboxPurgeJob`, 14 d by default; `OutboxPurgeJob`), on by default here as in the other services. The ledger's own tables are never purged: that's the point of a ledger.
+- A DLT'd capture is money not yet booked: the alert is `paystream.consumer.dlt{group=ledger-service}` > 0. Inspecting it follows `docs/runbooks/outbox.md` ("A dead letter appeared"); replaying it is a manual step, still unscripted.

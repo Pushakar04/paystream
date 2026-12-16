@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:paystream:event:ledger.entry_posted:v1",
+  "title": "ledger.entry_posted v1 (data)",
+  "description": "The ledger booked a movement of money: a balanced journal entry. The envelope's aggregate is the payment; aggregate_version is the version of the payment event that was booked.",
+  "type": "object",
+  "required": [
+    "journal_entry_id",
+    "entry_type",
+    "payment_id",
+    "currency",
+    "amount",
+    "fee",
+    "net",
+    "lines",
+    "effective_at"
+  ],
+  "properties": {
+    "journal_entry_id": {
+      "type": "string",
+      "pattern": "^jrn_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "entry_type": {
+      "type": "string",
+      "enum": [
+        "PAYMENT_CAPTURE"
+      ],
+      "description": "Open enum: readers map values they don't know to UNKNOWN"
+    },
+    "payment_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$",
+      "description": "ISO 4217"
+    },
+    "amount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Sum of debits = sum of credits. Minor units (paise, cents; whole yen). Never a decimal"
+    },
+    "fee": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "Paystream's fee in this entry; 0 when none. Minor units"
+    },
+    "net": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "amount - fee: what the merchant is owed from this entry. Minor units"
+    },
+    "lines": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "required": [
+          "account",
+          "direction",
+          "amount"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "pattern": "^[a-z][a-z_]{1,39}:(mer_[0-7][0-9A-HJKMNP-TV-Z]{25}:)?[A-Z]{3}:(test|live)$",
+            "description": "<account type>:[<merchant>:]<currency>:<mode>"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "DEBIT",
+              "CREDIT"
+            ]
+          },
+          "amount": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "Always positive; the direction carries the sign. Minor units"
+          }
+        }
+      }
+    },
+    "effective_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "description": "When the money moved (e.g. captured_at), not when it was booked. UTC, exactly 3 fractional digits"
+    }
+  }
+}

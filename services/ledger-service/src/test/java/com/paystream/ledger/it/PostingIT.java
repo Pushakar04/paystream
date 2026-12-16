@@ -1,6 +1,5 @@
 package com.paystream.ledger.it;
 
-import static com.paystream.ledger.infrastructure.Binary.bytes;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -14,7 +13,7 @@ import com.paystream.ledger.application.PostingService;
 import com.paystream.ledger.domain.CaptureFact;
 import com.paystream.ledger.domain.JournalEntry;
 import com.paystream.ledger.domain.PostingRules;
-import com.paystream.test.containers.MySqlContainerConfig;
+import com.paystream.ledger.support.AbstractLedgerIT;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -27,27 +26,19 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.UncategorizedSQLException;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.ActiveProfiles;
 
 /**
  * Posting against real MySQL: the transaction, duplicates (exit criterion, the idempotency-key
  * half; the inbox half is 8b), conflicts, concurrency, and the books checked by SQL after a random
  * history.
  */
-@SpringBootTest
-@Import(MySqlContainerConfig.class)
-@ActiveProfiles("it")
-class PostingIT {
+class PostingIT extends AbstractLedgerIT {
 
     @Autowired PostingService posting;
     @Autowired LedgerProperties properties;
-    @Autowired JdbcTemplate jdbc;
     @Autowired MeterRegistry meters;
 
     static CaptureFact capture(String merchant, long amount, String currency, boolean live) {

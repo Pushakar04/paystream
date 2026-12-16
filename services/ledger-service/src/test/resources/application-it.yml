@@ -1,9 +1,18 @@
 # Profile "it" (integration tests). MySQL is wired to Testcontainers by @ServiceConnection; these
-# values only satisfy the required placeholders. Grants are tested separately (LedgerGrantsIT),
-# against the real init scripts.
+# values only satisfy the required placeholders. The consumer and the outbox relay run as in
+# production. Grants are tested separately (LedgerGrantsIT), against the real init scripts.
 DB_HOST: replaced-by-service-connection
 DB_APP_PASSWORD: unused
+KAFKA_BOOTSTRAP_SERVERS: replaced-by-service-connection:9092
 spring:
   flyway:
     user: test
     password: test
+
+paystream:
+  kafka:
+    provision-topics: true
+  ledger:
+    consumer:
+      retry-initial: 50ms
+      retry-max: 200ms

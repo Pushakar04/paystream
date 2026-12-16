@@ -31,9 +31,50 @@ spring:
     password: ${DB_MIGRATOR_PASSWORD}
     locations: classpath:db/migration
 
+  # Kafka: same delivery settings as the other services (Phase 5). Values are EventCodec bytes.
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
+    client-id: ${spring.application.name}
+    producer:                    # the outbox relay (ledger.entry_posted) and dead letters
+      acks: all
+      compression-type: lz4
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        linger.ms: 5
+    consumer:
+      enable-auto-commit: false      # commit the offset after the booking committed
+      auto-offset-reset: earliest    # a new group must book captures already waiting (§6.3)
+      isolation-level: read-committed
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+      properties:
+        allow.auto.create.topics: false
+    admin:
+      fail-fast: false
+      operation-timeout: 5s
+      close-timeout: 2s
+      modify-topic-configs: false
+
 paystream:
+  outbox:
+    enabled: ${OUTBOX_RELAY_ENABLED:true}
+  kafka:
+    # Create the topics this service owns (ledger events, its dead-letter topic). true locally;
+    # false in AWS, where IaC creates them (P5-8).
+    provision-topics: ${KAFKA_PROVISION_TOPICS:false}
+    topics:
+      replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:}
+      min-insync-replicas: ${KAFKA_TOPIC_MIN_INSYNC_REPLICAS:}
   ledger:
     fee-rate-bps: ${LEDGER_FEE_RATE_BPS:200}   # 2.00% platform fee (P8-6)
+    consumer:
+      enabled: ${LEDGER_CONSUMER_ENABLED:true}
+      concurrency: 4               # consumer threads; 12 partitions are spread over instances x 4
+      retry-initial: 200ms         # transient DB errors only (P7-8): 200 ms, 400 ms, ... 5 s, unbounded
+      retry-max: 5s
 
 # Actuator on its own port (8184), like every service.
 management:
@@ -51,6 +92,9 @@ management:
   metrics:
     tags:
       application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        paystream.ledger.posting: true
 
 logging:
   structured:
