@@ -816,6 +816,16 @@ class PaymentSagaTest {
         }
 
         @Test
+        void aCaptureSuccessBeforeAnyAuthorizationIsOutOfOrderNotLate() {
+            Run r = new Run(CaptureMethod.AUTOMATIC); // still AUTHORIZATION_PENDING
+
+            Decision d = r.replyTo(PublicIds.newId(IdPrefix.EVENT), r.captured());
+
+            assertThat(d.verdict()).isEqualTo(Decision.Verdict.STALE);
+            assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.AUTHORIZATION_PENDING);
+        }
+
+        @Test
         void aCurrentCaptureSuccessIsNoDiscrepancy() {
             Run r = new Run(CaptureMethod.AUTOMATIC).inCapture();
 

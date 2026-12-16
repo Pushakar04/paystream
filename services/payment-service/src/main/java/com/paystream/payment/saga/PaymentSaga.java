@@ -318,7 +318,12 @@ public final class PaymentSaga {
             return Decision.discrepancy(
                     Decision.Discrepancy.LATE_AUTHORIZATION, beginVoid(p, s, now));
         }
-        if (data instanceof CaptureSucceededV1
+        // only a payment that was authorized can have had a capture sent: a capture success
+        // for one that never was (still AUTHORIZATION_PENDING, DECLINED...) is out of order or
+        // foreign, and the correlation check below ignores it (F7-g)
+        if (data instanceof CaptureSucceededV1 c
+                && p.amountAuthorized().minorUnits() > 0
+                && c.acquirerRequestId().startsWith(p.publicId() + ":capture:")
                 && st != PaymentStatus.CAPTURE_PENDING
                 && st != PaymentStatus.CAPTURE_UNKNOWN
                 && st != PaymentStatus.CAPTURED) {
