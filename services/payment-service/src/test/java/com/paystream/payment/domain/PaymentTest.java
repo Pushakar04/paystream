@@ -215,4 +215,99 @@ class PaymentTest {
                 .isInstanceOf(IllegalStateException.class);
         assertThat(CancellationReason.fromApiValue("capture_failed")).isEmpty();
     }
+
+    // --- Phase 7d: merchant capture, cancel and expiry of an authorization ----------------------
+
+    private static Payment authorized(CaptureMethod method) {
+        Payment p =
+                Payment.create(
+                        UUID.randomUUID(),
+                        false,
+                        new Payment.Details(
+                                Money.of(125000, Currency.INR),
+                                method,
+                                "card",
+                                "tok_visa",
+                                null,
+                                null,
+                                null,
+                                null),
+                        KEY,
+                        T0,
+                        EXPIRY);
+        p.confirm(KEY, T0);
+        p.authorized(auth(125_000, Currency.INR), T0, Duration.ofDays(7), UUID.randomUUID());
+        return p;
+    }
+
+    private static void assertCode(Runnable action, ErrorCode code) {
+        assertThatThrownBy(action::run)
+                .isInstanceOfSatisfying(
+                        PaystreamException.class, e -> assertThat(e.errorCode()).isEqualTo(code));
+    }
+
+    @Test
+    void theMerchantCapturesAManualAuthorization() {
+        Payment p = authorized(CaptureMethod.MANUAL);
+
+        p.requestCapture(100_000, KEY, T0.plusSeconds(5));
+
+        assertThat(p.getStatus()).isEqualTo(PaymentStatus.CAPTURE_PENDING);
+        StatusChange last = p.history().getLast();
+        assertThat(last.actor()).isEqualTo(KEY); // the merchant did it, not Paystream
+        assertThat(last.reason()).isEqualTo("capture_requested");
+    }
+
+    @Test
+    void captureRulesFromWrongPaymentToWrongAmount() {
+        Instant now = T0.plusSeconds(5);
+        // AUTOMATIC: CAPTURE_NOT_ALLOWED whatever the status
+        assertCode(() -> newPayment().requestCapture(1, KEY, now), ErrorCode.CAPTURE_NOT_ALLOWED);
+        assertCode(
+                () -> authorized(CaptureMethod.AUTOMATIC).requestCapture(1, KEY, now),
+                ErrorCode.CAPTURE_NOT_ALLOWED);
+        Payment manual = authorized(CaptureMethod.MANUAL);
+        Payment notYet = authorized(CaptureMethod.MANUAL);
+        notYet.cancel(CancellationReason.DUPLICATE, KEY, now);
+        assertCode(() -> notYet.requestCapture(1, KEY, now), ErrorCode.INVALID_STATE_TRANSITION);
+        assertCode(
+                () -> manual.requestCapture(1, KEY, manual.getExpiresAt()),
+                ErrorCode.PAYMENT_EXPIRED);
+        assertCode(() -> manual.requestCapture(0, KEY, now), ErrorCode.AMOUNT_EXCEEDS_CAPTURABLE);
+        assertCode(
+                () -> manual.requestCapture(125_001, KEY, now),
+                ErrorCode.AMOUNT_EXCEEDS_CAPTURABLE);
+        assertThat(manual.getStatus()).isEqualTo(PaymentStatus.AUTHORIZED);
+
+        manual.requestCapture(125_000, KEY, now); // all of it is fine
+        assertThat(manual.getStatus()).isEqualTo(PaymentStatus.CAPTURE_PENDING);
+    }
+
+    @Test
+    void cancelAndExpirySayWhetherAHoldMustBeReleased() {
+        assertThat(newPayment().cancel(CancellationReason.DUPLICATE, KEY, T0)).isFalse();
+        assertThat(authorized(CaptureMethod.MANUAL).cancel(CancellationReason.DUPLICATE, KEY, T0))
+                .isTrue();
+
+        Payment created = newPayment();
+        assertThat(created.expire(created.getExpiresAt())).isFalse();
+        Payment manual = authorized(CaptureMethod.MANUAL);
+        assertThatThrownBy(() -> manual.expire(manual.getExpiresAt().minusNanos(1000)))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(manual.expire(manual.getExpiresAt())).isTrue();
+        assertThat(manual.history().getLast().actor()).isEqualTo(Actor.system());
+    }
+
+    /** Semantic lock (§5.1): an outcome in flight can't be cancelled until it lands. */
+    @Test
+    void aPaymentInFlightCanNotBeCancelledOrExpired() {
+        Payment pending = newPayment();
+        pending.confirm(KEY, T0);
+        assertInvalidTransition(() -> pending.cancel(CancellationReason.DUPLICATE, KEY, T0));
+        assertInvalidTransition(() -> pending.expire(pending.getExpiresAt()));
+
+        Payment capturing = authorized(CaptureMethod.MANUAL);
+        capturing.requestCapture(1, KEY, T0);
+        assertInvalidTransition(() -> capturing.cancel(CancellationReason.DUPLICATE, KEY, T0));
+    }
 }

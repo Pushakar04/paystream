@@ -27,7 +27,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Supplier;
-import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
@@ -131,7 +131,7 @@ public class PaymentService {
                                         scope(caller, call),
                                         call,
                                         () -> {
-                                            Payment p = loadOwned(caller, paymentId);
+                                            Payment p = loadForUpdate(caller, paymentId);
                                             confirmNow(p, caller, clock.instant());
                                             return p;
                                         },
@@ -139,6 +139,48 @@ public class PaymentService {
         if (!result.replayed()) {
             meters.counter("paystream.payments.transitions", "to", "AUTHORIZATION_PENDING")
                     .increment();
+        }
+        return result;
+    }
+
+    /**
+     * The merchant captures a MANUAL payment (design §5.1, P7-12): CAPTURE_PENDING, {@code
+     * payment.capture_pending} and the capture command in one transaction; the bank's answer comes
+     * later. {@code amount} null = everything authorized.
+     */
+    public IdempotentResult capture(
+            Caller caller,
+            UUID paymentId,
+            Long amount,
+            IdempotentCall call,
+            Function<Payment, StoredResponse> render) {
+        caller.requireApiKey();
+        IdempotentResult result =
+                withOneRetryOnConflict(
+                        "capture",
+                        () ->
+                                idempotency.execute(
+                                        scope(caller, call),
+                                        call,
+                                        () -> {
+                                            Payment p = loadForUpdate(caller, paymentId);
+                                            Instant now = clock.instant();
+                                            long captureAmount =
+                                                    amount != null
+                                                            ? amount
+                                                            : p.amountAuthorized().minorUnits();
+                                            p.requestCapture(captureAmount, actor(caller), now);
+                                            payments.flush();
+                                            String correlationId = RequestIdFilter.current();
+                                            outbox.append(
+                                                    PaymentEvents.capturePending(
+                                                            p, captureAmount, correlationId, null));
+                                            saga.capture(p, captureAmount, now, correlationId);
+                                            return p;
+                                        },
+                                        render));
+        if (!result.replayed()) {
+            meters.counter("paystream.payments.transitions", "to", "CAPTURE_PENDING").increment();
         }
         return result;
     }
@@ -216,18 +258,22 @@ public class PaymentService {
                                         scope(caller, call),
                                         call,
                                         () -> {
-                                            Payment p = loadOwned(caller, paymentId);
+                                            Payment p = loadForUpdate(caller, paymentId);
                                             var previous = p.getStatus();
-                                            p.cancel(reason, actor(caller), clock.instant());
+                                            Instant now = clock.instant();
+                                            boolean holdToRelease =
+                                                    p.cancel(reason, actor(caller), now);
                                             // Flush: runs the versioned UPDATE now (a concurrent
                                             // change fails here) and gives the event the new
                                             // version.
                                             payments.flush();
+                                            String correlationId = RequestIdFilter.current();
                                             outbox.append(
                                                     PaymentEvents.cancelled(
-                                                            p,
-                                                            previous,
-                                                            RequestIdFilter.current()));
+                                                            p, previous, correlationId));
+                                            if (holdToRelease) { // P7-6: CANCELLED now, void after
+                                                saga.releaseHold(p, now, correlationId);
+                                            }
                                             return p;
                                         },
                                         render));
@@ -247,7 +293,8 @@ public class PaymentService {
         for (int attempt = 1; ; attempt++) {
             try {
                 return work.get();
-            } catch (ObjectOptimisticLockingFailureException e) {
+            } catch (ConcurrencyFailureException e) {
+                // optimistic conflict, or a lock wait timeout / deadlock victim: both transient
                 meters.counter("paystream.payments.optimistic.conflicts", "operation", operation)
                         .increment();
                 if (attempt == 2) {
@@ -264,10 +311,21 @@ public class PaymentService {
                 caller.merchantId(), caller.mode() == ApiKeyMode.LIVE, call.key());
     }
 
+    /**
+     * For a change: the row is locked until commit (see {@link
+     * PaymentRepository#findByIdForUpdate}).
+     */
+    private Payment loadForUpdate(Caller caller, UUID paymentId) {
+        return owned(caller, payments.findByIdForUpdate(paymentId));
+    }
+
     private Payment loadOwned(Caller caller, UUID paymentId) {
+        return owned(caller, payments.findById(paymentId));
+    }
+
+    private static Payment owned(Caller caller, java.util.Optional<Payment> loaded) {
         Payment p =
-                payments.findById(paymentId)
-                        .filter(found -> found.getMerchantId().equals(caller.merchantId()))
+                loaded.filter(found -> found.getMerchantId().equals(caller.merchantId()))
                         .orElseThrow(() ->
                                 new PaystreamException(
                                         ErrorCode.RESOURCE_NOT_FOUND, "Payment not found."));

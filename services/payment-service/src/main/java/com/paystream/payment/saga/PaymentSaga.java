@@ -78,6 +78,10 @@ public final class PaymentSaga {
     }
 
     public Decision onReply(Payment p, SagaInstance s, EventEnvelope reply, Instant now) {
+        Decision late = lateSuccess(p, s, reply.data(), now);
+        if (late != null) {
+            return late;
+        }
         if (reply.causationId() == null
                 || s.currentCommandId() == null
                 || !s.currentCommandId().equals(uuid(reply.causationId()))) {
@@ -88,7 +92,7 @@ public final class PaymentSaga {
         return switch (s.step()) {
             case AUTHORIZE -> afterAuthorize(p, s, data, now);
             case CAPTURE -> afterCapture(p, s, data, now);
-            case VOID -> afterVoid(s, data, now);
+            case VOID -> afterVoid(p, s, data, now);
             case INQUIRE ->
                     s.inquiryOperation() == AcquirerOperation.CAPTURE
                             ? afterCapture(p, s, data, now)
@@ -96,6 +100,24 @@ public final class PaymentSaga {
             // a finished saga waits for no command: currentCommandId is null, caught above
             case WAITING, DONE -> throw violation(s, data);
         };
+    }
+
+    /**
+     * The merchant captures a MANUAL payment (P7-12), already moved to CAPTURE_PENDING by the
+     * caller. Capture n+1 after a failed one gets a new {@code acquirer_request_id}.
+     */
+    public SagaCommand capture(Payment p, SagaInstance s, long amount, Instant now) {
+        requireWaiting(s, "capture");
+        return startCapture(p, s, amount, now);
+    }
+
+    /**
+     * The payment was cancelled or expired while AUTHORIZED (P7-6, P7-11): release the hold. The
+     * payment's final status is already committed with this; the void is retried until it lands.
+     */
+    public SagaCommand releaseHold(Payment p, SagaInstance s, Instant now) {
+        requireWaiting(s, "void");
+        return beginVoid(p, s, now);
     }
 
     /** The alarm of a saga whose {@link NextAction} is SEND went off. */
@@ -138,7 +160,7 @@ public final class PaymentSaga {
                 if (p.getCaptureMethod() == CaptureMethod.AUTOMATIC) {
                     command = beginCapture(p, s, a.amountAuthorized(), changes, now);
                 } else {
-                    s.waitForMerchant(now); // manual capture: Phase 7d
+                    s.waitForMerchant(now); // the merchant captures (capture) or cancels
                 }
             }
             case AuthorizationDeclinedV1 d -> {
@@ -191,19 +213,41 @@ public final class PaymentSaga {
         return Decision.applied(changes, command);
     }
 
-    /** P7-6: a void is retried until it succeeds; only a refusal needs a person. */
-    private Decision afterVoid(SagaInstance s, EventPayload data, Instant now) {
+    /**
+     * P7-6: a void is retried until it succeeds; only a refusal needs a person.
+     *
+     * <ul>
+     *   <li>Unknown: the void may have landed, so the <b>same</b> request id goes again, and
+     *       authorization-service inquires instead of POSTing (7b: one POST per request id).
+     *   <li>Failed (never sent, never processed): it did not happen, and the same request id would
+     *       only get the same FAILED re-reply forever. The next try is {@code void:n+1}, a fresh
+     *       POST: voiding is idempotent per authorization at the acquirer (§15.2).
+     * </ul>
+     */
+    private Decision afterVoid(Payment p, SagaInstance s, EventPayload data, Instant now) {
         switch (data) {
             case VoidSucceededV1 v -> s.complete(now);
             case OperationFailedV1 f
                     when f.failureCode() == OperationFailureCode.ACQUIRER_REJECTED_REQUEST ->
                     // e.g. already captured: retrying can't help (7b §13.2 item 5)
                     s.stuck(VOID_REJECTED, now);
-            case OperationFailedV1 f -> s.sendAt(now.plus(voidDelay(s)), now);
+            case OperationFailedV1 f -> {
+                int next = attemptOf(s.operationKey()) + 1;
+                s.retryAs(
+                        AcquirerRequestIds.of(p.publicId(), AcquirerOperation.VOID, next),
+                        now.plus(voidDelay(s)),
+                        now);
+            }
             case OperationOutcomeUnknownV1 u -> s.sendAt(now.plus(voidDelay(s)), now);
             default -> throw violation(s, data);
         }
         return Decision.applied(List.of(), null);
+    }
+
+    /** n in {@code <payment>:<operation>:<n>} (P7-2). */
+    static int attemptOf(String acquirerRequestId) {
+        return Integer.parseInt(
+                acquirerRequestId.substring(acquirerRequestId.lastIndexOf(':') + 1));
     }
 
     // --- shared moves --------------------------------------------------------------------------
@@ -211,6 +255,10 @@ public final class PaymentSaga {
     private SagaCommand beginCapture(
             Payment p, SagaInstance s, long amount, List<PaymentChange> changes, Instant now) {
         changes.add(new CapturePending(amount));
+        return startCapture(p, s, amount, now);
+    }
+
+    private SagaCommand startCapture(Payment p, SagaInstance s, long amount, Instant now) {
         s.captureRequested(amount);
         String key =
                 AcquirerRequestIds.of(p.publicId(), AcquirerOperation.CAPTURE, s.captureAttempt());
@@ -232,10 +280,64 @@ public final class PaymentSaga {
             return null;
         }
         changes.add(new CancelledAfterCaptureFailure());
+        return beginVoid(p, s, now);
+    }
+
+    /**
+     * A void starts as {@code <payment>:void:1}; tries whose outcome is unknown reuse it, a try
+     * that definitively failed moves to {@code void:n+1} (see {@code afterVoid}).
+     */
+    private SagaCommand beginVoid(Payment p, SagaInstance s, Instant now) {
         String key = AcquirerRequestIds.of(p.publicId(), AcquirerOperation.VOID, 1);
         SagaCommand command = new SagaCommand.Void(newCommandId(), key, authorizationKey(p));
         s.begin(SagaStep.VOID, key, uuid(command.eventId()), deadline(now), now);
         return command;
+    }
+
+    /**
+     * §2.6/§2.8: a success the acquirer reports for a payment Paystream already ended, whatever
+     * command it answers. Checked before the correlation check, because such a reply is, by
+     * definition, an answer to no current command.
+     *
+     * <ul>
+     *   <li>An approval of this payment's authorization while the payment is DECLINED or FAILED: we
+     *       told the merchant "no", the payer has a hold. Void it (unless a void is already the
+     *       saga's step). CANCELLED and EXPIRED payments already release their hold.
+     *   <li>A capture success while the payment isn't capturing or captured: money moved and a void
+     *       can't undo it. Counted and logged for a person (refunds are Phase 9).
+     * </ul>
+     *
+     * @return null when the reply is not such a discrepancy
+     */
+    private Decision lateSuccess(Payment p, SagaInstance s, EventPayload data, Instant now) {
+        PaymentStatus st = p.getStatus();
+        if (data instanceof AuthorizationApprovedV1 a
+                && (st == PaymentStatus.DECLINED || st == PaymentStatus.FAILED)
+                && a.acquirerRequestId().equals(authorizationKey(p))
+                && s.step() != SagaStep.VOID) {
+            return Decision.discrepancy(
+                    Decision.Discrepancy.LATE_AUTHORIZATION, beginVoid(p, s, now));
+        }
+        // only a payment that was authorized can have had a capture sent: a capture success
+        // for one that never was (still AUTHORIZATION_PENDING, DECLINED...) is out of order or
+        // foreign, and the correlation check below ignores it (F7-g)
+        if (data instanceof CaptureSucceededV1 c
+                && p.amountAuthorized().minorUnits() > 0
+                && c.acquirerRequestId().startsWith(p.publicId() + ":capture:")
+                && st != PaymentStatus.CAPTURE_PENDING
+                && st != PaymentStatus.CAPTURE_UNKNOWN
+                && st != PaymentStatus.CAPTURED) {
+            return Decision.discrepancy(Decision.Discrepancy.LATE_CAPTURE, null);
+        }
+        return null;
+    }
+
+    private static void requireWaiting(SagaInstance s, String what) {
+        if (s.status() != SagaStatus.WAITING || s.step() != SagaStep.WAITING) {
+            // an AUTHORIZED payment's saga always waits for the merchant: a bug if not
+            throw new IllegalStateException(
+                    "Saga " + s.getId() + " is " + s.status() + "/" + s.step() + ", can't " + what);
+        }
     }
 
     /**

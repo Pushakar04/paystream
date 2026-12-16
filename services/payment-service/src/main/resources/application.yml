@@ -155,6 +155,7 @@ management:
     distribution:
       percentiles-histogram:
         http.server.requests: true
+        paystream.payment.confirm_to_terminal: true
 
 logging:
   structured:

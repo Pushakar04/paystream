@@ -151,6 +151,21 @@ public class SagaInstance implements Persistable<UUID> {
         this.updatedAt = now;
     }
 
+    /**
+     * The try definitively did not happen (never sent, never processed): the next try is a new
+     * operation at the acquirer, {@code key}, sent at {@code at}. No command is in flight until
+     * then, so a late duplicate of the failed reply is stale. {@code stepAttempt} keeps counting
+     * every try, for the backoff and the alert.
+     */
+    void retryAs(String key, Instant at, Instant now) {
+        this.status = SagaStatus.RUNNING;
+        this.operationKey = key;
+        this.currentCommandId = null;
+        this.nextAction = NextAction.SEND;
+        this.nextActionAt = at;
+        this.updatedAt = now;
+    }
+
     void captureRequested(long amount) {
         this.captureAttempt++;
         this.captureAmount = amount;
@@ -241,6 +256,11 @@ public class SagaInstance implements Persistable<UUID> {
 
     public NextAction nextAction() {
         return nextAction;
+    }
+
+    /** When the merchant confirmed (the saga starts in the confirm transaction). */
+    public Instant createdAt() {
+        return createdAt;
     }
 
     public Instant nextActionAt() {

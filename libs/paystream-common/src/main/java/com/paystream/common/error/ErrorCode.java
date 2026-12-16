@@ -33,6 +33,7 @@ public enum ErrorCode {
     INVALID_STATE_TRANSITION(409, "Invalid state transition"),
     CONCURRENT_MODIFICATION(409, "Concurrent modification"),
     CONFLICT(409, "Conflict"),
+    CAPTURE_NOT_ALLOWED(409, "This payment is captured automatically"),
     EMAIL_ALREADY_REGISTERED(409, "Email already registered"),
     LAST_OWNER(409, "A merchant must keep at least one active owner"),
     // 422
