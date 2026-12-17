@@ -16,8 +16,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * The acquirer API (§3): {@code POST /authorize}, {@code /capture}, {@code /void}, {@code GET
- * /status/{requestId}}, plus {@code /_sim/*} for tests.
+ * The acquirer API (§3): {@code POST /authorize}, {@code /capture}, {@code /void}, {@code /refund}
+ * (Phase 9b), {@code GET /status/{requestId}}, plus {@code /_sim/*} for tests.
  *
  * <p>The ledger decides; this class only validates, waits and answers. Every call waits a random
  * latency between {@code latency-min} and {@code latency-max}; slow tokens wait {@code slow-delay}
@@ -63,6 +63,15 @@ public class AcquirerController {
         requestId(r.requestId(), "request_id");
         requestId(r.authorizationRequestId(), "authorization_request_id");
         return answer(ledger.voidAuthorization(r));
+    }
+
+    @PostMapping("/refund")
+    public ResponseEntity<?> refund(@RequestBody Api.RefundRequest r) {
+        requestId(r.requestId(), "request_id");
+        requestId(r.captureRequestId(), "capture_request_id");
+        amount(r.amount());
+        currency(r.currency());
+        return answer(ledger.refund(r));
     }
 
     /** The inquiry. Read-only, so it is never slow and never fails on purpose. */

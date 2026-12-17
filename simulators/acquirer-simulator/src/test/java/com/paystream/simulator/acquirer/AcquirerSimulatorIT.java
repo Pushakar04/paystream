@@ -157,6 +157,44 @@ class AcquirerSimulatorIT {
     }
 
     @Test
+    void refundOverHttpAndItsInquiry() throws Exception {
+        send("POST", "/authorize", authorize("a1", "tok_visa"), KEY);
+        send("POST", "/capture", capture("c1", "a1", 600), KEY);
+
+        var refunded =
+                send(
+                        "POST",
+                        "/refund",
+                        "{\"request_id\":\"r1\",\"capture_request_id\":\"c1\",\"amount\":400,\"currency\":\"INR\"}",
+                        KEY);
+        var tooMuch =
+                send(
+                        "POST",
+                        "/refund",
+                        "{\"request_id\":\"r2\",\"capture_request_id\":\"c1\",\"amount\":201,\"currency\":\"INR\"}",
+                        KEY);
+
+        assertThat(refunded.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(refunded.body()).path("operation").asString()).isEqualTo("REFUND");
+        assertThat(json.readTree(refunded.body()).path("status").asString()).isEqualTo("REFUNDED");
+        assertThat(json.readTree(tooMuch.body()).path("decline_code").asString())
+                .isEqualTo("refund_exceeds_captured");
+        assertThat(
+                        json.readTree(send("GET", "/status/r1", null, KEY).body())
+                                .path("status")
+                                .asString())
+                .isEqualTo("REFUNDED");
+        assertThat(
+                        send(
+                                        "POST",
+                                        "/refund",
+                                        "{\"request_id\":\"r3\",\"capture_request_id\":\"c1\",\"amount\":0,\"currency\":\"INR\"}",
+                                        KEY)
+                                .statusCode())
+                .isEqualTo(400);
+    }
+
+    @Test
     void invalidRequestsAre400() throws Exception {
         assertThat(
                         send(

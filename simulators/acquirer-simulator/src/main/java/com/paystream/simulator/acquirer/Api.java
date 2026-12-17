@@ -17,17 +17,23 @@ public final class Api {
 
     public record VoidRequest(String requestId, String authorizationRequestId) {}
 
+    /** Phase 9b: give back {@code amount} of the capture {@code captureRequestId}. */
+    public record RefundRequest(
+            String requestId, String captureRequestId, Long amount, String currency) {}
+
     public enum Operation {
         AUTHORIZE,
         CAPTURE,
-        VOID
+        VOID,
+        REFUND
     }
 
     public enum Status {
         APPROVED,
         DECLINED,
         CAPTURED,
-        VOIDED
+        VOIDED,
+        REFUNDED
     }
 
     public record Card(String brand, String last4) {}
