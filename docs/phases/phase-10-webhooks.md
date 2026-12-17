@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | **Design for approval** (decisions P10-1..15, §11). No code yet |
-| **Branch** | `phase/10-webhooks` |
+| **Status** | Design approved (P10-1..15, §11). **10a** in review (§12); 10b, 10c to do |
+| **Branch** | `phase/10-webhooks` (design), `phase/10a-endpoints` |
 | **Blueprint sections** | §2.1 FR-10 (webhook registration, signed delivery, retries, delivery log, manual redelivery); §2.2 NFR "first delivery attempt p95 < 5 s"; §2.3 (webhooks at-least-once, unordered); §2.4 F8 (endpoint down for hours); §5 (notification-service row); §7.2 (webhook endpoints API); §8.4 (`notification_db`); §12.6 (delivery failure and retry); §14.1 (merchant webhook: 10 s timeout, per-host bulkhead); §15 (webhook signatures, SSRF protection); ADR-011 (retries scheduled in the DB); §19.2 row 10 |
 | **Exit criteria (blueprint §19.2)** | **A failing endpoint follows the retry schedule.** **A signature-verification sample is in the README.** |
 | **Planned PRs** | **10a** notification-service skeleton, endpoint management API, secrets (encrypted, rotation), SSRF check at registration, gateway routes · **10b** event consumer → public events → deliveries; the delivery scheduler (lease, signed POST through an SSRF-safe client, the schedule, DEAD, auto-disable) · **10c** delivery log + manual redelivery, sample receiver + README verification, E2E, learning doc (P10-14) |
@@ -536,3 +536,75 @@ At-least-once delivery and why the receiver must be idempotent · HMAC signature
 
 - **Blueprint §12.6**: the schedule and its total (P10-6).
 - **`docs/learning/phase-09-concepts.md` §12** said "a merchant who was paid out (Phase 10)". Payouts are **not** in the roadmap (phase-08 §2.9, blueprint §2 out of scope); Phase 10 is webhooks. Corrected to "a merchant whose balance was already paid out (payouts are outside this roadmap)".
+
+---
+
+## 12. Implementation notes (PR 10a: notification-service, endpoint API, secrets, URL policy)
+
+### 12.1 What was built
+
+| Part | Where | Notes |
+|---|---|---|
+| Service | `services/notification-service` (:8085 / :8185, `notification_db`) | Web, security starter (passports), JDBC, Flyway. No Kafka yet: the consumer, inbox and HTTP client come in 10b. `make run-notification` |
+| Schema | `V1__webhook_endpoints.sql` | `webhook_endpoints` as in §4, plus `previous_key_id` (the previous secret may have been encrypted with another key) and CHECKs: status ↔ `disabled_reason`, rotation columns null together, `enabled_events` a non-empty JSON array |
+| Grants | `deploy/docker-compose/mysql/init/03-notification-grants.sql` | `notification_app`: SELECT, INSERT, UPDATE; **no DELETE**. `make db-grants` now applies 02 and 03 to an existing volume |
+| Secrets | `secret/Secrets`, `secret/SecretCipher` | `whsec_` + 32 random bytes (base64url). AES-256-GCM, 12-byte random nonce, 128-bit tag, **AAD = endpoint id**, `key_id` stored per ciphertext. A missing or non-32-byte key fails startup |
+| URL policy | `endpoint/UrlPolicy` (pure), `endpoint/AddressResolver` (port) | Syntax (https, absolute, host, no `user:pass@`, no fragment, ≤ 2,048) then **every** resolved address must be public (§2.7 list + reserved/documentation ranges, NAT64 and 6to4 forms). `isPublic(InetAddress)` is public so 10b's DNS resolver calls the same rule |
+| Event types | `endpoint/EventTypes` | The 10 public types + `*` (alone). Duplicates removed, order kept |
+| Rules | `endpoint/EndpointService` | Roles, modes, limit, PATCH, DELETE (status), rotation. Controllers only map HTTP |
+| Store | `infrastructure/EndpointStore` (JdbcTemplate) | Every read scoped by `merchant_id`; updates optimistic on `version` (lost update → 409 `CONCURRENT_MODIFICATION`) |
+| API | `api/EndpointController`, `api/Dtos` | `POST/GET /v1/webhook-endpoints`, `GET/PATCH/DELETE /v1/webhook-endpoints/{whe_}`, `POST …/{whe_}/rotate-secret`. Secret in the create/rotate response only, with `Cache-Control: no-store` |
+| Errors | `ErrorCode` | `URL_NOT_ALLOWED` 422, `UNKNOWN_EVENT_TYPE` 422, `ENDPOINT_LIMIT_REACHED` 409 (10b/10c add `DELIVERY_IN_PROGRESS`, `ENDPOINT_DISABLED`) |
+| Gateway | `RoutesConfig` route `webhooks`, `GatewayProperties.notificationServiceUrl` | `/v1/webhook-endpoints`, `/v1/webhook-endpoints/**`, `/v1/events/**`, `/v1/webhook-deliveries/**`; PROTECTED; own rate-limit bucket `webhooks` (20, 10/s). `NOTIFICATION_SERVICE_URL` (local: `http://localhost:8085`) |
+
+**Wire format** (snake_case):
+
+```json
+{ "id": "whe_01MA…", "object": "webhook_endpoint", "livemode": false,
+  "url": "https://hooks.example.com/paystream", "description": "orders service",
+  "enabled_events": ["payment.captured", "refund.succeeded"],
+  "status": "enabled", "disabled_reason": null,
+  "previous_secret_expires_at": null, "created_at": "2026-12-17T07:27:31.120Z",
+  "secret": "whsec_…" }            ← create and rotate-secret only
+```
+
+### 12.2 Changes from the design (and why)
+
+1. **V1 holds only `webhook_endpoints` (§4 had one V1 with four tables).** Events, deliveries, attempts and the inbox arrive in 10b's migrations next to the code that writes them, as in 9a ("no column it doesn't use"). The §4 DDL is still the plan for those tables.
+2. **The endpoint list is not paginated (§5.1 said cursor-paginated).** At most 16 endpoints per mode (32 per merchant): one page always holds them all. The response is already `{"object":"list","data":[…]}`, so adding `has_more`/`starting_after` later is not a breaking change. The **delivery** log (10c) is paginated, as designed.
+3. **Users list both modes; `?livemode=` filters.** §2.11 said "all roles, both modes". An API key sees only its mode, and `?livemode=` of the other mode is 403 `MODE_MISMATCH` (as asking for the other mode on create).
+4. **`previous_key_id` column added.** Without it, a key rotation (Phase 15/17) during a secret-rotation overlap would leave the previous secret unreadable.
+5. **A malformed endpoint id is 404**, unlike payments/refunds (400 since Phase 3): §2.11 says ids must not be probe-able, and "not yours", "deleted" and "garbage" all look the same.
+6. **Rotating during an overlap drops the oldest secret.** At most two secrets sign at any time (current + previous); `PT0S` drops the previous at once. Allowed range `PT0S`…`PT24H` (`max-rotation-overlap`), default 24 h; otherwise 400.
+7. **Live endpoints are not checked against the merchant's live-mode status.** notification-service doesn't know it, and a live endpoint of a merchant without live mode never receives anything (no live events exist). A live API key can only exist once live mode is enabled anyway.
+
+### 12.3 Design points worth knowing
+
+- **One rejection message for "private" and "doesn't resolve".** Otherwise the API becomes an oracle: an attacker registers `https://db-1.internal.corp/` and learns from the message whether that name exists inside our network.
+- **IPv6 forms of IPv4 addresses.** `::ffff:127.0.0.1`, `64:ff9b::a00:1` (NAT64) and `2002:a00:1::` (6to4) all lead to a private IPv4 address; the policy unwraps the embedded address and checks it. Java turns `::ffff:a.b.c.d` text into an `Inet4Address`, but a resolver can return an `Inet6Address` with the same bytes, so both paths are checked (the property test builds `Inet6Address` explicitly).
+- **The endpoint limit is a soft limit.** Two concurrent creates at 15 can both see 15 and both insert (17 rows). Preventing it needs a lock on a parent row that this service doesn't have; the extra endpoint is harmless (no money moves, deletable) and the limit exists to bound fan-out, not as a security boundary. Documented, not fixed.
+- **No `Idempotency-Key`** (P10-12): a retried create gives a second endpoint with its own secret; the merchant deletes one.
+
+### 12.4 Evidence
+
+- **Unit (88):**
+  - `UrlPolicyTest` (73 incl. parameterized): 19 refused URLs (http, credentials, fragment, relative, private, metadata, mixed public+private resolution, unresolvable, IP literals incl. `[::ffff:127.0.0.1]`, `localhost`), same message for private/unresolvable, the local exception (test mode only, http/https on `localhost`/`127.0.0.1`/`host.docker.internal`, never live, never other private hosts), 35 blocked and 15 public addresses at the range edges (e.g. 100.63.255.255 public, 100.64.0.1 blocked).
+  - `UrlPolicyPropertyTest` (jqwik): 2,000 random addresses inside every blocked IPv4 range, each as IPv4, IPv4-mapped, NAT64 and 6to4 → all refused; 1,000 random IPv6 in fc00::/7, fe80::/10, fec0::/10, ff00::/8 → refused; 1,000 random IPv4 → public exactly when outside every range, in both forms.
+  - `SecretCipherTest` (7): round trip, fresh nonce, ciphertext moved to another endpoint fails (AAD), one flipped bit fails, another key / key id fails, missing or 16-byte key fails at startup, secret format.
+  - `EventTypesTest` (5).
+- **IT against MySQL (17):**
+  - `EndpointApiIT` (13): create (201, `Location`, `no-store`, secret once, stored encrypted and decryptable only with this endpoint id); SSRF URLs refused with nothing stored; localhost test-only; unknown types; limit 16 per mode, other mode separate, deleted ones don't count; mode isolation for keys and `MODE_MISMATCH`; users list both modes and must state `livemode` on create; roles (VIEWER reads only; OWNER/ADMIN/DEVELOPER write; no passport 401; anonymous/service 403); 404 for another merchant's id on every verb, for `whe_nope` and for a `pay_` id; PATCH (disable → `manual`, re-enable, url/description/events, SSRF on URL change leaves the row unchanged, empty description clears); re-enabling a FAILING endpoint clears `failing_since`; DELETE keeps the row as DELETED and hides it; rotation (both secrets decryptable during the overlap, a second rotation drops the oldest, `PT0S`, bad durations 400); a stale write loses (`version`).
+  - `NotificationGrantsIT` (4): real init scripts; `notification_app` SELECT/INSERT/UPDATE yes, DELETE denied (1142), no DDL, no other schema; CHECKs refuse DISABLED without a reason and an empty event list; re-running 03 is idempotent.
+- **Gateway:** `ApiKeyGatewayIT.webhookPathsAreRoutedWithAPassport`: the four path shapes reach notification-service with a passport carrying the merchant; no credential → 401.
+- **Mutations** (each applied, run, caught, reverted):
+
+  | Mutation | Caught by |
+  |---|---|
+  | M1 drop the CGNAT range (100.64/10) | `UrlPolicyPropertyTest.everyFormOfABlockedAddressIsRefused` |
+  | M2 local exception also for live mode | `UrlPolicyTest.theLocalExceptionIsForTestModeOnly` |
+  | M3 trust IPv4-mapped IPv6 without unwrapping | `UrlPolicyPropertyTest` (both properties) |
+  | M4 encrypt without AAD | `SecretCipherTest.roundTrip` |
+  | M5 API keys see endpoints of the other mode | `EndpointApiIT.anApiKeySeesOnlyItsModeAndUsersChooseTheMode` |
+  | M6 re-enable keeps `failing_since` | `EndpointApiIT.reEnablingAFailingEndpointClearsFailingSince` |
+- **Full build:** BUILD SUCCESS, 1,445 tests (1,339 at `phase-09`).
+- **Found by the tests:** `cond ? boolean : Boolean` unboxed a null `livemode` (a user listing both modes) → NPE → 500. Rewritten without the ternary.
