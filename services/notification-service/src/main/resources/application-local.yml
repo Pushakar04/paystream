@@ -1,0 +1,27 @@
+# Profile "local": run against the Docker Compose infrastructure. LOCAL-ONLY credentials matching
+# deploy/docker-compose/.env.example; they protect nothing but your laptop.
+
+spring:
+  datasource:
+    password: ${DB_APP_PASSWORD:local-app-pw-change-me}
+  flyway:
+    password: ${DB_MIGRATOR_PASSWORD:local-migrator-pw-change-me}
+
+paystream:
+  webhooks:
+    allow-insecure-local-urls: true     # test-mode http://localhost endpoints (the sample receiver)
+    secrets:
+      # LOCAL-ONLY key: base64 of the 32-byte text 'local-only-webhook-secrets-key!!'. Anything encrypted with it is readable by
+      # anyone with this repository: never use it outside your laptop.
+      key: ${WEBHOOK_SECRETS_KEY:bG9jYWwtb25seS13ZWJob29rLXNlY3JldHMta2V5ISE=}
+  security:
+    passport:
+      jwk-set-uri: ${PASSPORT_JWKS_URI:http://localhost:8080/.well-known/passport-jwks.json}
+
+DB_HOST: localhost
+DB_SSL_MODE: PREFERRED
+
+logging:
+  structured:
+    format:
+      console: ""

@@ -37,12 +37,15 @@ public enum ErrorCode {
     REFUND_NOT_ALLOWED(409, "This payment can't be refunded"),
     EMAIL_ALREADY_REGISTERED(409, "Email already registered"),
     LAST_OWNER(409, "A merchant must keep at least one active owner"),
+    ENDPOINT_LIMIT_REACHED(409, "Webhook endpoint limit reached"),
     // 422
     IDEMPOTENCY_KEY_REUSED(422, "Idempotency key reused with a different request"),
     AMOUNT_EXCEEDS_CAPTURABLE(422, "Amount exceeds capturable amount"),
     REFUND_EXCEEDS_AVAILABLE(422, "Refund exceeds available amount"),
     PAYMENT_EXPIRED(422, "Payment expired"),
     API_KEY_LIMIT_REACHED(422, "Active API key limit reached"),
+    URL_NOT_ALLOWED(422, "This URL can't receive webhooks"),
+    UNKNOWN_EVENT_TYPE(422, "Unknown event type"),
     // 429
     RATE_LIMITED(429, "Too many requests"),
     // 5xx

@@ -31,6 +31,7 @@ public class RoutesConfig {
         String merchant = properties.merchantServiceUrl().toString();
         String payment = properties.paymentServiceUrl().toString();
         String ledger = properties.ledgerServiceUrl().toString();
+        String notification = properties.notificationServiceUrl().toString();
         return builder.routes()
                 .route(
                         "merchant-register",
@@ -79,6 +80,17 @@ public class RoutesConfig {
                                         .metadata(ACCESS, PROTECTED)
                                         .metadata(RATE_LIMIT, "balances")
                                         .uri(ledger))
+                .route(
+                        "webhooks", // Phase 10: endpoints, events, delivery log, redelivery
+                        r ->
+                                r.path(
+                                                "/v1/webhook-endpoints",
+                                                "/v1/webhook-endpoints/**",
+                                                "/v1/events/**",
+                                                "/v1/webhook-deliveries/**")
+                                        .metadata(ACCESS, PROTECTED)
+                                        .metadata(RATE_LIMIT, "webhooks")
+                                        .uri(notification))
                 .build();
     }
 }
