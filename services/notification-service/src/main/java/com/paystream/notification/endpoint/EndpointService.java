@@ -141,19 +141,17 @@ public class EndpointService {
                         : EventTypes.normalize(changes.enabledEvents());
         Status status = current.status();
         DisabledReason reason = current.disabledReason();
-        Instant failingSince = current.failingSince();
+        boolean reEnable = Boolean.FALSE.equals(changes.disabled());
         if (Boolean.TRUE.equals(changes.disabled())) {
             status = Status.DISABLED;
             reason = DisabledReason.MANUAL;
-        } else if (Boolean.FALSE.equals(changes.disabled())) {
+        } else if (reEnable) {
             status = Status.ENABLED;
             reason = null;
-            failingSince = null; // a fresh start: 72 h of failures again before auto-disable
         }
-        Endpoint next =
-                current.with(
-                        url, description, events, status, reason, failingSince, clock.instant());
-        save(next);
+        Endpoint next = current.with(url, description, events, status, reason, clock.instant());
+        // re-enabling is a fresh start: disable-after of failures again before auto-disable
+        save(next, reEnable);
         return reread(caller, id);
     }
 
@@ -169,8 +167,8 @@ public class EndpointService {
                         current.enabledEvents(),
                         Status.DELETED,
                         null,
-                        current.failingSince(),
-                        clock.instant()));
+                        clock.instant()),
+                false);
     }
 
     /**
@@ -205,7 +203,7 @@ public class EndpointService {
                                 current.secretKeyId(),
                                 now.plus(keep),
                                 now);
-        save(next);
+        save(next, false);
         return new WithSecret(reread(caller, id), secret);
     }
 
@@ -256,8 +254,8 @@ public class EndpointService {
         return visible(caller, id);
     }
 
-    private void save(Endpoint next) {
-        if (!store.update(next)) {
+    private void save(Endpoint next, boolean clearFailingSince) {
+        if (!store.update(next, clearFailingSince)) {
             throw new PaystreamException(
                     ErrorCode.CONCURRENT_MODIFICATION,
                     "The endpoint was changed by another request; read it again and retry.");

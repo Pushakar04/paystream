@@ -53,7 +53,6 @@ public record Endpoint(
             List<String> enabledEvents,
             Status status,
             DisabledReason reason,
-            Instant failingSince,
             Instant now) {
         return new Endpoint(
                 id,

@@ -20,7 +20,9 @@ public enum IdPrefix {
     WEBHOOK_ENDPOINT("whe"),
     REQUEST("req"),
     /** A ledger journal entry (Phase 8): published in {@code ledger.entry_posted}. */
-    JOURNAL_ENTRY("jrn");
+    JOURNAL_ENTRY("jrn"),
+    /** One webhook event sent to one endpoint (Phase 10): its attempts and its log. */
+    WEBHOOK_DELIVERY("whd");
 
     private final String value;
 

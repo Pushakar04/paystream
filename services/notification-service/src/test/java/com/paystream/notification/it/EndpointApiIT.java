@@ -409,7 +409,7 @@ class EndpointApiIT extends AbstractNotificationIT {
 
         call("PATCH", PATH + "/" + id, testKey, Map.of("description", "first"));
 
-        assertThat(store.update(stale)).isFalse(); // version moved on
+        assertThat(store.update(stale, false)).isFalse(); // version moved on
         assertThat(call("GET", PATH + "/" + id, testKey, null).text("description"))
                 .isEqualTo("first");
     }

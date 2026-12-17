@@ -33,6 +33,29 @@ spring:
   jackson:
     property-naming-strategy: SNAKE_CASE
 
+  kafka:                         # 10b: the payment-events consumer and its dead letters
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
+    client-id: ${spring.application.name}
+    producer:                    # dead letters only
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      properties:
+        enable.idempotence: true
+    consumer:
+      enable-auto-commit: false      # commit the offset after the deliveries committed
+      auto-offset-reset: earliest    # a new group must not miss events already waiting
+      isolation-level: read-committed
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+      properties:
+        allow.auto.create.topics: false
+    admin:
+      fail-fast: false
+      operation-timeout: 5s
+      close-timeout: 2s
+      modify-topic-configs: false
+
 paystream:
   webhooks:
     max-endpoints: 16                      # per merchant and mode (design §1.1)
@@ -40,11 +63,38 @@ paystream:
     # http://localhost endpoints for TEST mode only, for the local sample receiver (design §2.7).
     # Never true outside the local profile.
     allow-insecure-local-urls: false
+    # Retries (design §2.6, P10-6): the wait after attempt 1, 2, ...: 11 attempts over ~70.7 h,
+    # then DEAD. A table, not a formula. Each wait ±jitter.
+    retry-schedule: 30s, 2m, 10m, 30m, 1h, 3h, 6h, 12h, 24h, 24h
+    jitter: 0.1
+    disable-after: 72h                     # failing continuously this long → DISABLED (§2.9)
+    http:                                  # per delivery (blueprint §14.1, §2.8)
+      connect-timeout: 3s
+      timeout: 10s                         # the whole request
+      per-host: 5
+      total: 50
+    scheduler:
+      enabled: true
+      interval: 500ms                      # longest wait between passes; a fan-out wakes it sooner
+      batch: 50
+      lease: 30s                           # > http.timeout: a claim outlives its POST
+    consumer:
+      enabled: true
+      concurrency: 4                       # consumer threads; 12 partitions over instances x 4
+      retry-initial: 500ms                 # database down: retry in place, no limit
+      retry-max: 30s
     secrets:
       # AES-256 key that encrypts the endpoints' signing secrets (design §2.10): base64 of 32
       # bytes. No default: without it nothing can be signed, so startup fails.
       key: ${WEBHOOK_SECRETS_KEY}
       key-id: ${WEBHOOK_SECRETS_KEY_ID:k1}
+  kafka:
+    # Create the topic this service owns (its dead-letter topic). true locally; false in AWS,
+    # where IaC creates it (P5-8).
+    provision-topics: ${KAFKA_PROVISION_TOPICS:false}
+    topics:
+      replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:}
+      min-insync-replicas: ${KAFKA_TOPIC_MIN_INSYNC_REPLICAS:}
   security:
     passport:                      # the gateway's passports
       jwk-set-uri: ${PASSPORT_JWKS_URI:}

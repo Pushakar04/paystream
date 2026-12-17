@@ -20,6 +20,8 @@ paystream:
 
 DB_HOST: localhost
 DB_SSL_MODE: PREFERRED
+KAFKA_BOOTSTRAP_SERVERS: localhost:9092
+KAFKA_PROVISION_TOPICS: true
 
 logging:
   structured:
