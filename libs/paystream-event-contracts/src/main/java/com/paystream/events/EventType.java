@@ -31,6 +31,7 @@ import com.paystream.events.payment.PaymentExpiredV1;
 import com.paystream.events.payment.PaymentFailedV1;
 import com.paystream.events.payment.PaymentOutcomeUnknownV1;
 import com.paystream.events.reconciliation.DiscrepancyDetectedV1;
+import com.paystream.events.reconciliation.OutcomeResolvedV1;
 import com.paystream.events.refund.RefundCreatedV1;
 import com.paystream.events.refund.RefundFailedV1;
 import com.paystream.events.refund.RefundSucceededV1;
@@ -245,7 +246,13 @@ public enum EventType {
             1,
             AggregateType.PAYMENT,
             Topics.RECONCILIATION_EVENTS,
-            DiscrepancyDetectedV1.class);
+            DiscrepancyDetectedV1.class),
+    OUTCOME_RESOLVED_V1(
+            "reconciliation.outcome_resolved",
+            1,
+            AggregateType.PAYMENT,
+            Topics.RECONCILIATION_EVENTS,
+            OutcomeResolvedV1.class);
 
     private final String type;
     private final int version;

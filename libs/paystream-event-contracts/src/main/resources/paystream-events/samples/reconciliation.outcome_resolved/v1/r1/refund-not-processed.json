@@ -1,0 +1,22 @@
+{
+  "event_id": "evt_01JG7A00000000000000000052",
+  "event_type": "reconciliation.outcome_resolved",
+  "event_version": 1,
+  "aggregate_type": "payment",
+  "aggregate_id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R",
+  "aggregate_version": 0,
+  "merchant_id": "mer_01JF2A1B2C3D4E5F6G7H8J9K0M",
+  "livemode": false,
+  "occurred_at": "2026-12-22T00:05:12.004Z",
+  "producer": "reconciliation-service",
+  "correlation_id": "recon_run_8",
+  "causation_id": null,
+  "data": {
+    "payment_id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R",
+    "operation": "refund",
+    "acquirer_request_id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R:refund:2",
+    "outcome": "NOT_PROCESSED",
+    "business_date": "2026-12-20",
+    "resolved_at": "2026-12-22T00:05:12.004Z"
+  }
+}
