@@ -383,7 +383,7 @@ CREATE TABLE outbox_events (
 
 Differences from blueprint §8, all deliberate: `payload` bytes instead of `JSON` (§2.2); `headers` dropped until tracing exists (§2.3); `event_version`, `aggregate_version`, `last_error` added; `idx_outbox_aggregate` added (one secondary index on a 7-day table, for the support question in §2.6).
 
-**Index walk-through.** `WHERE published_at IS NULL ORDER BY id LIMIT 200` reads the `idx_outbox_pending` range where `published_at` is NULL, already sorted by `id`. No filesort, and it touches only pending rows however many published rows exist. The purge `WHERE published_at < :cutoff ORDER BY published_at LIMIT 1000` uses the same index from the other end. `EXPLAIN` checks for both are in the 6a ITs (the Phase 3 pattern).
+**Index walk-through.** `WHERE published_at IS NULL ORDER BY id LIMIT 200` reads the `idx_outbox_pending` range where `published_at` is NULL, already sorted by `id`. No filesort, and it touches only pending rows however many published rows exist. The purge `WHERE published_at < :cutoff ORDER BY published_at LIMIT 1000` uses the same index from the other end. `EXPLAIN` checks for both are in the 6a ITs (the Phase 3 pattern). *Correction (after Phase 11b): that is the plan MySQL picks when its statistics say few rows are pending. When they say most rows are pending (a backlog, or just after it drained), it walked the primary key for the fetch and full-scanned for the stats. Both pending queries now say `FORCE INDEX (idx_outbox_pending)`; `OutboxRepositoryIT.thePendingQueriesReadThePendingIndexWhateverTheStatisticsSay` reproduces both situations.*
 
 **READ COMMITTED** (ADR-012) matters here: the relay's plain `SELECT` takes no gap locks, so it never blocks a payment insert.
 
