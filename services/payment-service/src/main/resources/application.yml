@@ -65,6 +65,10 @@ spring:
       close-timeout: 2s
       modify-topic-configs: false    # never change an existing topic's config from application code
 
+  jdbc:
+    template:
+      query-timeout: 5s         # P11-7: a slow database fails the statement (503), not the thread
+
   flyway:                      # DDL as a separate privileged user (ADR-0014)
     user: ${DB_MIGRATOR_USER:payment_migrator}
     password: ${DB_MIGRATOR_PASSWORD}
@@ -76,6 +80,7 @@ spring:
       ddl-auto: validate
     properties:
       hibernate.jdbc.time_zone: UTC
+      jakarta.persistence.query.timeout: 5000   # ms; the JPA side of the 5 s limit above
 
   jackson:
     property-naming-strategy: SNAKE_CASE
@@ -95,6 +100,10 @@ paystream:
       # 3/2 full). Set explicitly wherever the broker defaults can't be trusted.
       replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:}
       min-insync-replicas: ${KAFKA_TOPIC_MIN_INSYNC_REPLICAS:}
+  shedding:                    # Phase 11 (P11-8): Kafka down this long → confirms/captures/refunds 503
+    outbox-age: 5m             # the oldest unpublished event; well above a broker restart or a leader change
+    check-interval: 5s
+    retry-after: 30s
   idempotency:
     retention: 7d          # MySQL keeps a key this long; then it counts as new (blueprint §7.1)
     lease-ttl: 60s         # Redis IN_PROGRESS lease; a crashed request frees its key after this

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design **approved** (P11-1..12, §11). **11a** in review (§12) |
+| **Status** | Design **approved** (P11-1..12, §11). **11a** merged (§12). **11b** in review (§13) |
 | **Branch** | `phase/11-reliability` (design) |
 | **Blueprint sections** | §14.1 (Resilience4j policy matrix), §14.2 (retry-storm prevention), §14.3 (graceful degradation ladder), §13.1 (pool sizing), §19.2 row 11 |
 | **Exit criteria (blueprint §19.2)** | **A fault-injection suite (Toxiproxy) passes.** |
@@ -501,4 +501,79 @@ payment-service
 | refund retried forever | `afterRefundRetryForItFailsAsBefore` |
 
 **Sandbox note** (nothing committed): this build environment can't download from ghcr's blob host, so the Toxiproxy image was rebuilt locally from the official v2.12.0 release binary, under the same name and tag. CI and laptops pull `ghcr.io/shopify/toxiproxy:2.12.0` normally.
+
+## 13. Implementation notes (PR 11b: the edge and the data stores)
+
+### 13.1 As built, and where it differs from the design
+
+| # | Design said | Built | Why |
+|---|---|---|---|
+| 1 | Map `CannotGetJdbcConnectionException`, `DataAccessResourceFailureException`, `TransientDataAccessException`, `QueryTimeoutException` (§2.6) | `ProblemDetailsExceptionHandler` walks the **cause chain and each superclass** and matches by **class name**: Spring's `TransientDataAccessException`, `DataAccessResourceFailureException`, `RecoverableDataAccessException`, `CannotCreateTransactionException`, and the JDBC `SQLTransientException`, `SQLRecoverableException` | Names, not types: the starter has no Spring JDBC dependency. The design's list is covered (`CannotGetJdbcConnectionException` *is a* `DataAccessResourceFailureException`, `QueryTimeoutException` *is a* `TransientDataAccessException`). Two more turned up in the fault test: JPA wraps a pool timeout in `CannotCreateTransactionException`, and a connection dropped mid-query is `RecoverableDataAccessException` |
+| 2 | — | **Optimistic-lock and deadlock failures also become 503** (both are `TransientDataAccessException`) when they reach the handler | Both mean "try again", which is what 503 + `Retry-After: 1` says. The places that handle them deliberately (saga, refunds, `withOneRetryOnConflict`) still do so first |
+| 3 | Gauge `paystream.outbox.oldest_unpublished_age_seconds`; query `MIN(created_at)` (§2.7, §4) | Gauge **`paystream.shedding.outbox.age`** (seconds, per instance) and **`paystream.shedding.active`** (0/1). Query `… WHERE published_at IS NULL ORDER BY id LIMIT 1` | `MIN(created_at)` reads every pending row, and a backlog is exactly when there are many; `ORDER BY id LIMIT 1` reads one index entry. **`FORCE INDEX (idx_outbox_pending)`**: in CI, MySQL chose to walk the primary key instead, which in production would read through 7 days of published rows before the first pending one. `LoadShedderIT` checks the plan (`idx_outbox_pending`, no filesort). **Open finding:** the relay's own query in `paystream-outbox` (`WHERE published_at IS NULL ORDER BY id LIMIT n`, Phase 6) has the same exposure; not changed here, raised for a follow-up The outbox library's own age gauge exists but only the relay leader computes it: every instance must decide for itself |
+| 4 | Counter `paystream.shedding.rejected{reason}` | `paystream.shedding.rejected{operation=confirm\|capture\|refund}` | There is only one reason; the operation is the useful tag |
+| 5 | A `ShedConfirmsInterceptor` (§7) | `LoadShedder.requireAccepting(op)`, called **first thing inside the idempotent work** of create-with-confirm, confirm, capture and refund | Inside the idempotent work: a replay of a request that already succeeded still gets its stored answer, and a refused request leaves no idempotency record (asserted). In the service layer, not a web interceptor: business logic stays out of controllers |
+| 6 | Gateway breaker via `resilience4j-reactor` (§3) | `BackendBreakerFilter` uses the **core** API (`tryAcquirePermission`, `onSuccess`, `onError`) around `chain.filter()` | A 500 from a backend is not an error signal in Reactor (the response simply has that status), so the operator alone can't see it. One dependency less |
+| 7 | "Only connect failures, 5xx and timeouts count" (§2.8) | **500, 502, 504**, connect failures and timeouts count. **A backend's own 503 does not** | payment-service now answers 503 on purpose: for confirms while the outbox is stuck (reads still work) and when its database is down (fast, with its own `Retry-After`). Counting those would open the whole payments route and cut off the reads that still work |
+| 8 | F11-f in payment-service **and merchant-service** (§8) | `PaymentFaultIT` only | The mapping lives in the shared web starter (tested there) and the timeouts are configuration; merchant-service runs the same code. A second container set would test nothing new |
+| 9 | — | `AbstractPaymentIT` was split: `AbstractPaymentHttpIT` (HTTP, helpers) + `AbstractPaymentIT` (the usual containers) | The usual containers are wired with `@ServiceConnection`, which can't be pointed at a proxy. `PaymentFaultIT` brings its own MySQL, Redis and Kafka |
+| 10 | — | Shedding is **off in the `it` profile** (`paystream.shedding.enabled: false`) | The relay is off there, so pending rows never drain; a long test run would cross 5 min and start refusing confirms in unrelated tests |
+
+### 13.2 What a client sees now
+
+```
+                     before 11b                         after 11b
+DB pool exhausted    500 INTERNAL_ERROR                 503 SERVICE_UNAVAILABLE, Retry-After: 1
+query > 5 s          thread waits (no limit)            statement cancelled → 503, Retry-After: 1
+Kafka down > 5 min   202, payment waits for the outage  confirm/capture/refund: 503, Retry-After: 30
+                                                        create, read, cancel: as before
+payment-service down every request waits ≤ 1 s/10 s     ≥ 50 % of the last 20 fail: 503 at once, Retry-After: 5
+Redis down           no rate limit                      rate limit in memory (1/instances each)
+```
+
+### 13.3 Configuration added
+
+- All JDBC services: `spring.jdbc.template.query-timeout: 5s` (reconciliation **30s**: its batch queries read a day of rows). payment-service and merchant-service also `jakarta.persistence.query.timeout: 5000`.
+- payment-service `paystream.shedding.*`: `enabled` (true), `outbox-age: 5m`, `check-interval: 5s`, `retry-after: 30s`.
+- api-gateway `paystream.gateway.breaker.*`: window 20, minimum 10, failure 50 %, `open-for: 5s` (also the `Retry-After`), 3 trial calls. `paystream.gateway.instances` (`GATEWAY_INSTANCES`, default 1).
+- Metrics:
+  - `paystream.http.unavailable{cause=db}` (every servlet service);
+  - `paystream.shedding.outbox.age`, `paystream.shedding.active`, `paystream.shedding.rejected{operation}`;
+  - `resilience4j_circuitbreaker_*{name=gateway-<route>}`;
+  - `paystream.ratelimit.fallback{policy}` (replaces `paystream.ratelimit.fail.open`).
+
+### 13.4 Tests
+
+| Fault suite row | Test | Kind |
+|---|---|---|
+| F11-f database down | `PaymentFaultIT.databaseDownIs503AndTheSameKeyWorksAfterRecovery`: create and read answer 503 `Retry-After: 1` in < 10 s; after healing the same key creates exactly one payment | Toxiproxy down |
+| F11-f database slow | `PaymentFaultIT.slowDatabaseIs503AndNothingIsPartiallyCommitted`: 6 s latency, past the 5 s query timeout → 503; afterwards one payment and one idempotency record | Toxiproxy latency |
+| F11-g Kafka down | `PaymentFaultIT.kafkaDownShedsConfirmsUntilTheOutboxDrains`: create works; past the (test) 3 s threshold confirm and create-with-confirm get 503 `Retry-After: 30`; read works; no idempotency record for the refusal; after unpausing the backlog drains and the same confirm key gets 202 | Kafka container paused |
+| F11-h backend down | `GatewayFaultIT.aDownBackendOpensItsOwnBreakerOnly`: 5 failures open the payments breaker; the next request is 503 in < 500 ms without a backend call; the dashboard route still answers; after healing, trial calls close it | Toxiproxy down |
+| F11-i Redis down (gateway) | `GatewayFaultIT.redisDownStillLimits`: 10 logins pass, the 11th is 429; 11 fallback decisions counted | Toxiproxy down |
+| F11-j Redis down (payments) | `PaymentFaultIT.redisDownStillMakesExactlyOnePayment`: 20 identical requests at once → all 201, one id, one payment, one record | Toxiproxy down |
+| F11-k merchant-service slow | `GatewayFaultIT.slowMerchantServiceCachedKeysWorkNewKeysFailFast`: cached key 200; new key 503 after 1.9–2.9 s (the 2 s verify timeout) | Toxiproxy latency 3 s |
+| P11-7 mapping | `PaystreamWebAutoConfigurationTest` (+2: 503 without internals, one WARN line, the counter; a non-transient SQL error stays 500), `TemporaryCauseTest` (5) | unit, MockMvc |
+| P11-8 rules | `LoadShedderTest` (8): unknown → accept; exactly at the threshold → accept; past it → 503 + counter; drains → accept; failed check keeps the last answer; disabled never queries; `LoadShedderIT` (query plan) | unit, IT |
+| P11-9, P11-10 rules | `BackendBreakerFilterTest` (2: which statuses count), `LocalTokenBucketsTest` (5: burst, refill, cap, 1/instances share, separate buckets) | unit |
+
+The new fault ITs are tagged `fault`, like `AcquirerFaultIT`.
+
+**Evidence (11b):**
+- **Full build:** 1,559 tests (+30), all green.
+- **Fault ITs:** `PaymentFaultIT` 4/4 (about 50 s), `GatewayFaultIT` 3/3 (about 6 s).
+- **Mutation checks: 10 of 10 caught.**
+
+| Mutation | Caught by |
+|---|---|
+| no transient-failure match (back to 500) | `databaseUnavailableIs503WithRetryAfterAndNoInternals` |
+| only the exact class checked, not its superclasses | `databaseUnavailableIs503WithRetryAfterAndNoInternals`, `TemporaryCauseTest` |
+| no `Retry-After` on the database 503 | `databaseUnavailableIs503WithRetryAfterAndNoInternals` |
+| shedding at exactly the threshold | `exactlyAtTheThresholdStillAccepts` |
+| a failed outbox check forgets the last answer | `aFailedCheckKeepsTheLastAnswer` |
+| confirm not shed | `PaymentFaultIT.kafkaDownShedsConfirmsUntilTheOutboxDrains` |
+| a backend's 503 counts against the breaker | `clientErrorsAndDeliberate503sDoNot` |
+| Redis down fails open again | `GatewayFaultIT.redisDownStillLimits` |
+| the fallback ignores `instances` | `eachInstanceGetsItsShare` |
+| an open breaker still calls the backend | `GatewayFaultIT.aDownBackendOpensItsOwnBreakerOnly` |
 

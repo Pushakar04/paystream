@@ -27,6 +27,15 @@
             <groupId>org.springframework.cloud</groupId>
             <artifactId>spring-cloud-starter-gateway-server-webflux</artifactId>
         </dependency>
+        <!-- Phase 11 (P11-9): a breaker per backend route, used programmatically (no starter) -->
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-circuitbreaker</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-micrometer</artifactId>
+        </dependency>
         <!-- Revocations arrive as api_key.revoked on Kafka (Phase 6). The gateway only consumes,
              plus one producer for its own dead-letter topic. -->
         <dependency>

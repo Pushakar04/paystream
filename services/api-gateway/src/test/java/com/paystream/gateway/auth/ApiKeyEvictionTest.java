@@ -76,7 +76,9 @@ class ApiKeyEvictionTest {
                                 Duration.ofSeconds(30),
                                 Duration.ofSeconds(2)),
                         null,
-                        Map.of());
+                        Map.of(),
+                        null,
+                        1);
         Clock clock = Clock.systemUTC();
         authenticator =
                 new ApiKeyAuthenticator(

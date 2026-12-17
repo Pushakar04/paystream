@@ -4,6 +4,7 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.Map;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /** All {@code paystream.gateway.*} settings. */
 @ConfigurationProperties("paystream.gateway")
@@ -16,7 +17,33 @@ public record GatewayProperties(
         UserToken userToken,
         ApiKeyCache apiKeyCache,
         Revocation revocation,
-        Map<String, RateLimitPolicy> rateLimits) {
+        Map<String, RateLimitPolicy> rateLimits,
+        @DefaultValue Breaker breaker,
+        @DefaultValue("1") int instances) {
+
+    public GatewayProperties {
+        if (instances < 1) {
+            throw new IllegalStateException("paystream.gateway.instances must be at least 1");
+        }
+    }
+
+    /**
+     * One circuit breaker per backend route (Phase 11, P11-9). Counted as failures: no connection,
+     * a timeout, and 500/502/504 from the backend. Not 4xx (the client's mistake) and not a
+     * backend's own 503 (it already answers fast, with its own Retry-After).
+     *
+     * @param window the last this many calls are judged
+     * @param minimumCalls no verdict before this many calls
+     * @param failureRate percent of failures that opens the breaker
+     * @param openFor how long it stays open; also the Retry-After clients get
+     * @param halfOpenCalls trial calls after that
+     */
+    public record Breaker(
+            @DefaultValue("20") int window,
+            @DefaultValue("10") int minimumCalls,
+            @DefaultValue("50") float failureRate,
+            @DefaultValue("5s") Duration openFor,
+            @DefaultValue("3") int halfOpenCalls) {}
 
     /**
      * The internal token the gateway signs for every forwarded request.
@@ -59,6 +86,17 @@ public record GatewayProperties(
     public record RateLimitPolicy(int capacity, int refillTokens, Duration refillPeriod) {
         public double refillPerSecond() {
             return refillTokens / (refillPeriod.toNanos() / 1e9);
+        }
+
+        /**
+         * This instance's share while Redis is down (P11-10): capacity and refill divided by the
+         * number of instances, at least 1 token of capacity.
+         */
+        public RateLimitPolicy share(int instances) {
+            return new RateLimitPolicy(
+                    Math.max(1, capacity / instances),
+                    refillTokens,
+                    refillPeriod.multipliedBy(instances));
         }
     }
 }

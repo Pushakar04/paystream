@@ -45,6 +45,7 @@ public class RefundService {
     private final ObjectMapper json;
     private final Clock clock;
     private final MeterRegistry meters;
+    private final LoadShedder shedder;
 
     public RefundService(
             PaymentRepository payments,
@@ -54,7 +55,9 @@ public class RefundService {
             RefundProcessor processor,
             ObjectMapper json,
             Clock clock,
-            MeterRegistry meters) {
+            MeterRegistry meters,
+            LoadShedder shedder) {
+        this.shedder = shedder;
         this.payments = payments;
         this.refunds = refunds;
         this.idempotency = idempotency;
@@ -82,7 +85,11 @@ public class RefundService {
                                 idempotency.execute(
                                         MerchantRequests.scope(caller, call),
                                         call,
-                                        () -> reserve(caller, paymentId, request, metadataJson),
+                                        () -> {
+                                            shedder.requireAccepting("refund");
+                                            return reserve(
+                                                    caller, paymentId, request, metadataJson);
+                                        },
                                         render));
         if (!result.replayed()) {
             meters.counter("paystream.refunds.created").increment();

@@ -2,11 +2,16 @@ package com.paystream.web.testapp;
 
 import com.paystream.common.error.ErrorCode;
 import com.paystream.common.error.PaystreamException;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Positive;
+import java.sql.SQLSyntaxErrorException;
+import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.context.annotation.Bean;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -19,6 +24,11 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @SpringBootApplication
 public class TestApplication {
+
+    @Bean
+    MeterRegistry meterRegistry() {
+        return new SimpleMeterRegistry();
+    }
 
     record CreateThing(@NotBlank String merchantReference, @Positive long amount) {}
 
@@ -39,6 +49,20 @@ public class TestApplication {
         String inProgress() {
             throw PaystreamException.retryLater(
                     ErrorCode.REQUEST_IN_PROGRESS, "Still working.", Duration.ofMillis(200));
+        }
+
+        @GetMapping("/db-down")
+        String dbDown() {
+            // how a pool timeout arrives: Spring wraps the driver's exception, often twice
+            throw new IllegalStateException(
+                    "Could not open JDBC Connection",
+                    new SQLTransientConnectionException(
+                            "pool-1 - Connection is not available, mysql.internal:3306"));
+        }
+
+        @GetMapping("/sql-syntax")
+        String sqlSyntax() {
+            throw new IllegalStateException("bad grammar", new SQLSyntaxErrorException("oops"));
         }
 
         @GetMapping("/bug")
