@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:paystream:event:authorization.refund_payment:v1",
+  "title": "authorization.refund_payment v1 (data)",
+  "description": "Command: give back amount of a capture (Phase 9 §2.5). acquirer_request_id is <payment_id>:refund:<n>, n = the refund's number in its payment.",
+  "type": "object",
+  "required": [
+    "payment_id",
+    "acquirer_request_id",
+    "capture_request_id",
+    "amount",
+    "currency"
+  ],
+  "properties": {
+    "payment_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "acquirer_request_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}:refund:[1-9][0-9]{0,8}$",
+      "description": "<payment_id>:<operation>:<attempt>. The acquirer's idempotency key: the same for every resend and inquiry of one operation"
+    },
+    "capture_request_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}:capture:[1-9][0-9]{0,8}$",
+      "description": "The capture being refunded"
+    },
+    "amount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Minor units (paise, cents; whole yen). Never a decimal"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$",
+      "description": "ISO 4217"
+    }
+  }
+}

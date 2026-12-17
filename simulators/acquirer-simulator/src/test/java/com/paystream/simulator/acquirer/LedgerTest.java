@@ -131,4 +131,80 @@ class LedgerTest {
     private static CaptureRequest capture(String id, String authId, long amount) {
         return new CaptureRequest(id, authId, amount, "INR");
     }
+
+    // --- Phase 9b: refunds ----------------------------------------------------------------------
+
+    private static Api.RefundRequest refund(String id, String capture, long amount) {
+        return new Api.RefundRequest(id, capture, amount, "INR");
+    }
+
+    private void captured(String auth, String capture, String token, long amount) {
+        ledger.authorize(auth(auth, token));
+        assertThat(ledger.capture(capture(capture, auth, amount)).result().status())
+                .isEqualTo(Status.CAPTURED);
+    }
+
+    @Test
+    void severalRefundsUpToTheCapturedAmount() {
+        captured("a1", "c1", "tok_visa", 600);
+
+        var first = ledger.refund(refund("r1", "c1", 400));
+        assertThat(first.result().status()).isEqualTo(Status.REFUNDED);
+        assertThat(first.result().operation()).isEqualTo(Api.Operation.REFUND);
+        assertThat(first.result().amount()).isEqualTo(400);
+        assertThat(first.result().acquirerReference()).startsWith("acq_");
+        // the bank's own rule: 400 + 201 > 600, whatever the caller checked
+        assertThat(ledger.refund(refund("r2", "c1", 201)).result().declineCode())
+                .isEqualTo("refund_exceeds_captured");
+        assertThat(ledger.refund(refund("r3", "c1", 200)).result().status())
+                .isEqualTo(Status.REFUNDED);
+        assertThat(ledger.refund(refund("r4", "c1", 1)).result().declineCode())
+                .isEqualTo("refund_exceeds_captured");
+    }
+
+    @Test
+    void aRepeatedRefundIsNotRefundedTwice() {
+        captured("a1", "c1", "tok_visa", 600);
+
+        ledger.refund(refund("r1", "c1", 400));
+        var again = ledger.refund(refund("r1", "c1", 400));
+
+        assertThat(again.result().status()).isEqualTo(Status.REFUNDED);
+        assertThat(ledger.calls("r1")).isEqualTo(2);
+        // only one 400 was refunded: 200 is still available
+        assertThat(ledger.refund(refund("r2", "c1", 200)).result().status())
+                .isEqualTo(Status.REFUNDED);
+        assertThatThrownBy(() -> ledger.refund(refund("r1", "c1", 401)))
+                .isInstanceOf(Ledger.ConflictException.class);
+    }
+
+    @Test
+    void refundOfAnUnknownCaptureOrAnotherCurrencyIsDeclined() {
+        assertThat(ledger.refund(refund("r1", "nope", 10)).result().declineCode())
+                .isEqualTo("capture_not_found");
+        captured("a1", "c1", "tok_visa", 600);
+        assertThat(
+                        ledger.refund(new Api.RefundRequest("r2", "c1", 10L, "USD"))
+                                .result()
+                                .declineCode())
+                .isEqualTo("currency_mismatch");
+        // an authorization's id is not a capture's
+        assertThat(ledger.refund(refund("r3", "a1", 10)).result().declineCode())
+                .isEqualTo("capture_not_found");
+    }
+
+    @Test
+    void refundTokens() {
+        captured("a1", "c1", "tok_refund_declined", 600);
+        captured("a2", "c2", "tok_refund_timeout", 600);
+
+        assertThat(ledger.refund(refund("r1", "c1", 10)).result().declineCode())
+                .isEqualTo("refund_not_allowed");
+        var slow = ledger.refund(refund("r2", "c2", 10));
+        assertThat(slow.reply()).isEqualTo(Reply.SLOW);
+        assertThat(ledger.status("r2"))
+                .get()
+                .extracting(Api.OperationResult::status)
+                .isEqualTo(Status.REFUNDED); // done before the slow answer: the inquiry finds it
+    }
 }

@@ -7,6 +7,7 @@ import com.paystream.events.ledger.LedgerDirection;
 import com.paystream.events.ledger.LedgerEntryPostedV1;
 import com.paystream.events.ledger.LedgerEntryType;
 import com.paystream.events.ledger.LedgerLine;
+import com.paystream.events.refund.RefundSucceededV1;
 import com.paystream.ledger.domain.AccountType;
 import com.paystream.ledger.domain.EntryType;
 import com.paystream.ledger.domain.JournalEntry;
@@ -35,7 +36,8 @@ public final class LedgerEvents {
                         fee,
                         entry.total() - fee,
                         entry.lines().stream().map(LedgerEvents::line).toList(),
-                        entry.effectiveAt());
+                        entry.effectiveAt(),
+                        source.data() instanceof RefundSucceededV1 r ? r.refundId() : null);
         return EventEnvelope.builder(data)
                 .aggregateVersion(source.aggregateVersion())
                 .merchantId(entry.merchantId())
@@ -57,6 +59,7 @@ public final class LedgerEvents {
     private static LedgerEntryType type(EntryType type) {
         return switch (type) {
             case PAYMENT_CAPTURE -> LedgerEntryType.PAYMENT_CAPTURE;
+            case PAYMENT_REFUND -> LedgerEntryType.PAYMENT_REFUND;
         };
     }
 

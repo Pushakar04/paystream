@@ -22,6 +22,13 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * Anything else, including loosening a constraint, needs a new version. Loosening is rejected too:
  * an old reader that enforces the tighter constraint would reject the new values.
+ *
+ * <p>One narrow exception (Phase 9b): a {@code pattern} may gain words in its one <b>word list</b>
+ * {@code (a|b|c)}, everything else in it unchanged. That list is an enum written inside a string:
+ * the operation in {@code <payment_id>:<operation>:<attempt>}. Its readers were built to accept
+ * words they don't know ({@code AcquirerRequestIds.check} with operation UNKNOWN), exactly as they
+ * map an unknown enum value to UNKNOWN, so it may grow like an enum. Removing a word is still a
+ * breaking change.
  */
 final class SchemaEvolution {
 
@@ -86,7 +93,41 @@ final class SchemaEvolution {
                 return newValues.containsAll(oldValues) ? null : "enum value removed";
             }
         }
+        if (a.has("pattern") && b.has("pattern")) {
+            String grown = wordListGrowth(a.get("pattern").asString(), b.get("pattern").asString());
+            a.remove("pattern");
+            b.remove("pattern");
+            if (a.equals(b) && grown != null) {
+                return grown.isEmpty() ? null : grown;
+            }
+        }
         return "definition changed (type, format or constraint)";
+    }
+
+    private static final java.util.regex.Pattern WORD_LIST =
+            java.util.regex.Pattern.compile("\\(([a-z]+(?:\\|[a-z]+)*)\\)");
+
+    /**
+     * @return "" when {@code after} only adds words to the single word list of {@code before}, a
+     *     violation when it removes one, null when the patterns differ in any other way
+     */
+    static String wordListGrowth(String before, String after) {
+        var m1 = WORD_LIST.matcher(before);
+        var m2 = WORD_LIST.matcher(after);
+        if (!m1.find() || !m2.find()) {
+            return null;
+        }
+        boolean oneListEach = !m1.find() && !m2.find();
+        m1.reset().find();
+        m2.reset().find();
+        if (!oneListEach
+                || !before.substring(0, m1.start()).equals(after.substring(0, m2.start()))
+                || !before.substring(m1.end()).equals(after.substring(m2.end()))) {
+            return null;
+        }
+        Set<String> oldWords = Set.of(m1.group(1).split("\\|"));
+        Set<String> newWords = Set.of(m2.group(1).split("\\|"));
+        return newWords.containsAll(oldWords) ? "" : "pattern word removed";
     }
 
     private static ObjectNode withoutDescription(JsonNode node) {

@@ -15,8 +15,9 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * HTTP to the acquirer: four calls, timeouts only (P7-9; Resilience4j comes in Phase 11). Never
- * throws for anything that happens on the wire: every result is an {@link AcquirerOutcome}.
+ * HTTP to the acquirer: five calls (refund since Phase 9b), timeouts only (P7-9; Resilience4j comes
+ * in Phase 11). Never throws for anything that happens on the wire: every result is an {@link
+ * AcquirerOutcome}.
  *
  * <p>Uses the JDK client on purpose: it reports a connect timeout ({@code
  * HttpConnectTimeoutException}) separately from a response timeout ({@code HttpTimeoutException}),
@@ -62,6 +63,14 @@ public class AcquirerClient {
         ObjectNode body = JSON.createObjectNode();
         body.put("request_id", requestId).put("authorization_request_id", authorizationRequestId);
         return post(AcquirerOperation.VOID, "/void", requestId, body);
+    }
+
+    public AcquirerOutcome refund(
+            String requestId, String captureRequestId, long amount, String currency) {
+        ObjectNode body = JSON.createObjectNode();
+        body.put("request_id", requestId).put("capture_request_id", captureRequestId);
+        body.put("amount", amount).put("currency", currency);
+        return post(AcquirerOperation.REFUND, "/refund", requestId, body);
     }
 
     /** The inquiry: read-only at the bank, so it may be called any number of times. */

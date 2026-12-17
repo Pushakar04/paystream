@@ -5,6 +5,7 @@ import com.paystream.authorization.acquirer.AcquirerOutcome.Captured;
 import com.paystream.authorization.acquirer.AcquirerOutcome.Declined;
 import com.paystream.authorization.acquirer.AcquirerOutcome.Failed;
 import com.paystream.authorization.acquirer.AcquirerOutcome.NotFound;
+import com.paystream.authorization.acquirer.AcquirerOutcome.Refunded;
 import com.paystream.authorization.acquirer.AcquirerOutcome.Unknown;
 import com.paystream.authorization.acquirer.AcquirerOutcome.Voided;
 import com.paystream.events.Fields;
@@ -26,7 +27,8 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <table>
  *   <tr><th>On the wire</th><th>Processed?</th><th>Outcome</th></tr>
- *   <tr><td>200 with a result</td><td>yes</td><td>Approved / Captured / Voided / Declined</td></tr>
+ *   <tr><td>200 with a result</td><td>yes</td><td>Approved / Captured / Voided / Refunded /
+ *       Declined</td></tr>
  *   <tr><td>4xx on a POST</td><td>no (refused)</td><td>FAILED acquirer_rejected_request</td></tr>
  *   <tr><td>connect refused / connect timeout / unknown host</td><td>no (never sent)</td>
  *       <td>FAILED acquirer_unreachable</td></tr>
@@ -140,6 +142,16 @@ public final class OutcomeClassifier {
                                                 "acquirer_reference"))
                                 : invalid();
                 case VOID -> status.equals("VOIDED") ? new Voided() : invalid();
+                case REFUND ->
+                        status.equals("REFUNDED")
+                                ? new Refunded(
+                                        Fields.positiveAmount(n.path("amount").asLong(0), "amount"),
+                                        Fields.currency(
+                                                n.path("currency").asString(null), "currency"),
+                                        Fields.acquirerReference(
+                                                n.path("acquirer_reference").asString(null),
+                                                "acquirer_reference"))
+                                : invalid();
                 case UNKNOWN -> invalid();
             };
         } catch (RuntimeException e) { // unparseable JSON or a field that fails validation

@@ -15,6 +15,9 @@ import com.paystream.events.authorization.OperationFailedV1;
 import com.paystream.events.authorization.OperationFailureCode;
 import com.paystream.events.authorization.OperationOutcomeUnknownV1;
 import com.paystream.events.authorization.PaymentMethod;
+import com.paystream.events.authorization.RefundFailedReplyV1;
+import com.paystream.events.authorization.RefundPaymentV1;
+import com.paystream.events.authorization.RefundSucceededReplyV1;
 import com.paystream.events.authorization.UnknownOutcomeReason;
 import com.paystream.events.authorization.Via;
 import com.paystream.events.authorization.VoidAuthorizationV1;
@@ -45,7 +48,9 @@ import com.paystream.events.payment.PaymentMethodType;
 import com.paystream.events.payment.PaymentOutcomeUnknownV1;
 import com.paystream.events.payment.PaymentStatus;
 import com.paystream.events.refund.RefundCreatedV1;
+import com.paystream.events.refund.RefundFailedV1;
 import com.paystream.events.refund.RefundReason;
+import com.paystream.events.refund.RefundSucceededV1;
 import java.time.Instant;
 import java.util.List;
 
@@ -64,6 +69,7 @@ final class Fixtures {
     static final String AUTHORIZE_1 = PAYMENT + ":authorize:1";
     static final String CAPTURE_1 = PAYMENT + ":capture:1";
     static final String VOID_1 = PAYMENT + ":void:1";
+    static final String REFUND_1 = PAYMENT + ":refund:1";
 
     private Fixtures() {}
 
@@ -200,6 +206,31 @@ final class Fixtures {
                             "INR",
                             NOW,
                             RefundReason.REQUESTED_BY_CUSTOMER);
+            case REFUND_SUCCEEDED_V1 ->
+                    new RefundSucceededV1(
+                            PublicIds.newId(IdPrefix.REFUND),
+                            PAYMENT,
+                            40_000,
+                            "INR",
+                            REFUND_1,
+                            PaymentStatus.PARTIALLY_REFUNDED,
+                            40_000,
+                            NOW);
+            case REFUND_FAILED_V1 ->
+                    new RefundFailedV1(
+                            PublicIds.newId(IdPrefix.REFUND),
+                            PAYMENT,
+                            40_000,
+                            "INR",
+                            "refund_not_allowed",
+                            NOW);
+            case REFUND_PAYMENT_V1 ->
+                    new RefundPaymentV1(PAYMENT, REFUND_1, CAPTURE_1, 40_000, "INR");
+            case REFUND_SUCCEEDED_REPLY_V1 ->
+                    new RefundSucceededReplyV1(
+                            PAYMENT, REFUND_1, 40_000, "INR", "acq_refd_1", Via.REQUEST);
+            case REFUND_FAILED_REPLY_V1 ->
+                    new RefundFailedReplyV1(PAYMENT, REFUND_1, "refund_not_allowed", Via.INQUIRY);
             case MERCHANT_REGISTERED_V1 ->
                     new MerchantRegisteredV1(MERCHANT, MerchantStatus.ACTIVE, NOW);
             case API_KEY_CREATED_V1 -> new ApiKeyCreatedV1(API_KEY, "7QX2M9KD4HZT", NOW);

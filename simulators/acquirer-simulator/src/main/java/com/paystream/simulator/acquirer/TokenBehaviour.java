@@ -23,6 +23,10 @@ public enum TokenBehaviour {
     CAPTURE_TIMEOUT,
     /** Approve; the first void answers 503 without doing anything, later voids succeed. */
     VOID_UNAVAILABLE_ONCE,
+    /** Approve and capture; a refund is declined with {@code refund_not_allowed} (Phase 9b). */
+    REFUND_DECLINED,
+    /** Approve and capture; a refund succeeds but is answered after {@code slow-delay}. */
+    REFUND_TIMEOUT,
     /** A token this bank doesn't know: decline with {@code invalid_token}. */
     UNKNOWN_TOKEN;
 
@@ -37,6 +41,8 @@ public enum TokenBehaviour {
             case "tok_capture_declined" -> CAPTURE_DECLINED;
             case "tok_capture_timeout" -> CAPTURE_TIMEOUT;
             case "tok_void_unavailable_once" -> VOID_UNAVAILABLE_ONCE;
+            case "tok_refund_declined" -> REFUND_DECLINED;
+            case "tok_refund_timeout" -> REFUND_TIMEOUT;
             default -> UNKNOWN_TOKEN;
         };
     }

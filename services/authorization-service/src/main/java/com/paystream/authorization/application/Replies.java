@@ -11,6 +11,8 @@ import com.paystream.events.authorization.Card;
 import com.paystream.events.authorization.OperationFailedV1;
 import com.paystream.events.authorization.OperationFailureCode;
 import com.paystream.events.authorization.OperationOutcomeUnknownV1;
+import com.paystream.events.authorization.RefundFailedReplyV1;
+import com.paystream.events.authorization.RefundSucceededReplyV1;
 import com.paystream.events.authorization.UnknownOutcomeReason;
 import com.paystream.events.authorization.VoidSucceededV1;
 import com.paystream.events.payment.CardBrand;
@@ -61,6 +63,14 @@ public class Replies {
                                                 a.acquirerReference(),
                                                 a.resolvedVia());
                                 case VOID -> new VoidSucceededV1(payment, id, a.resolvedVia());
+                                case REFUND ->
+                                        new RefundSucceededReplyV1(
+                                                payment,
+                                                id,
+                                                a.resultAmount(),
+                                                a.currency(),
+                                                a.acquirerReference(),
+                                                a.resolvedVia());
                                 case UNKNOWN -> throw unexpected(a);
                             };
                     case DECLINED ->
@@ -80,6 +90,9 @@ public class Replies {
                                                 AcquirerOperation.VOID,
                                                 id,
                                                 OperationFailureCode.ACQUIRER_REJECTED_REQUEST);
+                                case REFUND ->
+                                        new RefundFailedReplyV1(
+                                                payment, id, a.outcomeCode(), a.resolvedVia());
                                 case UNKNOWN -> throw unexpected(a);
                             };
                     case FAILED ->

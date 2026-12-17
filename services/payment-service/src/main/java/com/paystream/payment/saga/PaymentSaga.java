@@ -390,7 +390,7 @@ public final class PaymentSaga {
     }
 
     /** Payment failure codes are Paystream's own words, prefixed for acquirer failures. */
-    static String failureCode(OperationFailureCode code) {
+    public static String failureCode(OperationFailureCode code) {
         return switch (code) {
             case NOT_PROCESSED -> NOT_PROCESSED;
             default -> code.name().toLowerCase(Locale.ROOT);

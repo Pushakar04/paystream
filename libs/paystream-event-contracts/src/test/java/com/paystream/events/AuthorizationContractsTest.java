@@ -12,6 +12,7 @@ import com.paystream.events.authorization.CapturePaymentV1;
 import com.paystream.events.authorization.InquireStatusV1;
 import com.paystream.events.authorization.OperationOutcomeUnknownV1;
 import com.paystream.events.authorization.PaymentMethod;
+import com.paystream.events.authorization.RefundPaymentV1;
 import com.paystream.events.authorization.UnknownOutcomeReason;
 import com.paystream.events.payment.CancellationReason;
 import com.paystream.events.payment.PaymentCancelledV1;
@@ -65,7 +66,8 @@ class AuthorizationContractsTest {
     }
 
     /**
-     * Tolerant reader: an inquiry about an operation this build doesn't know (a Phase 9 refund).
+     * Tolerant reader: a reply about an operation this build doesn't know (it was "refund" until
+     * Phase 9b taught the enum that word; "dispute" stands for the next one).
      */
     @Test
     void aNewerOperationIsReadAsUnknownAndStillDecodes() {
@@ -74,8 +76,8 @@ class AuthorizationContractsTest {
                         Schemas.tree(
                                 codec.encode(
                                         Fixtures.envelope(EventType.OPERATION_OUTCOME_UNKNOWN_V1)));
-        ((ObjectNode) event.get("data")).put("operation", "refund");
-        ((ObjectNode) event.get("data")).put("acquirer_request_id", PAYMENT + ":refund:1");
+        ((ObjectNode) event.get("data")).put("operation", "dispute");
+        ((ObjectNode) event.get("data")).put("acquirer_request_id", PAYMENT + ":dispute:1");
         ((ObjectNode) event.get("data")).put("reason", "dns_failure");
 
         DecodeResult result = codec.decode(Schemas.JSON.writeValueAsBytes(event));
@@ -83,6 +85,20 @@ class AuthorizationContractsTest {
         var data = (OperationOutcomeUnknownV1) ((DecodeResult.Decoded) result).envelope().data();
         assertThat(data.operation()).isEqualTo(AcquirerOperation.UNKNOWN);
         assertThat(data.reason()).isEqualTo(UnknownOutcomeReason.UNKNOWN);
+        assertThat(data.acquirerRequestId()).isEqualTo(PAYMENT + ":dispute:1");
+    }
+
+    @Test
+    void refundIsAKnownOperationNow() {
+        String id = AcquirerRequestIds.of(PAYMENT, AcquirerOperation.REFUND, 2);
+        assertThat(id).isEqualTo(PAYMENT + ":refund:2");
+        assertThatThrownBy(() ->
+                        new RefundPaymentV1(
+                                PAYMENT, PAYMENT + ":capture:1", PAYMENT + ":capture:1", 1, "INR"))
+                .hasMessageContaining("must be for operation 'refund'");
+        assertThatThrownBy(
+                        () -> new RefundPaymentV1(PAYMENT, id, PAYMENT + ":authorize:1", 1, "INR"))
+                .hasMessageContaining("capture_request_id must be for operation 'capture'");
     }
 
     // --- payment token: simulated, never a card number

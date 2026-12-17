@@ -3,11 +3,13 @@ package com.paystream.ledger.application;
 import com.paystream.common.id.UuidV7;
 import com.paystream.events.EventEnvelope;
 import com.paystream.events.payment.PaymentCapturedV1;
+import com.paystream.events.refund.RefundSucceededV1;
 import com.paystream.inbox.Inbox;
 import com.paystream.ledger.domain.CaptureFact;
 import com.paystream.ledger.domain.JournalEntry;
 import com.paystream.ledger.domain.LedgerViolation;
 import com.paystream.ledger.domain.PostingRules;
+import com.paystream.ledger.domain.RefundFact;
 import com.paystream.ledger.messaging.LedgerTopics;
 import com.paystream.outbox.OutboxWriter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -16,7 +18,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Books one {@code payment.captured} (design §6.1, §6.2): one transaction holds
+ * Books one money-moving payment event (design §6.1, §6.2): {@code payment.captured}, and since
+ * Phase 9 {@code refund.succeeded} (phase-09 §2.6). One transaction holds
  *
  * <ol>
  *   <li>the <b>inbox</b> row: the same event delivered twice is a no-op (first lock);
@@ -29,7 +32,7 @@ import org.springframework.transaction.annotation.Transactional;
  * and a crash before the commit leaves nothing behind but a redelivery.
  */
 @Service
-public class CaptureBooking {
+public class PaymentBooking {
 
     private final Inbox inbox;
     private final PostingService posting;
@@ -38,7 +41,7 @@ public class CaptureBooking {
     private final Clock clock;
     private final MeterRegistry meters;
 
-    public CaptureBooking(
+    public PaymentBooking(
             Inbox inbox,
             PostingService posting,
             OutboxWriter outbox,
@@ -59,22 +62,39 @@ public class CaptureBooking {
             meters.counter("paystream.ledger.entries.duplicate", "reason", "inbox").increment();
             return PostingResult.DUPLICATE;
         }
-        PaymentCapturedV1 captured = (PaymentCapturedV1) event.data();
         if (event.livemode() == null) {
             throw new LedgerViolation("payment event " + event.eventId() + " has no livemode");
         }
         JournalEntry entry =
-                PostingRules.capture(
-                        UuidV7.next(),
-                        new CaptureFact(
-                                captured.paymentId(),
-                                event.merchantId(),
-                                captured.amountCaptured(),
-                                captured.currency(),
-                                event.livemode(),
-                                captured.capturedAt(),
-                                event.eventId()),
-                        properties.fees());
+                switch (event.data()) {
+                    case PaymentCapturedV1 captured ->
+                            PostingRules.capture(
+                                    UuidV7.next(),
+                                    new CaptureFact(
+                                            captured.paymentId(),
+                                            event.merchantId(),
+                                            captured.amountCaptured(),
+                                            captured.currency(),
+                                            event.livemode(),
+                                            captured.capturedAt(),
+                                            event.eventId()),
+                                    properties.fees());
+                    case RefundSucceededV1 refunded ->
+                            PostingRules.refund(
+                                    UuidV7.next(),
+                                    new RefundFact(
+                                            refunded.refundId(),
+                                            refunded.paymentId(),
+                                            event.merchantId(),
+                                            refunded.amount(),
+                                            refunded.currency(),
+                                            event.livemode(),
+                                            refunded.succeededAt(),
+                                            event.eventId()));
+                    default ->
+                            throw new LedgerViolation(
+                                    event.eventType() + " is not booked by the ledger");
+                };
         PostingResult result = posting.post(entry);
         if (result == PostingResult.POSTED) {
             outbox.append(LedgerEvents.posted(entry, event, clock.instant()));

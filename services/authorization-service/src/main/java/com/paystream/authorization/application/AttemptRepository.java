@@ -132,6 +132,15 @@ public class AttemptRepository {
                                 null,
                                 null,
                                 null);
+                case AcquirerOutcome.Refunded r ->
+                        new Row(
+                                AttemptStatus.SUCCEEDED,
+                                null,
+                                r.amount(),
+                                r.acquirerReference(),
+                                null,
+                                null,
+                                null);
                 case AcquirerOutcome.Voided v ->
                         new Row(AttemptStatus.SUCCEEDED, null, null, null, null, null, null);
                 case AcquirerOutcome.Declined d ->

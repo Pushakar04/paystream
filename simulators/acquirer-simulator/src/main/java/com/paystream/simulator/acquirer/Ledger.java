@@ -60,12 +60,27 @@ public class Ledger {
         }
     }
 
+    /** A successful capture, and how much of it has been given back (Phase 9b). */
+    private static final class Capture {
+        final String token;
+        final long amount;
+        final String currency;
+        long refunded;
+
+        Capture(String token, long amount, String currency) {
+            this.token = token;
+            this.amount = amount;
+            this.currency = currency;
+        }
+    }
+
     private record Recorded(String fingerprint, OperationResult result) {}
 
     private static final String CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789";
 
     private final Map<String, Recorded> results = new HashMap<>();
     private final Map<String, Authorization> authorizations = new HashMap<>();
+    private final Map<String, Capture> captures = new HashMap<>();
     private final Map<String, Integer> calls = new HashMap<>();
     private final Random random;
 
@@ -164,6 +179,7 @@ public class Ledger {
                             decline);
         } else {
             auth.captured = r.amount();
+            captures.put(r.requestId(), new Capture(auth.token, r.amount(), r.currency()));
             result =
                     new OperationResult(
                             r.requestId(),
@@ -232,6 +248,63 @@ public class Ledger {
         return new Decision(result, Reply.NOW);
     }
 
+    /**
+     * Phase 9b. The bank keeps its own rule, whatever the caller checked: the refunds of a capture
+     * never add up to more than it (design §2.5, defence in depth). Several refunds per capture,
+     * each with its own request id.
+     */
+    public synchronized Decision refund(Api.RefundRequest r) {
+        String fingerprint =
+                "refund|" + r.captureRequestId() + "|" + r.amount() + "|" + r.currency();
+        Optional<Decision> replay = replay(r.requestId(), fingerprint);
+        if (replay.isPresent()) {
+            return replay.get();
+        }
+        Capture capture = captures.get(r.captureRequestId());
+        String decline = null;
+        if (capture == null) {
+            decline = "capture_not_found";
+        } else if (!capture.currency.equals(r.currency())) {
+            decline = "currency_mismatch";
+        } else if (TokenBehaviour.of(capture.token) == TokenBehaviour.REFUND_DECLINED) {
+            decline = "refund_not_allowed";
+        } else if (capture.refunded + r.amount() > capture.amount) {
+            decline = "refund_exceeds_captured";
+        }
+        OperationResult result;
+        if (decline != null) {
+            result =
+                    new OperationResult(
+                            r.requestId(),
+                            Operation.REFUND,
+                            Status.DECLINED,
+                            null,
+                            null,
+                            null,
+                            null,
+                            null,
+                            decline);
+        } else {
+            capture.refunded += r.amount();
+            result =
+                    new OperationResult(
+                            r.requestId(),
+                            Operation.REFUND,
+                            Status.REFUNDED,
+                            r.amount(),
+                            r.currency(),
+                            null,
+                            reference(),
+                            null,
+                            null);
+        }
+        results.put(r.requestId(), new Recorded(fingerprint, result));
+        boolean slow =
+                decline == null
+                        && TokenBehaviour.of(capture.token) == TokenBehaviour.REFUND_TIMEOUT;
+        return new Decision(result, slow ? Reply.SLOW : Reply.NOW);
+    }
+
     /** What the bank recorded for this request id, if anything (the inquiry). */
     public synchronized Optional<OperationResult> status(String requestId) {
         return Optional.ofNullable(results.get(requestId)).map(Recorded::result);
@@ -247,6 +320,7 @@ public class Ledger {
     public synchronized void reset() {
         results.clear();
         authorizations.clear();
+        captures.clear();
         calls.clear();
     }
 
