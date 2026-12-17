@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:paystream:event:authorization.operation_outcome_unknown:v1",
+  "title": "authorization.operation_outcome_unknown v1 (data)",
+  "description": "Reply: the request was sent but the outcome is unknown; an inquiry will follow (§2.5). Revision r3 (Phase 9b): operation refund.",
+  "type": "object",
+  "required": [
+    "payment_id",
+    "operation",
+    "acquirer_request_id",
+    "reason"
+  ],
+  "properties": {
+    "payment_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "operation": {
+      "type": "string",
+      "enum": [
+        "authorize",
+        "capture",
+        "void",
+        "refund"
+      ],
+      "description": "Open enum"
+    },
+    "acquirer_request_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}:(authorize|capture|void|refund):[1-9][0-9]{0,8}$",
+      "description": "<payment_id>:<operation>:<attempt>. The acquirer's idempotency key: the same for every resend and inquiry of one operation"
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "timeout",
+        "connection_reset",
+        "acquirer_5xx",
+        "invalid_response",
+        "not_found_yet",
+        "acquirer_unreachable"
+      ],
+      "description": "The acquirer may or may not have acted. not_found_yet and acquirer_unreachable (r2) come from status inquiries. Open enum"
+    }
+  }
+}

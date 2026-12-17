@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:paystream:event:authorization.inquire_status:v1",
+  "title": "authorization.inquire_status v1 (data)",
+  "description": "Command: ask the acquirer what happened to an operation whose outcome is unknown. Never re-sends it. Revision r2 (Phase 9b): operation refund.",
+  "type": "object",
+  "required": [
+    "payment_id",
+    "operation",
+    "acquirer_request_id"
+  ],
+  "properties": {
+    "payment_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "operation": {
+      "type": "string",
+      "enum": [
+        "authorize",
+        "capture",
+        "void",
+        "refund"
+      ],
+      "description": "Open enum"
+    },
+    "acquirer_request_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}:(authorize|capture|void|refund):[1-9][0-9]{0,8}$",
+      "description": "<payment_id>:<operation>:<attempt>. The acquirer's idempotency key: the same for every resend and inquiry of one operation"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "event_id": "evt_01JG7A00000000000000000041",
+  "event_type": "authorization.refund_payment",
+  "event_version": 1,
+  "aggregate_type": "payment",
+  "aggregate_id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R",
+  "aggregate_version": 5,
+  "merchant_id": "mer_01JF2A1B2C3D4E5F6G7H8J9K0M",
+  "livemode": false,
+  "occurred_at": "2026-12-14T11:02:05.007Z",
+  "producer": "payment-service",
+  "correlation_id": "req_01JF3ZA1N2K7V9T1B6X5N0C3RQ",
+  "causation_id": null,
+  "data": {
+    "payment_id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R",
+    "acquirer_request_id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R:refund:1",
+    "capture_request_id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R:capture:1",
+    "amount": 40000,
+    "currency": "INR"
+  }
+}

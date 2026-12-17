@@ -9,6 +9,9 @@ import com.paystream.events.authorization.CaptureSucceededV1;
 import com.paystream.events.authorization.InquireStatusV1;
 import com.paystream.events.authorization.OperationFailedV1;
 import com.paystream.events.authorization.OperationOutcomeUnknownV1;
+import com.paystream.events.authorization.RefundFailedReplyV1;
+import com.paystream.events.authorization.RefundPaymentV1;
+import com.paystream.events.authorization.RefundSucceededReplyV1;
 import com.paystream.events.authorization.VoidAuthorizationV1;
 import com.paystream.events.authorization.VoidSucceededV1;
 import com.paystream.events.ledger.LedgerEntryPostedV1;
@@ -28,6 +31,8 @@ import com.paystream.events.payment.PaymentExpiredV1;
 import com.paystream.events.payment.PaymentFailedV1;
 import com.paystream.events.payment.PaymentOutcomeUnknownV1;
 import com.paystream.events.refund.RefundCreatedV1;
+import com.paystream.events.refund.RefundFailedV1;
+import com.paystream.events.refund.RefundSucceededV1;
 import java.util.Optional;
 
 /**
@@ -184,6 +189,32 @@ public enum EventType {
             AggregateType.PAYMENT,
             Topics.PAYMENT_EVENTS,
             RefundCreatedV1.class),
+    REFUND_SUCCEEDED_V1(
+            "refund.succeeded",
+            1,
+            AggregateType.PAYMENT,
+            Topics.PAYMENT_EVENTS,
+            RefundSucceededV1.class),
+    REFUND_FAILED_V1(
+            "refund.failed", 1, AggregateType.PAYMENT, Topics.PAYMENT_EVENTS, RefundFailedV1.class),
+    REFUND_PAYMENT_V1(
+            "authorization.refund_payment",
+            1,
+            AggregateType.PAYMENT,
+            Topics.AUTHORIZATION_COMMANDS,
+            RefundPaymentV1.class),
+    REFUND_SUCCEEDED_REPLY_V1(
+            "authorization.refund_succeeded",
+            1,
+            AggregateType.PAYMENT,
+            Topics.AUTHORIZATION_REPLIES,
+            RefundSucceededReplyV1.class),
+    REFUND_FAILED_REPLY_V1(
+            "authorization.refund_failed",
+            1,
+            AggregateType.PAYMENT,
+            Topics.AUTHORIZATION_REPLIES,
+            RefundFailedReplyV1.class),
     MERCHANT_REGISTERED_V1(
             "merchant.registered",
             1,

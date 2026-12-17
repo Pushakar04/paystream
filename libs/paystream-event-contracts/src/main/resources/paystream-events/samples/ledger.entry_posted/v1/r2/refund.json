@@ -1,0 +1,37 @@
+{
+  "event_id": "evt_01JG7A00000000000000000049",
+  "event_type": "ledger.entry_posted",
+  "event_version": 1,
+  "aggregate_type": "payment",
+  "aggregate_id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R",
+  "aggregate_version": 6,
+  "merchant_id": "mer_01JF2A1B2C3D4E5F6G7H8J9K0M",
+  "livemode": false,
+  "occurred_at": "2026-12-14T11:02:05.700Z",
+  "producer": "ledger-service",
+  "correlation_id": "req_01JF3ZA1N2K7V9T1B6X5N0C3RQ",
+  "causation_id": "evt_01JG7A00000000000000000044",
+  "data": {
+    "journal_entry_id": "jrn_01JG7A0000000000000000004K",
+    "entry_type": "PAYMENT_REFUND",
+    "payment_id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R",
+    "currency": "INR",
+    "amount": 40000,
+    "fee": 0,
+    "net": 40000,
+    "lines": [
+      {
+        "account": "merchant_payable:mer_01JF2A1B2C3D4E5F6G7H8J9K0M:INR:test",
+        "direction": "DEBIT",
+        "amount": 40000
+      },
+      {
+        "account": "acquirer_receivable:INR:test",
+        "direction": "CREDIT",
+        "amount": 40000
+      }
+    ],
+    "effective_at": "2026-12-14T11:02:05.530Z",
+    "refund_id": "re_01JF3ZA2K7V9T1B6X5N0C3RQ4M"
+  }
+}

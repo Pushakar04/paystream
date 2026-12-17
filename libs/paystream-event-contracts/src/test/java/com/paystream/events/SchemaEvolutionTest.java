@@ -121,4 +121,36 @@ class SchemaEvolutionTest {
     private static ObjectNode props(JsonNode schema) {
         return (ObjectNode) schema.get("properties");
     }
+
+    // --- Phase 9b: the operation word list inside a request-id pattern ------------------------
+
+    private static final String IDS = "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}:(%s):[1-9][0-9]{0,8}$";
+
+    @Test
+    void theOperationWordListMayGainAWordLikeAnEnum() {
+        assertThat(
+                        SchemaEvolution.wordListGrowth(
+                                IDS.formatted("authorize|capture|void"),
+                                IDS.formatted("authorize|capture|void|refund")))
+                .isEmpty();
+    }
+
+    @Test
+    void anythingElseInAPatternStillNeedsANewVersion() {
+        assertThat(
+                        SchemaEvolution.wordListGrowth(
+                                IDS.formatted("authorize|capture|void"),
+                                IDS.formatted("authorize|capture")))
+                .isEqualTo("pattern word removed");
+        // the rest of the pattern changed too: not this rule's business
+        assertThat(
+                        SchemaEvolution.wordListGrowth(
+                                IDS.formatted("authorize|capture|void"),
+                                IDS.formatted("authorize|capture|void|refund")
+                                        .replace("{0,8}", "{0,9}")))
+                .isNull();
+        assertThat(SchemaEvolution.wordListGrowth("^[a-z]{3}$", "^[a-z]{4}$")).isNull();
+        // two lists: which one is the enum? Refused rather than guessed.
+        assertThat(SchemaEvolution.wordListGrowth("^(a|b):(c|d)$", "^(a|b|e):(c|d)$")).isNull();
+    }
 }

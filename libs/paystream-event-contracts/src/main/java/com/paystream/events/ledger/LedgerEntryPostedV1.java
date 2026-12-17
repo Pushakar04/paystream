@@ -1,5 +1,6 @@
 package com.paystream.events.ledger;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.paystream.common.id.IdPrefix;
 import com.paystream.events.EventPayload;
@@ -21,6 +22,10 @@ import java.util.List;
  *
  * <p>Schema: {@code paystream-events/schemas/ledger.entry_posted/v1/}.
  *
+ * <p>Revision r2 (Phase 9b): entry type {@code PAYMENT_REFUND} and the optional {@code refund_id},
+ * present exactly on refund entries (a refund has no fee: {@code fee} is 0, {@code net} = {@code
+ * amount}).
+ *
  * @param effectiveAt when the money moved (e.g. captured_at), not when the ledger booked it
  */
 public record LedgerEntryPostedV1(
@@ -32,8 +37,33 @@ public record LedgerEntryPostedV1(
         @JsonProperty(required = true) long fee,
         @JsonProperty(required = true) long net,
         @JsonProperty(required = true) List<LedgerLine> lines,
-        @JsonProperty(required = true) Instant effectiveAt)
+        @JsonProperty(required = true) Instant effectiveAt,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String refundId)
         implements EventPayload {
+
+    /** An entry that is not a refund's (r1 shape). */
+    public LedgerEntryPostedV1(
+            String journalEntryId,
+            LedgerEntryType entryType,
+            String paymentId,
+            String currency,
+            long amount,
+            long fee,
+            long net,
+            List<LedgerLine> lines,
+            Instant effectiveAt) {
+        this(
+                journalEntryId,
+                entryType,
+                paymentId,
+                currency,
+                amount,
+                fee,
+                net,
+                lines,
+                effectiveAt,
+                null);
+    }
 
     public LedgerEntryPostedV1 {
         Fields.publicId(IdPrefix.JOURNAL_ENTRY, journalEntryId, "journal_entry_id");
@@ -79,6 +109,11 @@ public record LedgerEntryPostedV1(
                             + credits);
         }
         effectiveAt = Fields.millis(effectiveAt, "effective_at");
+        Fields.nullablePublicId(IdPrefix.REFUND, refundId, "refund_id");
+        if ((entryType == LedgerEntryType.PAYMENT_REFUND) != (refundId != null)) {
+            throw new IllegalArgumentException(
+                    "refund_id is required on PAYMENT_REFUND entries and only there");
+        }
     }
 
     @Override
