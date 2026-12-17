@@ -11,10 +11,15 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param latencyMax upper bound of that delay
  * @param slowDelay how long the {@code tok_*timeout*} tokens take: set it longer than the caller's
  *     read timeout
+ * @param filesDir where the daily activity files go (Phase 9c, design §2.7); blank = memory only
  */
 @ConfigurationProperties("simulator")
 public record SimulatorProperties(
-        String apiKey, Duration latencyMin, Duration latencyMax, Duration slowDelay) {
+        String apiKey,
+        Duration latencyMin,
+        Duration latencyMax,
+        Duration slowDelay,
+        String filesDir) {
 
     public SimulatorProperties {
         if (apiKey == null || apiKey.length() < 16) {

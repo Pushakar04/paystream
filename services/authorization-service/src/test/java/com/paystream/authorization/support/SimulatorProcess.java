@@ -54,7 +54,9 @@ public final class SimulatorProcess {
                                         "--simulator.api-key=" + apiKey,
                                         "--simulator.latency-min=0ms",
                                         "--simulator.latency-max=0ms",
-                                        "--simulator.slow-delay=" + SLOW_DELAY.toMillis() + "ms"))
+                                        "--simulator.slow-delay=" + SLOW_DELAY.toMillis() + "ms",
+                                        "--simulator.files-dir="
+                                                + Files.createTempDirectory("acquirer-files")))
                         .redirectErrorStream(true)
                         .redirectOutput(log.toFile())
                         .start();

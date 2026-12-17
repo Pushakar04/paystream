@@ -4,8 +4,13 @@ import com.paystream.simulator.acquirer.Api.AuthorizeRequest;
 import com.paystream.simulator.acquirer.Api.CaptureRequest;
 import com.paystream.simulator.acquirer.Api.VoidRequest;
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -13,11 +18,15 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
  * The acquirer API (§3): {@code POST /authorize}, {@code /capture}, {@code /void}, {@code /refund}
- * (Phase 9b), {@code GET /status/{requestId}}, plus {@code /_sim/*} for tests.
+ * (Phase 9b), {@code GET /status/{requestId}}, plus {@code /_sim/*} for tests and E2E scripts:
+ * {@code /_sim/files/close} seals a day's activity file now instead of after midnight, {@code
+ * /_sim/status-outage} makes the inquiry endpoint answer 503 (Phase 9 §6.3: inquiries fail, the
+ * file has to resolve the outcome).
  *
  * <p>The ledger decides; this class only validates, waits and answers. Every call waits a random
  * latency between {@code latency-min} and {@code latency-max}; slow tokens wait {@code slow-delay}
@@ -32,10 +41,14 @@ public class AcquirerController {
 
     private final Ledger ledger;
     private final SimulatorProperties properties;
+    private final ActivityFiles files; // null: memory only
+    private final AtomicBoolean statusOutage = new AtomicBoolean();
 
-    public AcquirerController(Ledger ledger, SimulatorProperties properties) {
+    public AcquirerController(
+            Ledger ledger, SimulatorProperties properties, ObjectProvider<ActivityFiles> files) {
         this.ledger = ledger;
         this.properties = properties;
+        this.files = files.getIfAvailable();
     }
 
     @PostMapping("/authorize")
@@ -79,6 +92,9 @@ public class AcquirerController {
     public ResponseEntity<?> status(@PathVariable String requestId) {
         requestId(requestId, "request_id");
         sleep(latency());
+        if (statusOutage.get()) {
+            return error(HttpStatus.SERVICE_UNAVAILABLE, "unavailable", "status is down");
+        }
         return ledger.status(requestId)
                 .<ResponseEntity<?>>map(ResponseEntity::ok)
                 .orElseGet(() ->
@@ -91,8 +107,39 @@ public class AcquirerController {
         return new Api.Calls(requestId, ledger.calls(requestId));
     }
 
+    /** Seals the activity file of {@code date} now (default: today, UTC). */
+    @PostMapping("/_sim/files/close")
+    public ResponseEntity<?> closeFile(@RequestParam(required = false) String date) {
+        if (files == null) {
+            return error(HttpStatus.CONFLICT, "no_files", "simulator.files-dir is not set");
+        }
+        LocalDate day;
+        try {
+            day = date == null ? LocalDate.now(java.time.ZoneOffset.UTC) : LocalDate.parse(date);
+        } catch (DateTimeParseException e) {
+            throw new BadRequest("date must be YYYY-MM-DD");
+        }
+        try {
+            return ResponseEntity.ok(
+                    Map.of(
+                            "business_date",
+                            day.toString(),
+                            "file",
+                            files.close(day).getFileName().toString()));
+        } catch (IllegalStateException e) {
+            return error(HttpStatus.CONFLICT, "out_of_order", e.getMessage());
+        }
+    }
+
+    @PostMapping("/_sim/status-outage")
+    public Map<String, Boolean> statusOutage(@RequestParam boolean enabled) {
+        statusOutage.set(enabled);
+        return Map.of("status_outage", enabled);
+    }
+
     @PostMapping("/_sim/reset")
     public ResponseEntity<Void> reset() {
+        statusOutage.set(false);
         ledger.reset();
         return ResponseEntity.noContent().build();
     }

@@ -1,0 +1,23 @@
+# Profile "local": run against the Docker Compose infrastructure. LOCAL-ONLY credentials matching
+# deploy/docker-compose/.env.example; they protect nothing but your laptop.
+
+spring:
+  datasource:
+    password: ${DB_APP_PASSWORD:local-app-pw-change-me}
+  flyway:
+    password: ${DB_MIGRATOR_PASSWORD:local-migrator-pw-change-me}
+
+paystream:
+  recon:
+    # The simulator's default ACQUIRER_FILES_DIR, both started from the repository root.
+    files-dir: ${RECON_FILES_DIR:./var/acquirer-files}
+
+DB_HOST: localhost
+KAFKA_BOOTSTRAP_SERVERS: localhost:9092
+KAFKA_PROVISION_TOPICS: true
+DB_SSL_MODE: PREFERRED
+
+logging:
+  structured:
+    format:
+      console: ""

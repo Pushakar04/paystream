@@ -3,7 +3,7 @@
 COMPOSE      = docker compose --project-directory deploy/docker-compose -f deploy/docker-compose/compose.yml
 COMPOSE_FULL = $(COMPOSE) -f deploy/docker-compose/compose.kafka-cluster.yml
 
-.PHONY: help up up-lite down reset ps logs build test fmt run-merchant run-payment run-gateway run-acquirer run-authorization run-ledger db-grants e2e e2e-07 e2e-06 e2e-05 e2e-04 e2e-03 e2e-02
+.PHONY: help up up-lite down reset ps logs build test fmt run-merchant run-payment run-gateway run-acquirer run-authorization run-ledger run-recon db-grants e2e e2e-07 e2e-06 e2e-05 e2e-04 e2e-03 e2e-02
 
 help:           ## Show targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -61,6 +61,10 @@ run-authorization: ## Run authorization-service against local infra (needs the a
 run-ledger:     ## Run ledger-service against local infra (after `make db-grants` on an older volume)
 	./mvnw -B -pl services/ledger-service -am -DskipTests install && \
 	java -jar services/ledger-service/target/ledger-service-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
+
+run-recon:      ## Run reconciliation-service against local infra; reads ./var/acquirer-files (the simulator's activity files)
+	./mvnw -B -pl services/reconciliation-service -am -DskipTests install && \
+	java -jar services/reconciliation-service/target/reconciliation-service-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 
 e2e:            ## End-to-end check of the latest phase: captures into the ledger, balances, replay of every event (starts its own simulator, authorization-, payment- and ledger-service; make up-lite + merchant + gateway)
 	bash scripts/e2e/phase-08.sh

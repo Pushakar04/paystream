@@ -76,6 +76,19 @@ public final class Topics {
                     TopicSpec.CleanupPolicy.DELETE,
                     TopicSpec.KeyStrategy.AGGREGATE_ID);
 
+    /**
+     * Reconciliation's findings (Phase 9 §5.2): discrepancies from 9c, resolutions of unknown
+     * outcomes from 9d. Keyed by payment. Three partitions: a few events per day and file, not per
+     * payment.
+     */
+    public static final TopicSpec RECONCILIATION_EVENTS =
+            new TopicSpec(
+                    "paystream.reconciliation.events.v1",
+                    3,
+                    Duration.ofDays(7),
+                    TopicSpec.CleanupPolicy.DELETE,
+                    TopicSpec.KeyStrategy.AGGREGATE_ID);
+
     private Topics() {}
 
     public static List<TopicSpec> all() {
@@ -84,6 +97,7 @@ public final class Topics {
                 MERCHANT_EVENTS,
                 AUTHORIZATION_COMMANDS,
                 AUTHORIZATION_REPLIES,
-                LEDGER_EVENTS);
+                LEDGER_EVENTS,
+                RECONCILIATION_EVENTS);
     }
 }
