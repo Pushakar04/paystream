@@ -82,6 +82,15 @@ public final class SimulatorProcess {
         return "http://localhost:" + port;
     }
 
+    public int port() {
+        return port;
+    }
+
+    /** Phase 9c's switch: the inquiry endpoint answers 503 while on. */
+    public void statusOutage(boolean enabled) {
+        post("/_sim/status-outage?enabled=" + enabled, "");
+    }
+
     public String apiKey() {
         return apiKey;
     }

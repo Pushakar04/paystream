@@ -113,6 +113,11 @@ paystream:
     inquiry-backoff: 2s, 10s, 60s, 5m      # the wait before each inquiry; then STUCK
     void-backoff: 2s, 10s, 60s, 5m         # the last repeats forever (P7-6)
     authorization-validity: 7d             # AUTHORIZED payments expire then (P7-11)
+    # Phase 11 (P11-4): a capture or refund the acquirer never received is tried again, with a new
+    # request id, instead of failing. The last value repeats; a capture until its authorization
+    # expires, a refund for refund-retry-for.
+    never-sent-backoff: 1s, 2s, 5s, 10s, 30s, 60s
+    refund-retry-for: 1h
     scheduler:
       enabled: ${SAGA_SCHEDULER_ENABLED:true}
       interval: 1s

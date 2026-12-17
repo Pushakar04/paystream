@@ -1,5 +1,6 @@
 package com.paystream.authorization.support;
 
+import com.paystream.authorization.acquirer.AcquirerResilience;
 import com.paystream.authorization.infrastructure.CommandTopics;
 import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
@@ -10,6 +11,7 @@ import com.paystream.events.EventPayload;
 import com.paystream.events.TopicSpec;
 import com.paystream.test.containers.KafkaContainerConfig;
 import com.paystream.test.containers.MySqlContainerConfig;
+import com.paystream.test.faults.FaultProxy;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -30,6 +32,7 @@ import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -44,6 +47,11 @@ import org.testcontainers.kafka.KafkaContainer;
 /**
  * The whole service against MySQL, Kafka and the real simulator. Tests play payment-service: they
  * publish commands and read the replies.
+ *
+ * <p>Phase 11: the service reaches the simulator through {@link #ACQUIRER}, a Toxiproxy proxy that
+ * passes everything through unless a fault test breaks it. One proxy for every IT, so there is one
+ * Spring context and one consumer group; every test starts with the proxy healed and the breakers
+ * closed.
  */
 @SpringBootTest
 @Import({
@@ -55,18 +63,21 @@ import org.testcontainers.kafka.KafkaContainer;
 public abstract class AbstractAuthorizationIT {
 
     protected static final SimulatorProcess SIMULATOR = SimulatorProcess.get();
+    protected static final FaultProxy ACQUIRER =
+            FaultProxy.toHostPort("acquirer", SIMULATOR.port());
     protected static final EventCodec CODEC = new EventCodec();
     protected static final String MERCHANT = PublicIds.newId(IdPrefix.MERCHANT);
 
     @Autowired protected KafkaContainer kafka;
     @Autowired protected JdbcTemplate jdbc;
+    @Autowired protected AcquirerResilience resilience;
 
     private final List<AutoCloseable> toClose = new ArrayList<>();
     private KafkaProducer<String, byte[]> producer;
 
     @DynamicPropertySource
     static void acquirer(DynamicPropertyRegistry registry) {
-        registry.add("paystream.acquirer.base-url", SIMULATOR::baseUrl);
+        registry.add("paystream.acquirer.base-url", ACQUIRER::httpUrl);
         registry.add("paystream.acquirer.api-key", SIMULATOR::apiKey);
     }
 
@@ -78,6 +89,13 @@ public abstract class AbstractAuthorizationIT {
             TopicSpec s = CommandTopics.SOURCE;
             return new NewTopic(s.name(), s.partitions(), (short) 1);
         }
+    }
+
+    @BeforeEach
+    void healthyBank() {
+        ACQUIRER.heal();
+        SIMULATOR.statusOutage(false);
+        resilience.reset();
     }
 
     @AfterEach

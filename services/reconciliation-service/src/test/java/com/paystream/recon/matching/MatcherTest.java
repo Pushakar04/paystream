@@ -178,6 +178,27 @@ class MatcherTest {
         assertThat(match().findings()).isEmpty();
     }
 
+    /**
+     * Phase 11 (P11-4): the bank never received try 1 of a refund (FAILED at us, absent from its
+     * file); try 2, {@code refund:1001}, went through. Matched by the try's own request id, nothing
+     * to report.
+     */
+    @Test
+    void aRefundSentAgainMatchesByTheTryThatWentThrough() {
+        String secondTry = payment + ":refund:1001";
+        ours(refund, OurStatus.FAILED, null);
+        bank(secondTry, "SUCCEEDED", 40L);
+        ours(secondTry, OurStatus.SUCCEEDED, 40L);
+        refunds.put(secondTry, new RefundMovement(refundId, 40L));
+        refundPostings.put(refundId, 40L);
+        lastFile = D.plusDays(1);
+
+        MatchResult r = match();
+
+        assertThat(r.findings()).isEmpty();
+        assertThat(r.matched()).isEqualTo(1);
+    }
+
     @Test
     void anUnknownTheBankAnsweredIsResolvedOnce() {
         bank(auth, "APPROVED", 100L);

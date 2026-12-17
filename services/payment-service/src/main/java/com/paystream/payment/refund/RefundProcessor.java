@@ -5,6 +5,7 @@ import com.paystream.common.id.PublicIds;
 import com.paystream.events.EventEnvelope;
 import com.paystream.events.authorization.AcquirerOperation;
 import com.paystream.events.authorization.AcquirerRequestIds;
+import com.paystream.events.authorization.RefundPaymentV1;
 import com.paystream.events.reconciliation.OutcomeResolvedV1;
 import com.paystream.inbox.Inbox;
 import com.paystream.outbox.OutboxWriter;
@@ -83,16 +84,19 @@ public class RefundProcessor {
      * send it to the bank. It names the payment's successful capture, the last one the saga sent.
      */
     public void start(Payment p, Refund r, Instant now, String correlationId) {
+        RefundProcess.Command command = process.start(p, r, captureRequestId(p), now);
+        send(command, p, now, correlationId, null, "refund");
+    }
+
+    /** The payment's successful capture: the last one the saga sent. */
+    private String captureRequestId(Payment p) {
         SagaInstance saga =
                 sagas.findById(p.getId())
                         .orElseThrow(() ->
                                 new IllegalStateException(
                                         "Captured payment " + p.publicId() + " has no saga"));
-        String captureRequestId =
-                AcquirerRequestIds.of(
-                        p.publicId(), AcquirerOperation.CAPTURE, saga.captureAttempt());
-        RefundProcess.Command command = process.start(p, r, captureRequestId, now);
-        send(command, p, now, correlationId, null, "refund");
+        return AcquirerRequestIds.of(
+                p.publicId(), AcquirerOperation.CAPTURE, saga.captureAttempt());
     }
 
     /** One refund reply from authorization-service, one transaction. */
@@ -233,9 +237,9 @@ public class RefundProcessor {
     }
 
     /**
-     * Sends at most one due inquiry, in its own transaction. A refund that fails for any reason but
-     * a concurrent change is pushed back by {@link #POISON_DELAY} and counted, so it can't block
-     * the others (the saga scheduler's rule).
+     * Sends at most one due inquiry or retry, in its own transaction. A refund that fails for any
+     * reason but a concurrent change is pushed back by {@link #POISON_DELAY} and counted, so it
+     * can't block the others (the saga scheduler's rule).
      *
      * @return false when nothing was due
      */
@@ -250,9 +254,16 @@ public class RefundProcessor {
                         }
                         claimed.set(r.getId());
                         Payment p = payments.findById(r.getPaymentId()).orElseThrow();
-                        RefundProcess.Command command = process.onDue(p, r, now);
+                        RefundProcess.Command command =
+                                process.onDue(p, r, captureRequestId(p), now);
                         refunds.saveAndFlush(r); // versioned: a reply handled meanwhile wins
-                        send(command, p, now, null, null, "inquire");
+                        if (command.data() instanceof RefundPaymentV1) {
+                            // P11-4: the next try of a refund the bank never received
+                            meters.counter("paystream.refunds.retries").increment();
+                            send(command, p, now, null, null, "refund");
+                        } else {
+                            send(command, p, now, null, null, "inquire");
+                        }
                         return true;
                     });
             return Boolean.TRUE.equals(acted);

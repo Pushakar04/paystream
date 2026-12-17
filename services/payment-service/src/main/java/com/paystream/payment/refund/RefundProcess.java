@@ -38,6 +38,7 @@ import java.util.UUID;
  *
  * <pre>
  * REFUND (await) ──refund_succeeded──────────────▶ SUCCEEDED
+ *    │ ──never received (P11-4)─▶ REFUND (send try n+1 after 1 s, 2 s, 5 s…, for up to 1 h)
  *    │ ──refund_failed / operation_failed──────▶ FAILED
  *    └─unknown─▶ INQUIRE (2 s, 10 s, 60 s, 5 min) ──found──▶ SUCCEEDED | FAILED
  *                   └─budget spent─▶ STUCK ──the acquirer's file (onResolution)──▶ SUCCEEDED | FAILED
@@ -46,7 +47,10 @@ import java.util.UUID;
  * <p>The rules, in order: a reply about another refund is a bug (dead-lettered); a success for a
  * refund we already called FAILED is a discrepancy (money moved); any other reply for an ended
  * refund, or one answering a command the refund no longer waits for, is stale. A refund is never
- * re-sent on a timer (P7-3), and never renumbered (P9-4): only inquiries go again.
+ * re-sent on a timer (P7-3), and never renumbered (P9-4): only inquiries go again. The one
+ * exception is a refund the bank never received (Phase 11, P11-4): it is sent again as a new try,
+ * with a new request id ({@link Refund#requestNumber}). A reply about an earlier try is stale,
+ * unless it says money moved.
  */
 public final class RefundProcess {
 
@@ -95,7 +99,7 @@ public final class RefundProcess {
         RefundPaymentV1 data =
                 new RefundPaymentV1(
                         p.publicId(),
-                        requestId(p.publicId(), r.getSequence()),
+                        requestId(p.publicId(), r),
                         captureRequestId,
                         r.amount().minorUnits(),
                         r.getCurrency().name());
@@ -106,9 +110,14 @@ public final class RefundProcess {
     public Decision onReply(String paymentId, Refund r, EventEnvelope reply, Instant now) {
         EventPayload data = reply.data();
         String requestId = requestIdOf(data);
-        if (!requestId.equals(requestId(paymentId, r.getSequence()))) {
+        int number = numberOf(requestId);
+        if (Refund.sequenceOf(number) != r.getSequence()) {
             throw new SagaViolationException(
                     "Reply about " + requestId + " was routed to refund " + r.publicId());
+        }
+        if (number != r.requestNumber()) {
+            // an earlier try (P11-4): it was never received, so only "money moved" would matter
+            return data instanceof RefundSucceededReplyV1 ? Decision.LATE : Decision.STALE;
         }
         if (r.getStatus() != RefundStatus.PENDING) {
             return data instanceof RefundSucceededReplyV1 && r.getStatus() == RefundStatus.FAILED
@@ -140,14 +149,20 @@ public final class RefundProcess {
             }
             case RefundFailedReplyV1 f ->
                     new Decision(Verdict.APPLIED, new Failed(f.failureCode(), via(f.via())));
-            case OperationFailedV1 f ->
-                    new Decision(
-                            Verdict.APPLIED,
-                            new Failed(
-                                    PaymentSaga.failureCode(f.failureCode()),
-                                    r.step() == RefundStep.REFUND
-                                            ? ResolvedVia.REQUEST
-                                            : ResolvedVia.INQUIRY));
+            case OperationFailedV1 f -> {
+                if (PaymentSaga.neverReceived(f)
+                        && r.step() == RefundStep.REFUND
+                        && retry(r, now)) {
+                    yield Decision.CONTINUES; // P11-4: the next try is scheduled
+                }
+                yield new Decision(
+                        Verdict.APPLIED,
+                        new Failed(
+                                PaymentSaga.failureCode(f.failureCode()),
+                                r.step() == RefundStep.REFUND
+                                        ? ResolvedVia.REQUEST
+                                        : ResolvedVia.INQUIRY));
+            }
             case OperationOutcomeUnknownV1 u -> {
                 unknown(r, now);
                 yield Decision.CONTINUES;
@@ -163,12 +178,16 @@ public final class RefundProcess {
      * FAILED (a discrepancy, as for replies). Recorded as {@link ResolvedVia#RECONCILIATION}.
      */
     public Decision onResolution(String paymentId, Refund r, OutcomeResolvedV1 res, Instant now) {
-        if (!res.acquirerRequestId().equals(requestId(paymentId, r.getSequence()))) {
+        int number = numberOf(res.acquirerRequestId());
+        if (Refund.sequenceOf(number) != r.getSequence()) {
             throw new SagaViolationException(
                     "Resolution of "
                             + res.acquirerRequestId()
                             + " was routed to refund "
                             + r.publicId());
+        }
+        if (number != r.requestNumber()) { // an earlier, never received try (P11-4)
+            return res.outcome() == ResolvedOutcome.SUCCEEDED ? Decision.LATE : Decision.STALE;
         }
         if (r.getStatus() != RefundStatus.PENDING) {
             return res.outcome() == ResolvedOutcome.SUCCEEDED
@@ -214,8 +233,16 @@ public final class RefundProcess {
         };
     }
 
-    /** The refund's alarm went off: send the next inquiry. Never the refund itself (P7-3). */
-    public Command onDue(Payment p, Refund r, Instant now) {
+    /**
+     * The refund's alarm went off: send the next inquiry, or the next try of a refund the bank
+     * never received (P11-4). Never a refund whose outcome is unknown (P7-3).
+     *
+     * @param captureRequestId the capture the refund is of, for a new try
+     */
+    public Command onDue(Payment p, Refund r, String captureRequestId, Instant now) {
+        if (r.step() == RefundStep.REFUND && r.nextAction() == NextAction.SEND) {
+            return start(p, r, captureRequestId, now);
+        }
         if (r.step() != RefundStep.INQUIRE || r.nextAction() != NextAction.SEND) {
             throw new IllegalStateException(
                     "Refund " + r.publicId() + " has nothing to send (" + r.step() + ")");
@@ -223,11 +250,23 @@ public final class RefundProcess {
         String eventId = newCommandId();
         InquireStatusV1 data =
                 new InquireStatusV1(
-                        p.publicId(),
-                        AcquirerOperation.REFUND,
-                        requestId(p.publicId(), r.getSequence()));
+                        p.publicId(), AcquirerOperation.REFUND, requestId(p.publicId(), r));
         r.inquirySent(uuid(eventId), deadline(now), now);
         return new Command(eventId, data);
+    }
+
+    /**
+     * P11-4: schedule the next try, unless it would come after {@code refund-retry-for}.
+     *
+     * @return false when the refund has been retried long enough: it fails, as before Phase 11
+     */
+    private boolean retry(Refund r, Instant now) {
+        Instant at = now.plus(PaymentSaga.neverSentDelay(r.requestTry(), properties));
+        if (!at.isBefore(r.getCreatedAt().plus(properties.refundRetryFor()))) {
+            return false;
+        }
+        r.retryAt(at, now);
+        return true;
     }
 
     private void unknown(Refund r, Instant now) {
@@ -268,13 +307,21 @@ public final class RefundProcess {
         };
     }
 
-    /** n in {@code <payment>:refund:<n>}: the refund's sequence within its payment (P9-4). */
+    /**
+     * The refund's sequence within its payment (P9-4), from {@code <payment>:refund:<n>} of any of
+     * its tries (P11-4).
+     */
     static int sequenceOf(String requestId) {
+        return Refund.sequenceOf(numberOf(requestId));
+    }
+
+    private static int numberOf(String requestId) {
         return Integer.parseInt(requestId.substring(requestId.lastIndexOf(':') + 1));
     }
 
-    static String requestId(String paymentId, int sequence) {
-        return AcquirerRequestIds.of(paymentId, AcquirerOperation.REFUND, sequence);
+    /** The bank request id of the refund's current try. */
+    public static String requestId(String paymentId, Refund r) {
+        return AcquirerRequestIds.of(paymentId, AcquirerOperation.REFUND, r.requestNumber());
     }
 
     private static ResolvedVia via(Via via) {

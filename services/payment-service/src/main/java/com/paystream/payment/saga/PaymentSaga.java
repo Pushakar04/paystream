@@ -48,8 +48,9 @@ import java.util.UUID;
  *   <li><b>Same operation.</b> A current reply about another {@code acquirer_request_id} is a bug:
  *       {@link SagaViolationException}, dead-lettered.
  *   <li><b>The step decides (§2.2).</b> Unknown → inquire with backoff, never resend (P7-3, P7-5);
- *       a failed automatic capture → cancel and void (P7-7); a void is retried until it succeeds
- *       (P7-6).
+ *       a capture the acquirer never received → tried again as {@code capture:n+1} while the
+ *       authorization holds (Phase 11, P11-4); any other failed automatic capture → cancel and void
+ *       (P7-7); a void is retried until it succeeds (P7-6).
  * </ol>
  */
 public final class PaymentSaga {
@@ -160,6 +161,13 @@ public final class PaymentSaga {
                     case VOID ->
                             new SagaCommand.Void(
                                     newCommandId(), s.operationKey(), authorizationKey(p));
+                    // P11-4: the next try of a capture the acquirer never received
+                    case CAPTURE ->
+                            new SagaCommand.Capture(
+                                    newCommandId(),
+                                    s.operationKey(),
+                                    authorizationKey(p),
+                                    s.captureAmount());
                     default ->
                             throw new IllegalStateException(
                                     "Saga " + s.getId() + " can't send in step " + s.step());
@@ -225,8 +233,11 @@ public final class PaymentSaga {
                 s.complete(now);
             }
             case CaptureFailedV1 f -> command = captureFailed(p, s, f.failureCode(), changes, now);
-            case OperationFailedV1 f ->
+            case OperationFailedV1 f -> {
+                if (!(neverReceived(f) && retryCapture(p, s, now))) {
                     command = captureFailed(p, s, failureCode(f.failureCode()), changes, now);
+                }
+            }
             case OperationOutcomeUnknownV1 u -> {
                 if (s.step() == SagaStep.CAPTURE) {
                     changes.add(new CaptureUnknown(s.captureAmount()));
@@ -269,6 +280,46 @@ public final class PaymentSaga {
             default -> throw violation(s, data);
         }
         return Decision.applied(List.of(), null);
+    }
+
+    /**
+     * P11-4: the acquirer never received the request (the connection was refused, or the breaker
+     * was open): nothing happened there, so a new try can't move money twice. A refusal ({@code
+     * acquirer_rejected_request}) or "not processed" from an inquiry is not this case.
+     */
+    public static boolean neverReceived(OperationFailedV1 f) {
+        return f.failureCode() == OperationFailureCode.ACQUIRER_UNREACHABLE;
+    }
+
+    /**
+     * P11-4: schedule {@code capture:n+1} after a capture the acquirer never received, while the
+     * authorization still holds. The payment stays CAPTURE_PENDING: from the merchant's side,
+     * nothing went wrong yet. No command is in flight until the alarm, so a late duplicate of the
+     * failed reply is stale.
+     *
+     * @return false when the next try would come after the authorization expired: then the capture
+     *     failed, as before Phase 11
+     */
+    private boolean retryCapture(Payment p, SagaInstance s, Instant now) {
+        if (s.step() != SagaStep.CAPTURE || p.getAuthorizedAt() == null) {
+            return false;
+        }
+        Instant at = now.plus(neverSentDelay(s.stepAttempt(), properties));
+        if (!at.isBefore(p.getAuthorizedAt().plus(properties.authorizationValidity()))) {
+            return false;
+        }
+        s.captureRequested(s.captureAmount());
+        s.retryAs(
+                AcquirerRequestIds.of(p.publicId(), AcquirerOperation.CAPTURE, s.captureAttempt()),
+                at,
+                now);
+        return true;
+    }
+
+    /** The wait before try n+1 of a never-received operation, after try {@code tries}. */
+    public static Duration neverSentDelay(int tries, SagaProperties properties) {
+        List<Duration> backoff = properties.neverSentBackoff();
+        return backoff.get(Math.min(Math.max(tries - 1, 0), backoff.size() - 1));
     }
 
     /** n in {@code <payment>:<operation>:<n>} (P7-2). */

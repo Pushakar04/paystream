@@ -265,6 +265,10 @@ public class SagaService {
                         Decision d = saga.onDue(p, s, now);
                         sagas.saveAndFlush(s); // versioned: a reply handled meanwhile wins
                         send(d.command(), p, now, null, null);
+                        if (d.command() instanceof SagaCommand.Capture) {
+                            // P11-4: only a never-received capture is sent by the alarm
+                            meters.counter("paystream.saga.capture_retries").increment();
+                        }
                         if (s.step() == SagaStep.VOID && s.stepAttempt() > 4) {
                             log.warn( // P7-6: never give up, but people must know (Phase 18 alert)
                                     "Void of {} still not confirmed after {} attempts",

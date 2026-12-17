@@ -2,6 +2,8 @@ package com.paystream.authorization.infrastructure;
 
 import com.paystream.authorization.acquirer.AcquirerClient;
 import com.paystream.authorization.acquirer.AcquirerProperties;
+import com.paystream.authorization.acquirer.AcquirerResilience;
+import com.paystream.authorization.acquirer.ResilienceProperties;
 import com.paystream.authorization.application.AttemptRepository;
 import com.paystream.authorization.application.AttemptService;
 import com.paystream.authorization.application.CommandHandler;
@@ -18,7 +20,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /** Plain constructors, wired here: the application classes don't depend on Spring annotations. */
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties(AcquirerProperties.class)
+@EnableConfigurationProperties({AcquirerProperties.class, ResilienceProperties.class})
 public class ServiceConfig {
 
     @Bean
@@ -27,8 +29,14 @@ public class ServiceConfig {
     }
 
     @Bean
-    AcquirerClient acquirerClient(AcquirerProperties properties, MeterRegistry meters) {
-        return new AcquirerClient(properties, meters);
+    AcquirerResilience acquirerResilience(ResilienceProperties properties, MeterRegistry meters) {
+        return AcquirerResilience.of(properties, meters);
+    }
+
+    @Bean
+    AcquirerClient acquirerClient(
+            AcquirerProperties properties, AcquirerResilience resilience, MeterRegistry meters) {
+        return new AcquirerClient(properties, resilience, meters);
     }
 
     @Bean

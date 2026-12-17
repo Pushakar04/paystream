@@ -3,6 +3,7 @@ package com.paystream.payment.refund;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.paystream.common.error.PaystreamException;
 import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
 import com.paystream.events.EventEnvelope;
@@ -49,6 +50,8 @@ class RefundProcessTest {
 
     private static final Instant T0 = Instant.parse("2026-12-20T10:00:00Z");
     private static final Duration OVERDUE = Duration.ofSeconds(30);
+    private static final List<Duration> NEVER_SENT =
+            List.of(Duration.ofSeconds(1), Duration.ofSeconds(2), Duration.ofSeconds(5));
     private static final List<Duration> INQUIRY =
             List.of(Duration.ofSeconds(2), Duration.ofSeconds(10), Duration.ofSeconds(60));
 
@@ -59,6 +62,8 @@ class RefundProcessTest {
                             INQUIRY,
                             List.of(Duration.ofSeconds(2)),
                             Duration.ofDays(7),
+                            NEVER_SENT,
+                            Duration.ofHours(1),
                             new SagaProperties.Scheduler(true, Duration.ofSeconds(1), 100),
                             new SagaProperties.Consumer(
                                     true, 1, Duration.ofMillis(200), Duration.ofSeconds(5))));
@@ -67,10 +72,11 @@ class RefundProcessTest {
     private final Refund r = p.reserveRefund(40_000L, null, null, T0);
     private final String pay = p.publicId();
     private final String key = AcquirerRequestIds.of(pay, AcquirerOperation.REFUND, 1);
+    private final String captureKey = AcquirerRequestIds.of(pay, AcquirerOperation.CAPTURE, 1);
     private Command last;
 
     private Command start() {
-        last = process.start(p, r, AcquirerRequestIds.of(pay, AcquirerOperation.CAPTURE, 1), T0);
+        last = process.start(p, r, captureKey, T0);
         return last;
     }
 
@@ -172,7 +178,7 @@ class RefundProcessTest {
         Instant now = T0;
         for (int i = 1; i <= INQUIRY.size(); i++) {
             now = r.nextActionAt();
-            last = process.onDue(p, r, now);
+            last = process.onDue(p, r, captureKey, now);
             var inquiry = (InquireStatusV1) last.data();
             assertThat(inquiry.operation()).isEqualTo(AcquirerOperation.REFUND);
             assertThat(inquiry.acquirerRequestId()).isEqualTo(key); // never renumbered (P9-4)
@@ -206,7 +212,7 @@ class RefundProcessTest {
         start();
         String refundCommand = last.eventId();
         reply(unknown(), T0);
-        last = process.onDue(p, r, T0.plusSeconds(2));
+        last = process.onDue(p, r, captureKey, T0.plusSeconds(2));
 
         assertThat(reply(refundCommand, succeeded(Via.REQUEST), T0.plusSeconds(3)))
                 .isEqualTo(Decision.STALE);
@@ -243,9 +249,9 @@ class RefundProcessTest {
     }
 
     @Test
-    void onlyAnInquiryIsEverSentOnATimer() {
+    void aRefundAwaitingItsReplyIsNeverSentOnATimer() {
         start();
-        assertThatThrownBy(() -> process.onDue(p, r, T0.plus(OVERDUE)))
+        assertThatThrownBy(() -> process.onDue(p, r, captureKey, T0.plus(OVERDUE)))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("nothing to send");
     }
@@ -340,6 +346,131 @@ class RefundProcessTest {
         assertThat(RefundProcess.isRefundReply(SagaFixtures.approved(pay, 1, Via.REQUEST)))
                 .isFalse();
         assertThat(RefundProcess.sequenceOf(pay + ":refund:12")).isEqualTo(12);
+    }
+
+    // --- Phase 11 (P11-4): a refund the bank never received
+    // ---------------------------------------
+
+    private OperationFailedV1 unreachable(String requestId) {
+        return new OperationFailedV1(
+                pay,
+                AcquirerOperation.REFUND,
+                requestId,
+                OperationFailureCode.ACQUIRER_UNREACHABLE);
+    }
+
+    private String tryKey(int number) {
+        return AcquirerRequestIds.of(pay, AcquirerOperation.REFUND, number);
+    }
+
+    @Test
+    void neverReceivedIsSentAgainWithANewRequestIdAfterAPause() {
+        start();
+
+        assertThat(reply(unreachable(key), T0)).isEqualTo(Decision.CONTINUES);
+        assertThat(r.getStatus()).isEqualTo(RefundStatus.PENDING);
+        assertThat(r.step()).isEqualTo(RefundStep.REFUND);
+        assertThat(r.nextAction()).isEqualTo(NextAction.SEND);
+        assertThat(r.nextActionAt()).isEqualTo(T0.plus(NEVER_SENT.getFirst()));
+        assertThat(r.currentCommandId()).isNull();
+        assertThat(r.requestTry()).isEqualTo(2);
+
+        last = process.onDue(p, r, captureKey, r.nextActionAt());
+
+        var data = (RefundPaymentV1) last.data();
+        assertThat(data.acquirerRequestId()).isEqualTo(pay + ":refund:1001");
+        assertThat(data.captureRequestId()).isEqualTo(captureKey);
+        assertThat(data.amount()).isEqualTo(40_000);
+        assertThat(r.nextAction()).isEqualTo(NextAction.AWAIT);
+    }
+
+    @Test
+    void followsTheBackoffAndSucceedsWhenTheBankIsBack() {
+        start();
+        Instant now = T0;
+        for (int attempt = 1; attempt <= 4; attempt++) {
+            reply(unreachable(tryKey((attempt - 1) * 1000 + 1)), now);
+            Duration expected = NEVER_SENT.get(Math.min(attempt - 1, NEVER_SENT.size() - 1));
+            assertThat(r.nextActionAt()).isEqualTo(now.plus(expected));
+            now = r.nextActionAt();
+            last = process.onDue(p, r, captureKey, now);
+        }
+
+        Decision d =
+                reply(
+                        new RefundSucceededReplyV1(
+                                pay, tryKey(4001), 40_000, "INR", "acq_r1", Via.REQUEST),
+                        now);
+
+        assertThat(d.outcome()).isEqualTo(new Succeeded("acq_r1", ResolvedVia.REQUEST));
+    }
+
+    @Test
+    void anEarlierTrysReplyIsStaleUnlessItSaysMoneyMoved() {
+        start();
+        String firstCommand = last.eventId();
+        reply(unreachable(key), T0);
+        last = process.onDue(p, r, captureKey, r.nextActionAt());
+
+        assertThat(reply(firstCommand, unreachable(key), T0)).isEqualTo(Decision.STALE);
+        assertThat(reply(firstCommand, succeeded(Via.REQUEST), T0)).isEqualTo(Decision.LATE);
+        assertThat(
+                        process.onResolution(
+                                pay, r, resolved(ResolvedOutcome.NOT_PROCESSED, null, null), T0))
+                .isEqualTo(Decision.STALE);
+        assertThat(
+                        process.onResolution(
+                                pay, r, resolved(ResolvedOutcome.SUCCEEDED, 40_000L, null), T0))
+                .isEqualTo(Decision.LATE);
+        assertThat(r.getStatus()).isEqualTo(RefundStatus.PENDING); // the current try decides
+    }
+
+    @Test
+    void afterRefundRetryForItFailsAsBefore() {
+        start();
+        Instant late = T0.plus(Duration.ofHours(1)).minusMillis(500);
+
+        Decision d = reply(unreachable(key), late);
+
+        assertThat(d.outcome()).isEqualTo(new Failed("acquirer_unreachable", ResolvedVia.REQUEST));
+    }
+
+    @Test
+    void notProcessedFromAnInquiryIsNotSentAgain() {
+        start();
+        reply(unknown(), T0);
+        last = process.onDue(p, r, captureKey, r.nextActionAt());
+
+        Decision d =
+                reply(
+                        new OperationFailedV1(
+                                pay,
+                                AcquirerOperation.REFUND,
+                                key,
+                                OperationFailureCode.NOT_PROCESSED),
+                        T0);
+
+        assertThat(d.outcome())
+                .isEqualTo(new Failed("acquirer_not_processed", ResolvedVia.INQUIRY));
+    }
+
+    @Test
+    void everyTrysRequestIdLeadsBackToItsRefund() {
+        assertThat(RefundProcess.sequenceOf(pay + ":refund:12")).isEqualTo(12);
+        assertThat(RefundProcess.sequenceOf(pay + ":refund:1012")).isEqualTo(12);
+        assertThat(RefundProcess.sequenceOf(pay + ":refund:999999")).isEqualTo(999);
+    }
+
+    @Test
+    void aPaymentHasAtMost999Refunds() {
+        Payment many = captured();
+        for (int i = 0; i < Refund.MAX_PER_PAYMENT; i++) {
+            many.reserveRefund(1L, null, null, T0);
+        }
+
+        assertThatThrownBy(() -> many.reserveRefund(1L, null, null, T0))
+                .isInstanceOf(PaystreamException.class)
+                .hasMessageContaining("at most 999 refunds");
     }
 
     private static Payment captured() {
