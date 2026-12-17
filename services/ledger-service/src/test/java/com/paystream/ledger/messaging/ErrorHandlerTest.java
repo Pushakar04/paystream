@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import com.paystream.ledger.application.ConflictingFactException;
 import com.paystream.ledger.domain.LedgerViolation;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import org.apache.kafka.clients.consumer.Consumer;
@@ -19,6 +20,7 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.RecoverableDataAccessException;
 import org.springframework.kafka.core.KafkaOperations;
 import org.springframework.kafka.listener.ContainerProperties;
 import org.springframework.kafka.listener.DefaultErrorHandler;
@@ -26,6 +28,7 @@ import org.springframework.kafka.listener.ListenerExecutionFailedException;
 import org.springframework.kafka.listener.MessageListenerContainer;
 import org.springframework.kafka.support.SendResult;
 import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionSystemException;
 
 /** P7-8 applied to the ledger: database trouble waits and retries; a bad event is parked once. */
 class ErrorHandlerTest {
@@ -79,6 +82,34 @@ class ErrorHandlerTest {
             }
         }
         verify(dlt, never()).send(any(ProducerRecord.class));
+    }
+
+    /**
+     * F11-n: a connection reset mid-transaction. The statement's exception, and what Spring throws
+     * when the rollback then fails on the dead connection too.
+     */
+    @Test
+    void aConnectionResetMidTransactionIsRetriedEvenWhenTheRollbackFails() {
+        for (RuntimeException e :
+                new RuntimeException[] {
+                    new RecoverableDataAccessException("Communications link failure"),
+                    rollbackFailedAfter(
+                            new RecoverableDataAccessException("Communications link failure")),
+                }) {
+            for (int attempt = 0; attempt < 20; attempt++) {
+                assertThat(handle(e)).as(e.getClass().getSimpleName()).isFalse();
+            }
+        }
+        verify(dlt, never()).send(any(ProducerRecord.class));
+    }
+
+    /** What Spring throws when the rollback fails too (Hikari: "Connection is closed"). */
+    private static TransactionSystemException rollbackFailedAfter(RuntimeException original) {
+        TransactionSystemException e =
+                new TransactionSystemException(
+                        "JDBC rollback failed", new SQLException("Connection is closed"));
+        e.initApplicationException(original);
+        return e;
     }
 
     private boolean handle(RuntimeException cause) {

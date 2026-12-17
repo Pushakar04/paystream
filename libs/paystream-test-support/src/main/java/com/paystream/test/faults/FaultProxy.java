@@ -101,6 +101,20 @@ public final class FaultProxy {
         }
     }
 
+    /**
+     * Every connection, open or new, is reset (TCP RST, "connection reset by peer") as soon as data
+     * flows: what a crashed database or a failover looks like to a connection in the middle of a
+     * transaction.
+     */
+    public FaultProxy resetPeer() {
+        try {
+            proxy.toxics().resetPeer("reset-peer", ToxicDirection.UPSTREAM, 0);
+            return this;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     /** The dependency is unreachable: new connections are dropped, open ones closed. */
     public FaultProxy down() {
         try {

@@ -1,5 +1,6 @@
 package com.paystream.notification.messaging;
 
+import com.paystream.common.error.TemporaryFailures;
 import com.paystream.events.EventCodec;
 import com.paystream.events.TopicSpec;
 import com.paystream.notification.event.FanOut;
@@ -12,8 +13,6 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.dao.DataAccessResourceFailureException;
-import org.springframework.dao.TransientDataAccessException;
 import org.springframework.kafka.config.TopicBuilder;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.KafkaOperations;
@@ -22,8 +21,8 @@ import org.springframework.kafka.listener.ContainerProperties;
 import org.springframework.kafka.listener.ContainerProperties.AckMode;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
-import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.util.backoff.ExponentialBackOff;
+import org.springframework.util.backoff.FixedBackOff;
 
 /**
  * The payment-events consumer and the dead-letter topic (P10-1, P10-15: no retry topics).
@@ -89,11 +88,12 @@ public class KafkaConfig {
                                     .increment();
                         },
                         backOff);
-        handler.defaultFalse();
-        handler.addRetryableExceptions(
-                TransientDataAccessException.class,
-                DataAccessResourceFailureException.class,
-                CannotCreateTransactionException.class);
+        // Database trouble anywhere in the cause chain (lock wait, deadlock, optimistic lock, no
+        // connection, a connection reset mid-transaction even when the rollback then fails too):
+        // retried without limit. Anything else is a bad record: dead-lettered at once (P7-8,
+        // Phase 11 F11-n).
+        handler.setBackOffFunction(
+                (record, e) -> TemporaryFailures.isTemporary(e) ? backOff : new FixedBackOff(0, 0));
         handler.setCommitRecovered(true);
         return handler;
     }
