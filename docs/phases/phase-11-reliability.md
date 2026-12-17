@@ -211,6 +211,8 @@ What happens today on SIGTERM:
 - but **readiness isn't switched first**, so a load balancer keeps sending requests that hit a closing server;
 - and **the relay keeps its lease**, so for up to 10 s (`lease-ttl`) no instance publishes.
 
+> **Correction (11c, §14.1 rows 1–4):** the last bullet was wrong. The relay has released its lease on a graceful stop since Phase 6. Readiness is switched by Spring Boot on every close, but the web server stops accepting in the same moment, which is what the drain delay fixes. Schedulers already finish their running task. The order actually built is in §14.1 row 4.
+
 **Decision (P11-11): an explicit shutdown order**, the same in every service:
 1. **Readiness → `REFUSING_TRAFFIC`** (Spring Boot does this when probes are enabled: `management.endpoint.health.probes.enabled: true`). Then wait `paystream.shutdown.drain-delay` (default 5 s locally, 15 s in ECS, longer than the load balancer's health-check interval) **while still serving**, so the load balancer stops sending new requests.
 2. **The HTTP server stops accepting** and finishes in-flight requests (graceful, ≤ 20 s).
@@ -577,3 +579,61 @@ The new fault ITs are tagged `fault`, like `AcquirerFaultIT`.
 | the fallback ignores `instances` | `eachInstanceGetsItsShare` |
 | an open breaker still calls the backend | `GatewayFaultIT.aDownBackendOpensItsOwnBreakerOnly` |
 
+
+## 14. Implementation notes (PR 11c: shutdown, F11-n, fault runner, E2E)
+
+### 14.1 As built, and where it differs from the design
+
+| # | Design said | Built | Why |
+|---|---|---|---|
+| 1 | "The relay keeps its lease, so for up to 10 s no instance publishes" (§2.9); step 5 "releases its lease" as new work | **Nothing to build: the relay has released its lease on a graceful stop since Phase 6** (`OutboxRuntime.stop()` → `LeaseKeeper.release()` → `owner = NULL` where we are still the owner). `OutboxRuntimeIT.oneLeaderRelaysAndTheOtherTakesOverWhenItStops` already asserted a takeover within 1 s against a 2 s TTL; it is now tagged `fault` and counts as **F11-m** | §2.9 was written from memory of the design, not from the code. **Corrected here** rather than adding a second release path |
+| 2 | Readiness → `REFUSING_TRAFFIC` "when probes are enabled", then a drain delay (§2.9 step 1) | Spring Boot 4.2 publishes `REFUSING_TRAFFIC` at the **start of every context close** (probes or not; checked in `ServletWebServerApplicationContext.doClose`), and then immediately stops the lifecycle beans, including the web server's graceful shutdown, which refuses new connections at once. **`ShutdownDrain`** (web-starter; a copy in the reactive gateway) is a `SmartLifecycle` in the highest phase that waits `paystream.shutdown.drain-delay` on its own thread before the web server's phase may start | Without it, readiness and "connection refused" happen in the same millisecond: the load balancer, which checks every few seconds, keeps sending requests to a closed port |
+| 3 | Schedulers: "notification-service already does this; the others get the same treatment" (step 3) | **No change.** Spring Framework 7's `ThreadPoolTaskScheduler` is itself a lifecycle bean: on close it stops triggering and **waits for a running `@Scheduled` task** before beans are destroyed | Checked with a throwaway probe (not committed): a 2 s task started before `close()` finished before its dependency's `@PreDestroy`, both with and without `spring.task.scheduling.shutdown.await-termination`. Adding the property would only document something that already happens |
+| 4 | Order: HTTP → schedulers → listeners → relay → pools | Lifecycle phases, highest first: **`MAX_VALUE`**: drain wait ∥ relay stop + lease release ∥ schedulers finish their current run → **`MAX_VALUE − 100`**: Kafka listeners finish the current record and commit → **`MAX_VALUE − 1024`**: web server stops accepting, finishes in-flight requests → bean destruction (pools) | Releasing the lease **at the start** of the drain is better than at the end: B takes over while A still accepts requests, and B publishes A's new rows (one outbox table). Schedulers that stop early only mean the other instance runs the next sweep |
+| 5 | F11-l in payment-service, in-process (§8) | **`ShutdownDrainIT` in the web starter**, on its minimal test app (20 requests of 3.5 s in flight, drain 1.5 s) | The order lives in the starter that every servlet service uses; MySQL and Kafka add nothing to what is tested. The E2E runs it against the real payment-service |
+| 6 | — | `paystream.shutdown.drain-delay: 0s` in every `it` profile | Spring test contexts are closed at JVM exit; 5 s each would add minutes to the build for no load balancer |
+| 7 | F11-n: "consumer retries" (§8), planned as adding `RecoverableDataAccessException` to each consumer's retry list | A shared classifier, **`TemporaryFailures`** (paystream-common), used by **all five consumers** through `DefaultErrorHandler.setBackOffFunction` and by `ProblemDetailsExceptionHandler` (which lost its private copy; `TemporaryCauseTest` moved to `TemporaryFailuresTest`) | The fault test showed the planned fix was not enough: see §14.2. One classifier for both sides means a "try again" database failure is retried by consumers and answered 503 at the edge, never one without the other |
+| 8 | E2E: "SIGTERM while a second instance runs: 0 errors" | Part 3 checks the drain window: readiness 503 at once, every request through the gateway during the drain 201, B holds the lease ≤ 2 s after SIGTERM, all events published | Locally the gateway has one payment-service URL, so there is no load balancer to move traffic to B. The switch-over itself is a Phase 13 (AWS) check |
+
+### 14.2 F11-n: what the fault test found
+
+The test came first: `LedgerFaultIT` puts the ledger's MySQL behind Toxiproxy, adds 150 ms latency so the transaction is in flight, publishes a `payment.captured`, then **resets the connection** (`reset_peer`) and heals it.
+
+```
+t0       consumer reads payment.captured, opens a transaction, AccountStore.find(...)
+t0+0.7s  reset_peer: the TCP connection is cut mid-statement
+         → RecoverableDataAccessException "Communications link failure"     (temporary: retry)
+         Spring rolls back on the same, dead connection
+         → SQLException "Connection is closed" (HikariCP 7.1, no SQLState)
+         → TransactionSystemException "JDBC rollback failed"  ← this is what is thrown;
+           the original is kept only as getApplicationException()
+         error handler: not on the retry list → DEAD-LETTERED (a valid capture, never booked)
+```
+
+What each attempt showed:
+1. Before any change: `dlt = 1`. The dead-letter headers named `ListenerExecutionFailedException` ← `TransactionSystemException: JDBC rollback failed` ← `SQLException: Connection is closed`.
+2. Adding `RecoverableDataAccessException` to the retry list: still `dlt = 1`. That exception never reaches the handler.
+3. Adding SQLState class `08` (connection exception): still `dlt = 1`. Hikari's "Connection is closed" carries no SQLState (checked in the 7.1.0 jar).
+4. Judging a `TransactionSystemException` by the exception it replaced (`getApplicationException()`, read by reflection so paystream-common needs no Spring dependency): **retried, booked once, `dlt = 0`**. The test also asserts Hikari's "marked as broken" log line, so the run that passes is the run that hit the reset.
+
+The same masking reached the HTTP side: a failed rollback after a transient error answered **500**; it now answers **503 + `Retry-After: 1`** (`TemporaryFailuresTest.aFailedRollbackIsJudgedByTheFailureItReplaced`).
+
+**Rule kept by the classifier:** a failed rollback is judged by the failure it replaced. If there was none, or it was not temporary, the record is still dead-lettered: a bad record stays a bad record.
+
+### 14.3 Configuration added
+
+- Every service: `paystream.shutdown.drain-delay` (`SHUTDOWN_DRAIN_DELAY`, default **5s**; **0s** in the `it` profiles). In AWS it must be longer than the load balancer's health-check interval × its unhealthy threshold (Phase 13).
+- The existing `spring.lifecycle.timeout-per-shutdown-phase: 20s` bounds each phase, the drain included.
+- Scripts:
+  - `scripts/fault/phase-11.sh`: runs every `@Tag("fault")` test and nothing else (`-Dgroups=fault`; Docker only, no Compose);
+  - `scripts/e2e/phase-11.sh`: bank down 40 s, Kafka down past a 10 s threshold, SIGTERM with a second instance.
+
+### 14.4 Tests
+
+| Fault suite row | Test | Kind |
+|---|---|---|
+| F11-l deploy, HTTP | `ShutdownDrainIT`: 20 slow requests in flight at SIGTERM; readiness `REFUSING_TRAFFIC` within 300 ms; a new connection during the drain is served 200; after it a new connection is refused; all 20 complete 200 | in-process, real Tomcat |
+| F11-m deploy, outbox | `OutboxRuntimeIT.oneLeaderRelaysAndTheOtherTakesOverWhenItStops` (Phase 6, now tagged `fault`): the standby is leader ≤ 1 s after the leader's graceful stop, TTL 2 s; no event lost or published twice | MySQL + Kafka |
+| F11-n DB reset | `LedgerFaultIT`: reset mid-transaction → retried, one journal entry, nothing dead-lettered, the reset really happened ("marked as broken") | Toxiproxy `reset_peer` |
+| P11-11 drain rules | `ShutdownDrainTest` (4): highest phase; the callback comes after the delay and the caller isn't blocked; 0 = no pause; a negative delay fails at startup | unit |
+| F11-n classification | `TemporaryFailuresTest` (9); an `ErrorHandlerTest` in each of the five consumers: a bad record is dead-lettered once, database trouble including the rollback-failed shape is retried without limit | unit |

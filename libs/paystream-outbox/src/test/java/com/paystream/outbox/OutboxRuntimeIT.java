@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -56,6 +57,7 @@ class OutboxRuntimeIT extends AbstractOutboxIT {
     }
 
     @Test
+    @Tag("fault") // F11-m: a graceful stop hands the lease over at once (Phase 11)
     void oneLeaderRelaysAndTheOtherTakesOverWhenItStops() {
         Instance a = instance("instance-a");
         Instance b = instance("instance-b");
