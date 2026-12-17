@@ -35,6 +35,45 @@ class OutboxRepositoryIT extends AbstractOutboxIT {
         assertThat(repository.findPending(2)).hasSize(2);
     }
 
+    /**
+     * Reproduced before the fix: at 2,048 rows, with statistics that say "mostly pending" (a
+     * backlog, and right after it drained), MySQL chose PRIMARY for the fetch and a full scan (key
+     * = null) for the stats.
+     */
+    @Test
+    void thePendingQueriesReadThePendingIndexWhateverTheStatisticsSay() {
+        write(IntStream.range(0, 4).mapToObj(i -> TestEvents.paymentCreated("pay_x", 1)).toList());
+        for (int i = 0; i < 9; i++) { // 2,048 rows
+            jdbc.update(
+                    """
+                    INSERT INTO outbox_events (event_id, event_type, event_version, aggregate_type,
+                           aggregate_id, aggregate_version, topic, partition_key, payload, created_at)
+                    SELECT UUID_TO_BIN(UUID()), event_type, event_version, aggregate_type,
+                           aggregate_id, aggregate_version, topic, partition_key, payload, created_at
+                      FROM outbox_events
+                    """);
+        }
+        jdbc.execute("ANALYZE TABLE outbox_events");
+        assertPendingIndex("a backlog: everything pending");
+
+        // the backlog drains: one row left, statistics not refreshed yet
+        jdbc.update(
+                "UPDATE outbox_events SET published_at = NOW(6)"
+                        + " WHERE id < (SELECT m FROM (SELECT MAX(id) AS m FROM outbox_events) t)");
+        assertPendingIndex("just drained, stale statistics");
+    }
+
+    private void assertPendingIndex(String situation) {
+        for (String sql :
+                List.of(
+                        OutboxRepository.FIND_PENDING.replace(":limit", "200"),
+                        OutboxRepository.PENDING_STATS)) {
+            Map<String, Object> plan = jdbc.queryForList("EXPLAIN " + sql).get(0);
+            assertThat(plan.get("key")).as(situation + ": " + sql).isEqualTo("idx_outbox_pending");
+            assertThat(String.valueOf(plan.get("Extra"))).doesNotContain("filesort");
+        }
+    }
+
     @Test
     void markingTwiceCountsOnce() {
         write(List.of(TestEvents.paymentCreated("pay_x", 1)));
