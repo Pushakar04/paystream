@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 
 import com.paystream.authorization.application.RejectedCommandException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import org.apache.kafka.clients.consumer.Consumer;
@@ -17,12 +18,14 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.RecoverableDataAccessException;
 import org.springframework.kafka.core.KafkaOperations;
 import org.springframework.kafka.listener.ContainerProperties;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.listener.ListenerExecutionFailedException;
 import org.springframework.kafka.listener.MessageListenerContainer;
 import org.springframework.kafka.support.SendResult;
+import org.springframework.transaction.TransactionSystemException;
 
 /** P7-8: transient database trouble waits and retries; everything else is dead-lettered once. */
 class ErrorHandlerTest {
@@ -61,12 +64,24 @@ class ErrorHandlerTest {
                 new RuntimeException[] {
                     new CannotAcquireLockException("lock wait timeout"),
                     new DataAccessResourceFailureException("no connection"),
+                    new RecoverableDataAccessException("Communications link failure"),
+                    rollbackFailedAfterReset(),
                 }) {
             for (int attempt = 0; attempt < 20; attempt++) { // unbounded: it never gives up
                 assertThat(handle(e)).isFalse();
             }
         }
         verify(dlt, never()).send(any(ProducerRecord.class));
+    }
+
+    /** F11-n: the rollback fails on the dead connection too (Hikari: "Connection is closed"). */
+    private static TransactionSystemException rollbackFailedAfterReset() {
+        TransactionSystemException e =
+                new TransactionSystemException(
+                        "JDBC rollback failed", new SQLException("Connection is closed"));
+        e.initApplicationException(
+                new RecoverableDataAccessException("Communications link failure"));
+        return e;
     }
 
     private boolean handle(RuntimeException cause) {
