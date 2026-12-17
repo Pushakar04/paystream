@@ -1,5 +1,6 @@
 package com.paystream.payment.saga;
 
+import static com.paystream.payment.support.SagaFixtures.approved;
 import static com.paystream.payment.support.SagaFixtures.commands;
 import static com.paystream.payment.support.SagaFixtures.lastCommand;
 import static com.paystream.payment.support.SagaFixtures.reply;
@@ -9,6 +10,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.paystream.events.EventEnvelope;
 import com.paystream.events.EventType;
 import com.paystream.events.authorization.AcquirerOperation;
+import com.paystream.events.authorization.CapturePaymentV1;
+import com.paystream.events.authorization.CaptureSucceededV1;
+import com.paystream.events.authorization.OperationFailedV1;
+import com.paystream.events.authorization.OperationFailureCode;
+import com.paystream.events.authorization.Via;
 import com.paystream.payment.support.AbstractPaymentIT;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -81,9 +87,10 @@ class SagaSchedulerIT extends AbstractPaymentIT {
     void aSagaThatFailsIsPushedBackAndTheOthersStillRun() {
         String broken = inquiryDue();
         String healthy = inquiryDue();
-        // A state the saga can't act on (SEND in step CAPTURE), due before the healthy one.
+        // A state the saga can't act on (SEND in step AUTHORIZE: an authorize is never resent,
+        // P7-3), due before the healthy one. (Since Phase 11, SEND in step CAPTURE is a retry.)
         jdbc.update(
-                "UPDATE saga_instances SET current_step = 'CAPTURE', inquiry_operation = NULL,"
+                "UPDATE saga_instances SET current_step = 'AUTHORIZE', inquiry_operation = NULL,"
                         + " next_action_at = NOW(6) - INTERVAL 1 HOUR WHERE id = ?",
                 bytes(paymentUuid(broken)));
         double failures = meters.counter("paystream.saga.scheduler.failures").count();
@@ -103,6 +110,57 @@ class SagaSchedulerIT extends AbstractPaymentIT {
                         Timestamp.class,
                         bytes(paymentUuid(broken)));
         assertThat(next.toInstant()).isEqualTo(later.plus(SagaService.POISON_DELAY));
+    }
+
+    /**
+     * Phase 11 (P11-4, F11-d payment side): the bank never received the capture. The payment stays
+     * CAPTURE_PENDING, the scheduler sends capture:2 after the pause, and it captures: nobody
+     * cancels, nothing is voided.
+     */
+    @Test
+    void aCaptureTheBankNeverReceivedIsSentAgainAsCaptureTwo() {
+        Merchant m = Merchant.random();
+        String id = createPayment(m.testKey(), with("confirm", true)).body().path("id").asString();
+        service.onReply(reply(lastCommand(jdbc, id), approved(id, 125_000, Via.REQUEST)));
+        EventEnvelope first = lastCommand(jdbc, id);
+        assertThat(((CapturePaymentV1) first.data()).acquirerRequestId())
+                .isEqualTo(id + ":capture:1");
+        double retries = meters.counter("paystream.saga.capture_retries").count();
+
+        service.onReply(
+                reply(
+                        first,
+                        new OperationFailedV1(
+                                id,
+                                AcquirerOperation.CAPTURE,
+                                id + ":capture:1",
+                                OperationFailureCode.ACQUIRER_UNREACHABLE)));
+
+        assertThat(get("/v1/payments/" + id, m.testKey()).body().path("status").asString())
+                .isEqualTo("CAPTURE_PENDING");
+        assertThat(scheduler.runDue(Instant.now())).isZero(); // after the first pause (1 s)
+        scheduler.runDue(Instant.now().plusSeconds(2));
+        EventEnvelope second = lastCommand(jdbc, id);
+        var c = (CapturePaymentV1) second.data();
+        assertThat(c.acquirerRequestId()).isEqualTo(id + ":capture:2");
+        assertThat(c.authorizationRequestId()).isEqualTo(id + ":authorize:1");
+        assertThat(c.amount()).isEqualTo(125_000);
+        assertThat(meters.counter("paystream.saga.capture_retries").count()).isEqualTo(retries + 1);
+
+        service.onReply(
+                reply(
+                        second,
+                        new CaptureSucceededV1(
+                                id, id + ":capture:2", 125_000, "INR", "acq_capt_2", Via.REQUEST)));
+
+        assertThat(get("/v1/payments/" + id, m.testKey()).body().path("status").asString())
+                .isEqualTo("CAPTURED");
+        assertThat(commands(jdbc, id))
+                .extracting(EventEnvelope::type)
+                .containsExactly(
+                        EventType.AUTHORIZE_PAYMENT_V1,
+                        EventType.CAPTURE_PAYMENT_V1,
+                        EventType.CAPTURE_PAYMENT_V1); // no void
     }
 
     private static <T> List<T> inParallel(int n, Callable<T> task) throws Exception {

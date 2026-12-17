@@ -199,6 +199,55 @@ class RefundProcessingIT extends AbstractPaymentIT {
                 .containsEntry("failure_code", "acquirer_not_processed");
     }
 
+    /**
+     * Phase 11 (P11-4, F11-e payment side): the bank never received the refund. It stays pending
+     * with its amount reserved, is sent again as {@code refund:1001} after the pause, and that try
+     * settles it. A late copy of the first try's failure changes nothing.
+     */
+    @Test
+    void aRefundTheBankNeverReceivedIsSentAgainAsANewTry() {
+        Merchant m = Merchant.random();
+        String id = capturedPayment(m);
+        String re1 = refund(m, id, 40_000);
+        EventEnvelope first = lastCommand(jdbc, id);
+        OperationFailedV1 unreachable =
+                new OperationFailedV1(
+                        id,
+                        AcquirerOperation.REFUND,
+                        key(id, 1),
+                        OperationFailureCode.ACQUIRER_UNREACHABLE);
+        double retries = meters.counter("paystream.refunds.retries").count();
+
+        processor.onReply(reply(first, unreachable));
+
+        assertThat(refundRow(re1))
+                .containsEntry("status", "PENDING")
+                .containsEntry("step", "REFUND")
+                .containsEntry("next_action", "SEND");
+        assertThat(paymentRow(id)).containsEntry("amount_refund_pending", 40_000L);
+        assertThat(get("/v1/refunds/" + re1, m.testKey()).body().path("status").asString())
+                .isEqualTo("pending");
+
+        assertThat(scheduler.runDue(Instant.now().plusSeconds(2))).isEqualTo(1);
+        EventEnvelope second = lastCommand(jdbc, id);
+        var c = (RefundPaymentV1) second.data();
+        assertThat(c.acquirerRequestId()).isEqualTo(id + ":refund:1001");
+        assertThat(c.captureRequestId()).isEqualTo(id + ":capture:1");
+        assertThat(c.amount()).isEqualTo(40_000);
+        assertThat(meters.counter("paystream.refunds.retries").count()).isEqualTo(retries + 1);
+
+        processor.onReply(reply(first, unreachable)); // a late copy: stale
+        processor.onReply(reply(second, succeeded(id, 1001, 40_000, Via.REQUEST)));
+
+        assertThat(refundRow(re1)).containsEntry("status", "SUCCEEDED");
+        assertThat(paymentRow(id))
+                .containsEntry("status", "PARTIALLY_REFUNDED")
+                .containsEntry("amount_refunded", 40_000L);
+        var event = (RefundSucceededV1) events(id, EventType.REFUND_SUCCEEDED_V1).getFirst().data();
+        // reconciliation matches the bank's file by this id: the try that went through
+        assertThat(event.acquirerRequestId()).isEqualTo(id + ":refund:1001");
+    }
+
     /** F9-c: unknown → inquiries with backoff → found; the refund itself is never sent again. */
     @Test
     void anUnknownRefundIsResolvedByInquiry() {

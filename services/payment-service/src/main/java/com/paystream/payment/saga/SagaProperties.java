@@ -11,6 +11,10 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param inquiryBackoff the wait before each inquiry; when the last one is still unknown, STUCK
  * @param voidBackoff the wait before each void retry; the last value repeats forever (P7-6)
  * @param authorizationValidity how long an authorization holds (P7-11)
+ * @param neverSentBackoff Phase 11 (P11-4): the wait before each new try of a capture or refund the
+ *     acquirer never received ({@code acquirer_unreachable}); the last value repeats
+ * @param refundRetryFor a never-sent refund is tried again for this long after it was created, then
+ *     FAILED as before (a capture is tried again while its authorization holds)
  */
 @ConfigurationProperties("paystream.saga")
 public record SagaProperties(
@@ -18,11 +22,13 @@ public record SagaProperties(
         List<Duration> inquiryBackoff,
         List<Duration> voidBackoff,
         Duration authorizationValidity,
+        List<Duration> neverSentBackoff,
+        Duration refundRetryFor,
         Scheduler scheduler,
         Consumer consumer) {
 
     public SagaProperties {
-        if (overdueAfter == null || authorizationValidity == null) {
+        if (overdueAfter == null || authorizationValidity == null || refundRetryFor == null) {
             throw new IllegalStateException("paystream.saga durations are required");
         }
         if (inquiryBackoff == null || inquiryBackoff.isEmpty()) {
@@ -35,7 +41,12 @@ public record SagaProperties(
         if (scheduler == null || consumer == null) {
             throw new IllegalStateException("paystream.saga.scheduler and .consumer are required");
         }
+        if (neverSentBackoff == null || neverSentBackoff.isEmpty()) {
+            throw new IllegalStateException(
+                    "paystream.saga.never-sent-backoff needs at least one value");
+        }
         inquiryBackoff = List.copyOf(inquiryBackoff);
+        neverSentBackoff = List.copyOf(neverSentBackoff);
         voidBackoff = List.copyOf(voidBackoff);
     }
 

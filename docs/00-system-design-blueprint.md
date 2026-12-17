@@ -1386,8 +1386,8 @@ Cache-aside for API keys with event-driven invalidation (`api_key.revoked` → `
 
 | Call | Timeout | Retry | Circuit breaker | Bulkhead | Fallback |
 |---|---|---|---|---|---|
-| authorization → acquirer `/authorize` | 2 s | **No blind retry** on timeout (→ UNKNOWN). Retry only on *connect* failures (request provably not sent), max 2, jittered | 50% failure / 20 calls window, open 30 s, half-open 5 probes | Semaphore 50 per acquirer | Reply `FAILED: ACQUIRER_UNAVAILABLE` if CB open **before** send |
-| acquirer `/status` | 2 s | 3, exp backoff + jitter | Shared with acquirer | 10 | Keep UNKNOWN, reschedule |
+| authorization → acquirer `/authorize`, `/capture`, `/void`, `/refund` | 2 s | **No blind retry** on timeout (→ UNKNOWN). Retry only on *connect* failures (request provably not sent), max 1, jittered 50–150 ms (Phase 11, P11-6) | `acquirer-operations`: 50% failure or 80% slow (≥ 1.5 s) / 20 calls window (min 10), open 30 s, half-open 5 probes | The consumer's 4 threads are the bulkhead (Phase 11, P11-5) | Reply `FAILED: acquirer_unreachable` if CB open **before** send; after the pivot payment-service retries it (P11-4) |
+| acquirer `/status` | 2 s | **None in the call**: the saga's scheduled inquiries are the retry (Phase 11, P11-6) | `acquirer-status`, its own (Phase 11, P11-2), same rules | 2 of the 4 consumer threads (Phase 11, P11-5) | Keep UNKNOWN, reschedule |
 | gateway → merchant-service key verify | 300 ms | 1 | Yes | 20 | Cached key data (Caffeine) |
 | notification → merchant webhook | 10 s (connect 3 s) | DB-scheduled (§12.6) | Per endpoint host | Per-host semaphore 5 | Reschedule |
 | any service → MySQL | Hikari `connectionTimeout` 1 s, query timeout 5 s | No (the caller retries the whole use case on transient deadlock, max 3) | — | Pool size is the bulkhead | `503` |
@@ -1406,7 +1406,7 @@ Cache-aside for API keys with event-driven invalidation (`api_key.revoked` → `
 |---|---|
 | Redis down | Idempotency via DB only; local rate limiting; key verification via service + local cache |
 | Kafka down | Writes accepted, lifecycle stalls, edge sheds confirms after outbox age > 5 min |
-| Acquirer down | CB open → fast `FAILED: ACQUIRER_UNAVAILABLE`; merchants can retry later with a new key |
+| Acquirer down | CB open → fast `FAILED: acquirer_unreachable` for authorizations; merchants can retry later with a new key. Captures and refunds are tried again by payment-service with a new request id, not failed (Phase 11, P11-4) |
 | Reporting down | History endpoint `503`; payments unaffected |
 | Notification down | Events wait in Kafka (7-day retention); nothing lost |
 | Ledger down | Captures continue; ledger lag grows; P1 alert if lag > 15 min |

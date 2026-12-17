@@ -21,3 +21,22 @@ paystream:
   acquirer:
     read-timeout: 1s          # the simulator's slow tokens answer after 2.5 s
     not-found-after: 3s       # 60 s in production; tests can't wait that long
+    resilience:               # Phase 11: production's rules, smaller and faster
+      operations:
+        window: 10
+        minimum-calls: 5
+        failure-rate: 50
+        slow-call: 900ms        # the read timeout is 1 s here
+        slow-call-rate: 80
+        open-for: 2s
+        half-open-calls: 2
+      status:
+        window: 10
+        minimum-calls: 5
+        failure-rate: 50
+        slow-call: 900ms
+        slow-call-rate: 80
+        open-for: 2s
+        half-open-calls: 2
+      inquiry-bulkhead: 2
+      connect-retries: 1

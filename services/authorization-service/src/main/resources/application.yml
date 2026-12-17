@@ -83,6 +83,26 @@ paystream:
     connect-timeout: 500ms         # P7-9. Not connected = the request was never sent = FAILED
     read-timeout: 2s               # P7-9. No answer after sending = UNKNOWN, never re-POSTed
     not-found-after: 60s           # NOT_FOUND counts as "not processed" only for requests this old
+    # Phase 11 (design §2.2-§2.5, P11-2..P11-6). Reasoned, not measured: Phase 15 revisits them.
+    resilience:
+      operations:                  # authorize, capture, void, refund
+        window: 20                 # judge the last 20 calls
+        minimum-calls: 10          # no verdict on fewer
+        failure-rate: 50           # open at 50 % failed (unreachable, timeout, reset, 5xx, 429)
+        slow-call: 1500ms          # read timeout is 2 s: this slow is "about to time out"
+        slow-call-rate: 80
+        open-for: 30s              # then let half-open-calls probes through
+        half-open-calls: 5
+      status:                      # inquiries: a broken status API must not block payments
+        window: 20
+        minimum-calls: 10
+        failure-rate: 50
+        slow-call: 1500ms
+        slow-call-rate: 80
+        open-for: 30s
+        half-open-calls: 5
+      inquiry-bulkhead: 2          # of the consumer's 4 threads: operations always keep 2 (P11-5)
+      connect-retries: 1           # refused connection = nothing sent: one more try, 50-150 ms later
 
 # Actuator on its own port (8183), like every service.
 management:

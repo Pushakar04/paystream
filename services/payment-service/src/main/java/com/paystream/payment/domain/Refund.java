@@ -25,8 +25,14 @@ import org.hibernate.type.SqlTypes;
  * class.
  *
  * <p>{@code sequence} is its number within the payment (1, 2, ...): the bank knows it as {@code
- * <payment>:refund:<sequence>} (P9-4). A failed refund is never retried under a new number; the
- * merchant creates a new refund.
+ * <payment>:refund:<sequence>} (P9-4). A refund the bank refused or didn't process is never
+ * retried; the merchant creates a new refund.
+ *
+ * <p>Phase 11 (P11-4): a refund the bank never <em>received</em> (the connection was refused) is
+ * sent again with a new request id, because one request id names one POST for life (7b). The try is
+ * part of the number: {@code n = (try - 1) * 1000 + sequence}, so {@code refund:1} then {@code
+ * refund:1001}, {@code refund:2001}. Every try's id still leads back to its refund ({@link
+ * #sequenceOf}), which is why a payment has at most {@link #MAX_PER_PAYMENT} refunds.
  */
 @Entity
 @Table(name = "refunds")
@@ -116,7 +122,20 @@ public class Refund extends BaseEntity {
     @Column(name = "version", nullable = false)
     private int version;
 
+    /** Refunds per payment: the sequence must fit in the request number's last three digits. */
+    public static final int MAX_PER_PAYMENT = 999;
+
+    private static final int TRY_STEP = 1000;
+
+    @Column(name = "request_try", nullable = false)
+    private int requestTry = 1;
+
     protected Refund() {}
+
+    /** The refund's sequence, from the number of any of its tries' request ids. */
+    public static int sequenceOf(int requestNumber) {
+        return requestNumber % TRY_STEP;
+    }
 
     /** Package-private: only {@link Payment#reserveRefund} creates refunds. */
     static Refund pending(
@@ -212,6 +231,21 @@ public class Refund extends BaseEntity {
     }
 
     /**
+     * P11-4: the bank never received this try. The next try, with the next request number, is sent
+     * at {@code at}; no command is in flight until then, so a late duplicate of the failed reply is
+     * stale.
+     */
+    public void retryAt(Instant at, Instant now) {
+        requirePending("be retried");
+        if (step != RefundStep.REFUND) {
+            throw new IllegalStateException("Refund " + publicId() + " is not being sent");
+        }
+        this.requestTry++;
+        this.currentCommandId = null;
+        sendAt(at, now);
+    }
+
+    /**
      * Stop acting alone. The current command is kept: a late definitive answer to it is still
      * accepted.
      */
@@ -264,6 +298,16 @@ public class Refund extends BaseEntity {
 
     public boolean isLivemode() {
         return livemode;
+    }
+
+    /** Which try this is (1 = the first request); see the class comment. */
+    public int requestTry() {
+        return requestTry;
+    }
+
+    /** n in {@code <payment>:refund:<n>} of the current try. */
+    public int requestNumber() {
+        return (requestTry - 1) * TRY_STEP + sequence;
     }
 
     public int getSequence() {

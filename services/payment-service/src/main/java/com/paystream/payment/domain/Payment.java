@@ -430,6 +430,11 @@ public class Payment extends BaseEntity {
                                             ? " (cancel it to release the authorization)."
                                             : "."));
         }
+        if (refundCount >= Refund.MAX_PER_PAYMENT) {
+            throw new PaystreamException( // P11-4: see Refund's request numbers
+                    ErrorCode.REFUND_NOT_ALLOWED,
+                    "A payment can have at most " + Refund.MAX_PER_PAYMENT + " refunds.");
+        }
         long available = amountRefundable().minorUnits();
         long amountToRefund = requested == null ? available : requested;
         if (amountToRefund <= 0 || amountToRefund > available) {

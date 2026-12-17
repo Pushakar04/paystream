@@ -521,7 +521,7 @@ Reservations vs balances (why pending money must count) · pessimistic vs optimi
 | **P9-1** | Refunds live in payment-service (`refunds` table, same DB as the payment they reduce), several per payment, full or partial; `re_` ids; API keys create, keys and dashboard users read | **Yes** (§2.2, §5.1) |
 | **P9-2** | Over-refund safety: domain check + `SELECT … FOR UPDATE` on the payment + `amount_refund_pending` column + widened `chk_pay_refunded` | **Yes** (§2.2) |
 | **P9-3** | Refund processing is **not a saga type**: state on the `refunds` row, pure `RefundProcess`, `RefundScheduler`; one reply listener dispatching by operation | **Yes** (§2.3, blueprint change) |
-| **P9-4** | Bank request id `pay_X:refund:<n>` (n = refund sequence per payment); a failed refund is never renumbered, the merchant creates a new one | **Yes** (§2.4) |
+| **P9-4** | Bank request id `pay_X:refund:<n>` (n = refund sequence per payment); a failed refund is never renumbered, the merchant creates a new one. *Phase 11 (P11-4): a refund the bank never **received** is sent again as a new try, `n = (try − 1) × 1000 + sequence` (`refund:1001`); at most 999 refunds per payment* | **Yes** (§2.4) |
 | **P9-5** | Public refund status `pending | succeeded | failed`; payment status changes only when money moved | **Yes** (§2.3) |
 | **P9-6** | Ledger refund entry Dr merchant_payable / Cr acquirer_receivable; **fee not returned**; payable may go negative | **Yes** (§2.6) |
 | **P9-7** | Simulator writes a **daily activity file** (all operations), treated as settlement file + authorization report; simplification documented | **Yes** (§2.8) |

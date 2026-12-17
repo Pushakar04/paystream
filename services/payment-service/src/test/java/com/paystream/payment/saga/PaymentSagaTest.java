@@ -55,6 +55,7 @@ class PaymentSagaTest {
     private static final Instant T0 = Instant.parse("2026-12-15T10:00:00Z");
     private static final Duration OVERDUE = Duration.ofSeconds(30);
     private static final List<Duration> INQUIRY = durations(2, 10, 60);
+    private static final List<Duration> NEVER_SENT = durations(1, 2, 5);
     private static final List<Duration> VOID = durations(2, 10);
     private static final Duration VALIDITY = Duration.ofDays(7);
 
@@ -65,6 +66,8 @@ class PaymentSagaTest {
                             INQUIRY,
                             VOID,
                             VALIDITY,
+                            NEVER_SENT,
+                            Duration.ofHours(1),
                             new SagaProperties.Scheduler(true, Duration.ofSeconds(1), 100),
                             new SagaProperties.Consumer(
                                     true, 1, Duration.ofMillis(200), Duration.ofSeconds(5))));
@@ -548,17 +551,137 @@ class PaymentSagaTest {
         }
 
         @Test
-        void aCaptureTheBankNeverProcessedIsAFailedCaptureToo() {
+        void aCaptureTheBankRefusedIsAFailedCaptureToo() {
             Run r = new Run(CaptureMethod.AUTOMATIC).inCapture();
 
             Decision d =
                     r.reply(
                             r.failed(
                                     AcquirerOperation.CAPTURE,
-                                    OperationFailureCode.ACQUIRER_UNREACHABLE));
+                                    OperationFailureCode.ACQUIRER_REJECTED_REQUEST));
+
+            assertThat(d.changes().getFirst())
+                    .isEqualTo(new CaptureFailed(125_000, "acquirer_rejected_request"));
+            assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.CANCELLED);
+        }
+    }
+
+    /**
+     * Phase 11 (P11-4): a capture the acquirer never received (connection refused, breaker open) is
+     * tried again with a new request id while the authorization holds, instead of cancelling.
+     */
+    @Nested
+    class NeverReceivedCapture {
+
+        private OperationFailedV1 unreachable(Run r, int attempt) {
+            return new OperationFailedV1(
+                    r.p.publicId(),
+                    AcquirerOperation.CAPTURE,
+                    captureKey(r, attempt),
+                    OperationFailureCode.ACQUIRER_UNREACHABLE);
+        }
+
+        private String captureKey(Run r, int attempt) {
+            return AcquirerRequestIds.of(r.p.publicId(), AcquirerOperation.CAPTURE, attempt);
+        }
+
+        @Test
+        void isTriedAgainAsCaptureTwoAndThePaymentStaysCapturePending() {
+            Run r = new Run(CaptureMethod.AUTOMATIC).inCapture();
+
+            Decision d = r.reply(unreachable(r, 1));
+
+            assertThat(d.changes()).isEmpty();
+            assertThat(d.command()).isNull(); // nothing now: the alarm sends it
+            assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.CAPTURE_PENDING);
+            assertThat(r.s.status()).isEqualTo(SagaStatus.RUNNING);
+            assertThat(r.s.step()).isEqualTo(SagaStep.CAPTURE);
+            assertThat(r.s.nextAction()).isEqualTo(NextAction.SEND);
+            assertThat(r.s.nextActionAt()).isEqualTo(r.now.plus(NEVER_SENT.getFirst()));
+
+            var again = (SagaCommand.Capture) r.due().command();
+
+            assertThat(again.acquirerRequestId()).isEqualTo(captureKey(r, 2));
+            assertThat(again.authorizationRequestId())
+                    .isEqualTo(r.key(AcquirerOperation.AUTHORIZE));
+            assertThat(again.amount()).isEqualTo(125_000);
+            assertThat(r.s.nextAction()).isEqualTo(NextAction.AWAIT);
+        }
+
+        @Test
+        void followsTheBackoffAndCapturesWhenTheBankIsBack() {
+            Run r = new Run(CaptureMethod.AUTOMATIC).inCapture();
+
+            for (int attempt = 1; attempt <= 5; attempt++) {
+                r.reply(unreachable(r, attempt));
+                Duration expected = NEVER_SENT.get(Math.min(attempt - 1, NEVER_SENT.size() - 1));
+                assertThat(r.s.nextActionAt()).isEqualTo(r.now.plus(expected));
+                r.due();
+            }
+            r.reply(
+                    new CaptureSucceededV1(
+                            r.p.publicId(),
+                            captureKey(r, 6),
+                            125_000,
+                            "INR",
+                            "acq_ref_2",
+                            Via.REQUEST));
+
+            assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.CAPTURED);
+            assertThat(r.s.status()).isEqualTo(SagaStatus.COMPLETED);
+            assertThat(r.s.captureAttempt())
+                    .isEqualTo(6); // refunds name the capture that went through
+        }
+
+        @Test
+        void aManualCaptureIsTriedAgainToo() {
+            Run r = new Run(CaptureMethod.MANUAL);
+            r.reply(r.approved());
+            r.p.requestCapture(125_000, Actor.apiKey(UUID.randomUUID()), r.now);
+            r.last = saga.capture(r.p, r.s, 125_000, r.now);
+
+            r.reply(unreachable(r, 1));
+
+            assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.CAPTURE_PENDING);
+            assertThat(((SagaCommand.Capture) r.due().command()).acquirerRequestId())
+                    .isEqualTo(captureKey(r, 2));
+        }
+
+        @Test
+        void aLateDuplicateOfTheFailedReplyIsStale() {
+            Run r = new Run(CaptureMethod.AUTOMATIC).inCapture();
+            String firstCommand = r.last.eventId();
+            r.reply(unreachable(r, 1));
+
+            Decision d = r.replyTo(firstCommand, unreachable(r, 1));
+
+            assertThat(d.verdict()).isEqualTo(Decision.Verdict.STALE);
+            assertThat(r.s.operationKey()).isEqualTo(captureKey(r, 2));
+        }
+
+        /** The hold is gone at the bank by then: the capture failed, as before Phase 11. */
+        @Test
+        void whenTheAuthorizationWouldExpireItIsCancelledAsBefore() {
+            Run r = new Run(CaptureMethod.AUTOMATIC).inCapture();
+            r.now = r.p.getAuthorizedAt().plus(VALIDITY).minusMillis(500);
+
+            Decision d = r.reply(unreachable(r, 1));
 
             assertThat(d.changes().getFirst())
                     .isEqualTo(new CaptureFailed(125_000, "acquirer_unreachable"));
+            assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.CANCELLED);
+            assertThat(d.command()).isInstanceOf(SagaCommand.Void.class);
+        }
+
+        /** An inquiry's "not processed" may still be processed later: not retried (P11-4). */
+        @Test
+        void notProcessedFromAnInquiryIsNotTriedAgain() {
+            Run r = new Run(CaptureMethod.AUTOMATIC).inCapture();
+            r.reply(r.unknown(AcquirerOperation.CAPTURE));
+            r.due();
+
+            r.reply(r.failed(AcquirerOperation.CAPTURE, OperationFailureCode.NOT_PROCESSED));
+
             assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.CANCELLED);
         }
     }
@@ -569,7 +692,10 @@ class PaymentSagaTest {
 
         private Run inVoid() {
             Run r = new Run(CaptureMethod.AUTOMATIC).inCapture();
-            r.reply(r.failed(AcquirerOperation.CAPTURE, OperationFailureCode.ACQUIRER_UNREACHABLE));
+            r.reply(
+                    r.failed(
+                            AcquirerOperation.CAPTURE,
+                            OperationFailureCode.ACQUIRER_REJECTED_REQUEST));
             return r;
         }
 
@@ -833,7 +959,10 @@ class PaymentSagaTest {
         @Test
         void aLateCaptureCanNotBeVoidedAndNeedsAPerson() {
             Run r = new Run(CaptureMethod.AUTOMATIC).inCapture();
-            r.reply(r.failed(AcquirerOperation.CAPTURE, OperationFailureCode.ACQUIRER_UNREACHABLE));
+            r.reply(
+                    r.failed(
+                            AcquirerOperation.CAPTURE,
+                            OperationFailureCode.ACQUIRER_REJECTED_REQUEST));
             r.reply(
                     new VoidSucceededV1(
                             r.p.publicId(), r.key(AcquirerOperation.VOID), Via.REQUEST));

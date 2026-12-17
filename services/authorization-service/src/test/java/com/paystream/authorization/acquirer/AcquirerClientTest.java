@@ -158,6 +158,8 @@ class AcquirerClientTest {
                         Duration.ofMillis(500),
                         Duration.ofSeconds(1),
                         Duration.ofSeconds(3)),
+                AcquirerResilience.of(
+                        AcquirerResilienceTest.settings(Duration.ofSeconds(30)), meters),
                 meters);
     }
 
