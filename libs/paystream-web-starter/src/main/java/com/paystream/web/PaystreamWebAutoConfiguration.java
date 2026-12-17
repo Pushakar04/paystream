@@ -1,5 +1,7 @@
 package com.paystream.web;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
@@ -34,7 +36,8 @@ public class PaystreamWebAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public ProblemDetailsExceptionHandler problemDetailsExceptionHandler() {
-        return new ProblemDetailsExceptionHandler();
+    public ProblemDetailsExceptionHandler problemDetailsExceptionHandler(
+            ObjectProvider<MeterRegistry> meters) {
+        return new ProblemDetailsExceptionHandler(meters.getIfAvailable());
     }
 }

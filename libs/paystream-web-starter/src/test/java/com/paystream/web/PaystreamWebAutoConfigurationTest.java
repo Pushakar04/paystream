@@ -12,6 +12,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.paystream.web.testapp.TestApplication;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,6 +31,7 @@ import org.springframework.test.web.servlet.MockMvc;
 class PaystreamWebAutoConfigurationTest {
 
     @Autowired MockMvc mvc;
+    @Autowired MeterRegistry meters;
 
     @Test
     void generatesRequestIdWhenAbsent() throws Exception {
@@ -110,6 +112,33 @@ class PaystreamWebAutoConfigurationTest {
                 .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
                 .andExpect(content().string(not(containsString("hunter2"))))
                 .andExpect(content().string(not(containsString("IllegalStateException"))));
+    }
+
+    @Test
+    void databaseUnavailableIs503WithRetryAfterAndNoInternals(CapturedOutput output)
+            throws Exception {
+        double before = meters.counter("paystream.http.unavailable", "cause", "db").count();
+        mvc.perform(get("/db-down"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(header().string("Retry-After", "1"))
+                .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
+                .andExpect(jsonPath("$.detail", containsString("Idempotency-Key")))
+                .andExpect(content().string(not(containsString("mysql.internal"))))
+                .andExpect(content().string(not(containsString("SQLTransient"))));
+        assertThat(meters.counter("paystream.http.unavailable", "cause", "db").count())
+                .isEqualTo(before + 1);
+        // one WARN line, no stack trace: an outage must not flood the log
+        assertThat(output.getAll())
+                .contains("Database unavailable, answered 503")
+                .doesNotContain("\tat com.paystream.web.testapp");
+    }
+
+    @Test
+    void nonTransientSqlErrorIsStill500() throws Exception {
+        mvc.perform(get("/sql-syntax"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(header().doesNotExist("Retry-After"))
+                .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"));
     }
 
     @Test

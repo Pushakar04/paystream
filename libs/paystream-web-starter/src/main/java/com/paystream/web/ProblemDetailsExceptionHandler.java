@@ -2,9 +2,11 @@ package com.paystream.web;
 
 import com.paystream.common.error.ErrorCode;
 import com.paystream.common.error.PaystreamException;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -41,6 +43,11 @@ import tools.jackson.databind.exc.UnrecognizedPropertyException;
  *       so framework errors and our errors look identical to clients.
  *   <li>{@link PaystreamException} carries an {@link ErrorCode}: expected errors, logged at
  *       INFO/WARN without stack traces (they are not bugs).
+ *   <li>Phase 11 (P11-7): the database is unreachable, slow or the work collided (no connection
+ *       within the pool's timeout, a query timeout, a lock wait, a deadlock). That is temporary,
+ *       not a bug: 503 {@code SERVICE_UNAVAILABLE} with {@code Retry-After: 1}, logged at WARN
+ *       without a stack trace, counted as {@code paystream.http.unavailable{cause=db}}. Retrying is
+ *       safe: the request's transaction rolled back, and a POST carries its idempotency key.
  *   <li>Anything else is a bug or an infrastructure failure: logged at ERROR with the stack trace,
  *       but the client only gets a generic message. Internal details (SQL, class names, hostnames)
  *       must never leak.
@@ -51,6 +58,38 @@ public class ProblemDetailsExceptionHandler extends ResponseEntityExceptionHandl
 
     static final String TYPE_BASE = "https://docs.paystream.dev/errors/";
     private static final Logger log = LoggerFactory.getLogger(ProblemDetailsExceptionHandler.class);
+
+    /**
+     * Exceptions, by class name, that mean "the database can't do it right now" (P11-7). Names, not
+     * types: this starter does not depend on Spring JDBC, and the gateway has none. A subclass
+     * counts: {@code CannotGetJdbcConnectionException} is a {@code
+     * DataAccessResourceFailureException}, a deadlock or lock wait a {@code
+     * TransientDataAccessException}, Hikari's pool timeout a {@code SQLTransientException}.
+     */
+    static final Set<String> TEMPORARY =
+            Set.of(
+                    "org.springframework.dao.TransientDataAccessException",
+                    "org.springframework.dao.DataAccessResourceFailureException",
+                    "org.springframework.dao.RecoverableDataAccessException",
+                    "org.springframework.transaction.CannotCreateTransactionException",
+                    "java.sql.SQLTransientException",
+                    "java.sql.SQLRecoverableException");
+
+    /** The wait a client is asked for when the database is unavailable. */
+    static final String DB_RETRY_AFTER_SECONDS = "1";
+
+    private final MeterRegistry meters;
+
+    /**
+     * @param meters null where there are no metrics (tests)
+     */
+    public ProblemDetailsExceptionHandler(MeterRegistry meters) {
+        this.meters = meters;
+    }
+
+    public ProblemDetailsExceptionHandler() {
+        this(null);
+    }
 
     @ExceptionHandler(PaystreamException.class)
     public ResponseEntity<ProblemDetail> handlePaystream(PaystreamException ex) {
@@ -75,6 +114,31 @@ public class ProblemDetailsExceptionHandler extends ResponseEntityExceptionHandl
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ProblemDetail> handleUnexpected(Exception ex) {
+        Throwable temporary = temporaryCause(ex);
+        if (temporary != null) {
+            // one line, no stack trace: during an outage this happens on every request
+            Throwable root = temporary;
+            while (root.getCause() != null && root.getCause() != root) {
+                root = root.getCause();
+            }
+            // the driver's reason, not Spring's message (which repeats the SQL text)
+            log.warn(
+                    "Database unavailable, answered 503: {} ({}: {})",
+                    temporary.getClass().getSimpleName(),
+                    root.getClass().getSimpleName(),
+                    root.getMessage());
+            if (meters != null) {
+                meters.counter("paystream.http.unavailable", "cause", "db").increment();
+            }
+            ProblemDetail problem =
+                    ProblemDetail.forStatusAndDetail(
+                            HttpStatus.SERVICE_UNAVAILABLE,
+                            "The service is temporarily unable to handle the request. Retry after"
+                                    + " the Retry-After delay, with the same Idempotency-Key.");
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .header(HttpHeaders.RETRY_AFTER, DB_RETRY_AFTER_SECONDS)
+                    .body(enrich(problem, ErrorCode.SERVICE_UNAVAILABLE));
+        }
         log.error("Unhandled exception", ex);
         ProblemDetail problem =
                 ProblemDetail.forStatusAndDetail(
@@ -184,6 +248,21 @@ public class ProblemDetailsExceptionHandler extends ResponseEntityExceptionHandl
                             + "')";
         }
         return ex.getMessage();
+    }
+
+    /** The first exception in the cause chain that means "temporarily unavailable", or null. */
+    static Throwable temporaryCause(Throwable ex) {
+        for (Throwable t = ex; t != null; t = t.getCause()) {
+            for (Class<?> c = t.getClass(); c != null; c = c.getSuperclass()) {
+                if (TEMPORARY.contains(c.getName())) {
+                    return t;
+                }
+            }
+            if (t.getCause() == t) {
+                break;
+            }
+        }
+        return null;
     }
 
     private static String fieldPath(DatabindException ex) {

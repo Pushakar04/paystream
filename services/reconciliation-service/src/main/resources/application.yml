@@ -25,6 +25,11 @@ spring:
       minimum-idle: 2
       connection-timeout: 2000
 
+  jdbc:
+    template:
+      query-timeout: 30s         # P11-7: a slow database fails the statement, not the thread. Recon's batch
+                                 # queries scan a day of rows, so it gets longer.
+
   flyway:                        # DDL as a separate privileged user (ADR-0014)
     user: ${DB_MIGRATOR_USER:recon_migrator}
     password: ${DB_MIGRATOR_PASSWORD}

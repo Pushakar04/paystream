@@ -16,6 +16,8 @@ spring:
 paystream:
   outbox:
     enabled: false   # no relay without Kafka; OutboxPublishingIT turns it on
+  shedding:
+    enabled: false   # the relay is off here, so the outbox never drains; PaymentFaultIT turns it on
   payments:
     sweeper:
       enabled: false   # tests drive ExpirySweeper directly, with their own "now"

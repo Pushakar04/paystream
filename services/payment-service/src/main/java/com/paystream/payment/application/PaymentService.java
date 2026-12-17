@@ -46,6 +46,8 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 public class PaymentService {
 
+    private final LoadShedder shedder;
+
     private final PaymentRepository payments;
     private final IdempotentExecutor idempotency;
     private final PaymentProperties properties;
@@ -63,7 +65,9 @@ public class PaymentService {
             Clock clock,
             MeterRegistry meters,
             OutboxWriter outbox,
-            SagaService saga) {
+            SagaService saga,
+            LoadShedder shedder) {
+        this.shedder = shedder;
         this.outbox = outbox;
         this.saga = saga;
         this.payments = payments;
@@ -85,6 +89,9 @@ public class PaymentService {
                         scope(caller, call),
                         call,
                         () -> {
+                            if (request.confirm()) {
+                                shedder.requireAccepting("confirm");
+                            }
                             Payment payment = newPayment(caller, request);
                             payments.saveAndFlush(payment);
                             // same transaction as the payment row and the idempotency record
@@ -126,6 +133,7 @@ public class PaymentService {
                                         scope(caller, call),
                                         call,
                                         () -> {
+                                            shedder.requireAccepting("confirm");
                                             Payment p = loadForUpdate(caller, paymentId);
                                             confirmNow(p, caller, clock.instant());
                                             return p;
@@ -159,6 +167,7 @@ public class PaymentService {
                                         scope(caller, call),
                                         call,
                                         () -> {
+                                            shedder.requireAccepting("capture");
                                             Payment p = loadForUpdate(caller, paymentId);
                                             Instant now = clock.instant();
                                             long captureAmount =

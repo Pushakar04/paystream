@@ -62,6 +62,10 @@ spring:
 
   # Flyway runs schema migrations as a separate, privileged DB user; the app user above
   # only has DML rights. A SQL-injection bug then cannot DROP TABLE. See ADR-0014.
+  jdbc:
+    template:
+      query-timeout: 5s         # P11-7: a slow database fails the statement (503), not the thread
+
   flyway:
     user: ${DB_MIGRATOR_USER:merchant_migrator}
     password: ${DB_MIGRATOR_PASSWORD}
@@ -73,6 +77,7 @@ spring:
       ddl-auto: validate       # Flyway owns the schema; Hibernate only checks it matches the entities
     properties:
       hibernate.jdbc.time_zone: UTC
+      jakarta.persistence.query.timeout: 5000   # ms; the JPA side of the 5 s limit above
 
   jackson:
     property-naming-strategy: SNAKE_CASE
