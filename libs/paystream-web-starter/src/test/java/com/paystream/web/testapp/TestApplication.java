@@ -10,11 +10,13 @@ import jakarta.validation.constraints.Positive;
 import java.sql.SQLSyntaxErrorException;
 import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -24,6 +26,9 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @SpringBootApplication
 public class TestApplication {
+
+    /** Requests inside {@code /slow} right now. */
+    public static final AtomicInteger IN_FLIGHT = new AtomicInteger();
 
     @Bean
     MeterRegistry meterRegistry() {
@@ -63,6 +68,18 @@ public class TestApplication {
         @GetMapping("/sql-syntax")
         String sqlSyntax() {
             throw new IllegalStateException("bad grammar", new SQLSyntaxErrorException("oops"));
+        }
+
+        /** A slow request, for the graceful shutdown test (F11-l). */
+        @GetMapping("/slow")
+        String slow(@RequestParam long ms) throws InterruptedException {
+            IN_FLIGHT.incrementAndGet();
+            try {
+                Thread.sleep(ms);
+                return "done";
+            } finally {
+                IN_FLIGHT.decrementAndGet();
+            }
         }
 
         @GetMapping("/bug")

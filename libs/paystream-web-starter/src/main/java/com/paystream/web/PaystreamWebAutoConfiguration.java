@@ -1,7 +1,9 @@
 package com.paystream.web;
 
 import io.micrometer.core.instrument.MeterRegistry;
+import java.time.Duration;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
@@ -39,5 +41,13 @@ public class PaystreamWebAutoConfiguration {
     public ProblemDetailsExceptionHandler problemDetailsExceptionHandler(
             ObjectProvider<MeterRegistry> meters) {
         return new ProblemDetailsExceptionHandler(meters.getIfAvailable());
+    }
+
+    /** P11-11: readiness goes DOWN first, then keep serving this long (0 = no pause). */
+    @Bean
+    @ConditionalOnMissingBean
+    public ShutdownDrain shutdownDrain(
+            @Value("${paystream.shutdown.drain-delay:0s}") Duration drainDelay) {
+        return new ShutdownDrain(drainDelay);
     }
 }

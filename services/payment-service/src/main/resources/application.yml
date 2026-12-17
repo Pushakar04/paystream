@@ -88,6 +88,10 @@ spring:
     # infrastructure/JsonConfig: some of it has no property.
 
 paystream:
+  # Graceful shutdown (P11-11): once readiness is DOWN, keep serving this long so the load balancer
+  # stops routing here before the server stops accepting. In AWS: longer than its check interval.
+  shutdown:
+    drain-delay: ${SHUTDOWN_DRAIN_DELAY:5s}
   outbox:
     # The relay (Phase 6). Off for one instance in the chaos E2E; events are still written.
     enabled: ${OUTBOX_RELAY_ENABLED:true}

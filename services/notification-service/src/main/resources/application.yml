@@ -61,6 +61,10 @@ spring:
       modify-topic-configs: false
 
 paystream:
+  # Graceful shutdown (P11-11): once readiness is DOWN, keep serving this long so the load balancer
+  # stops routing here before the server stops accepting. In AWS: longer than its check interval.
+  shutdown:
+    drain-delay: ${SHUTDOWN_DRAIN_DELAY:5s}
   webhooks:
     max-endpoints: 16                      # per merchant and mode (design §1.1)
     max-rotation-overlap: 24h              # rotate-secret: how long the previous secret may still sign
