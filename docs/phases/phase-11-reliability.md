@@ -562,3 +562,18 @@ The new fault ITs are tagged `fault`, like `AcquirerFaultIT`.
 **Evidence (11b):**
 - **Full build:** 1,559 tests (+30), all green.
 - **Fault ITs:** `PaymentFaultIT` 4/4 (about 50 s), `GatewayFaultIT` 3/3 (about 6 s).
+- **Mutation checks: 10 of 10 caught.**
+
+| Mutation | Caught by |
+|---|---|
+| no transient-failure match (back to 500) | `databaseUnavailableIs503WithRetryAfterAndNoInternals` |
+| only the exact class checked, not its superclasses | `databaseUnavailableIs503WithRetryAfterAndNoInternals`, `TemporaryCauseTest` |
+| no `Retry-After` on the database 503 | `databaseUnavailableIs503WithRetryAfterAndNoInternals` |
+| shedding at exactly the threshold | `exactlyAtTheThresholdStillAccepts` |
+| a failed outbox check forgets the last answer | `aFailedCheckKeepsTheLastAnswer` |
+| confirm not shed | `PaymentFaultIT.kafkaDownShedsConfirmsUntilTheOutboxDrains` |
+| a backend's 503 counts against the breaker | `clientErrorsAndDeliberate503sDoNot` |
+| Redis down fails open again | `GatewayFaultIT.redisDownStillLimits` |
+| the fallback ignores `instances` | `eachInstanceGetsItsShare` |
+| an open breaker still calls the backend | `GatewayFaultIT.aDownBackendOpensItsOwnBreakerOnly` |
+
