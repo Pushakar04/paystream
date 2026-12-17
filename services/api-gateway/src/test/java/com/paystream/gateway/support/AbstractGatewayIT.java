@@ -41,6 +41,7 @@ public abstract class AbstractGatewayIT {
         registry.add("paystream.gateway.merchant-service-url", STUB::url);
         registry.add("paystream.gateway.payment-service-url", STUB::url);
         registry.add("paystream.gateway.ledger-service-url", STUB::url);
+        registry.add("paystream.gateway.notification-service-url", STUB::url);
     }
 
     protected final HttpClient http = HttpClient.newHttpClient();

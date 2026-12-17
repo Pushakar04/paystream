@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design approved (P9-1..14, §11). 9a merged (#31, §12). **9b in review** (refunds at the bank: contracts, simulator, authorization-service, refund processor, ledger refund entries; §13) |
+| **Status** | **Done**, tag `phase-09`. Design approved (P9-1..14, §11). 9a #31 (§12), 9b #32 (§13), 9c #33 (§14), 9d #34 (§15) merged; both exit criteria met |
 | **Branch** | `phase/09-refunds-recon` |
 | **Blueprint sections** | §2.1 FR-6 (refunds), FR-11 (reconciliation); §2.4 F5 (unknown outcomes); §7.2 (refund endpoints, admin reconciliation); §8.2 (`refunds`, `chk_pay_refunded`); §8.4 (`recon_db`); §9.1/§9.3 (refund events, `reconciliation.events`); §11.1 (refund state machine); §12.4 (timeout → reconciliation), §12.5 (partial refund); §19.2 row 9 |
 | **Exit criteria (blueprint §19.2)** | **Concurrent partial refunds never exceed the captured amount.** **An UNKNOWN outcome is resolved automatically from the acquirer's file.** |

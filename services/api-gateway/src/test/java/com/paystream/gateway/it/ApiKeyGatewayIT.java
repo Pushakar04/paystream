@@ -199,6 +199,31 @@ class ApiKeyGatewayIT extends AbstractGatewayIT {
         assertThat(get("/v1/balances/x", key).status()).isEqualTo(404);
     }
 
+    /** Phase 10: webhook management and the delivery log go to notification-service. */
+    @Test
+    void webhookPathsAreRoutedWithAPassport() throws Exception {
+        String merchant = PublicIds.newId(IdPrefix.MERCHANT);
+        String key = newKey(PublicIds.newId(IdPrefix.API_KEY), merchant, null);
+
+        for (String path :
+                new String[] {
+                    "/v1/webhook-endpoints",
+                    "/v1/webhook-endpoints/whe_x/rotate-secret",
+                    "/v1/events/evt_x/deliveries",
+                    "/v1/webhook-deliveries/whd_x/redeliver"
+                }) {
+            Response r = get(path, key);
+            assertThat(r.status()).as(path).isEqualTo(200);
+            assertThat(r.body().path("path").asString()).isEqualTo(path);
+            SignedJWT passport = SignedJWT.parse(r.forwarded("Authorization").substring(7));
+            assertThat(passport.getJWTClaimsSet().getStringClaim("mer")).isEqualTo(merchant);
+        }
+        assertThat(get("/v1/webhook-endpoints", null).status()).isEqualTo(401);
+        // "/v1/events/**" also matches "/v1/events" (** matches zero segments): forwarded, and
+        // notification-service answers its own 404. A path outside the route is the gateway's 404.
+        assertThat(get("/v1/webhooks", key).status()).isEqualTo(404);
+    }
+
     private static String newKey(String keyId, String merchantId, Instant expiresAt) {
         String key = ApiKeyFormat.generate(ApiKeyMode.TEST).plaintext();
         STUB.registerKey(key, new KeyInfo(keyId, merchantId, "test", expiresAt));

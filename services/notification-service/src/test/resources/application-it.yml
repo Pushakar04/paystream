@@ -1,0 +1,16 @@
+# Profile "it" (integration tests). MySQL is wired to Testcontainers by @ServiceConnection; these
+# values only satisfy the required placeholders. Grants are tested separately
+# (NotificationGrantsIT), against the real init scripts.
+DB_HOST: replaced-by-service-connection
+DB_APP_PASSWORD: unused
+spring:
+  flyway:
+    user: test
+    password: test
+
+paystream:
+  webhooks:
+    allow-insecure-local-urls: true     # EndpointApiIT pins: test mode only
+    secrets:
+      key: aW50ZWdyYXRpb24tdGVzdHMtb25seS1rZXktMzJieXQ=   # TEST-ONLY: base64("integration-tests-only-key-32byt")
+  # security.passport.public-jwk is set per run by AbstractNotificationIT (@DynamicPropertySource)

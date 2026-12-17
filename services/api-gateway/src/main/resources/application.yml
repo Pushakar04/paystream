@@ -80,6 +80,7 @@ paystream:
     merchant-service-url: ${MERCHANT_SERVICE_URL}
     payment-service-url: ${PAYMENT_SERVICE_URL}
     ledger-service-url: ${LEDGER_SERVICE_URL}
+    notification-service-url: ${NOTIFICATION_SERVICE_URL}
     passport:
       issuer: paystream-gateway
       audience: paystream-services
@@ -115,6 +116,10 @@ paystream:
         refill-tokens: 50
         refill-period: 1s
       balances:                 # GET /v1/balances, per merchant; also starting values (Phase 15)
+        capacity: 20
+        refill-tokens: 10
+        refill-period: 1s
+      webhooks:                 # endpoint management and delivery log (Phase 10); starting values
         capacity: 20
         refill-tokens: 10
         refill-period: 1s

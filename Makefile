@@ -3,7 +3,7 @@
 COMPOSE      = docker compose --project-directory deploy/docker-compose -f deploy/docker-compose/compose.yml
 COMPOSE_FULL = $(COMPOSE) -f deploy/docker-compose/compose.kafka-cluster.yml
 
-.PHONY: help up up-lite down reset ps logs build test fmt run-merchant run-payment run-gateway run-acquirer run-authorization run-ledger run-recon db-grants e2e e2e-08 e2e-07 e2e-06 e2e-05 e2e-04 e2e-03 e2e-02
+.PHONY: help up up-lite down reset ps logs build test fmt run-merchant run-payment run-gateway run-acquirer run-authorization run-ledger run-recon run-notification db-grants e2e e2e-08 e2e-07 e2e-06 e2e-05 e2e-04 e2e-03 e2e-02
 
 help:           ## Show targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -20,8 +20,9 @@ down:           ## Stop infra, keep data
 reset:          ## Stop infra and DELETE all local data volumes
 	$(COMPOSE_FULL) down -v
 
-db-grants:      ## Re-apply the ledger's append-only grants to an existing MySQL volume (Phase 8; idempotent)
+db-grants:      ## Re-apply the per-service grants (ledger append-only, notification no DELETE) to an existing MySQL volume (idempotent)
 	$(COMPOSE) exec -T mysql sh -c 'mysql -uroot -p"$$MYSQL_ROOT_PASSWORD"' < deploy/docker-compose/mysql/init/02-ledger-grants.sql
+	$(COMPOSE) exec -T mysql sh -c 'mysql -uroot -p"$$MYSQL_ROOT_PASSWORD"' < deploy/docker-compose/mysql/init/03-notification-grants.sql
 
 ps:             ## Container status
 	$(COMPOSE_FULL) ps
@@ -61,6 +62,10 @@ run-authorization: ## Run authorization-service against local infra (needs the a
 run-ledger:     ## Run ledger-service against local infra (after `make db-grants` on an older volume)
 	./mvnw -B -pl services/ledger-service -am -DskipTests install && \
 	java -jar services/ledger-service/target/ledger-service-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
+
+run-notification: ## Run notification-service against local infra (webhooks, Phase 10; after `make db-grants` on an older volume)
+	./mvnw -B -pl services/notification-service -am -DskipTests install && \
+	java -jar services/notification-service/target/notification-service-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 
 run-recon:      ## Run reconciliation-service against local infra; reads ./var/acquirer-files (the simulator's activity files)
 	./mvnw -B -pl services/reconciliation-service -am -DskipTests install && \
