@@ -47,6 +47,8 @@ import com.paystream.events.payment.PaymentFailedV1;
 import com.paystream.events.payment.PaymentMethodType;
 import com.paystream.events.payment.PaymentOutcomeUnknownV1;
 import com.paystream.events.payment.PaymentStatus;
+import com.paystream.events.reconciliation.DiscrepancyDetectedV1;
+import com.paystream.events.reconciliation.DiscrepancyKind;
 import com.paystream.events.refund.RefundCreatedV1;
 import com.paystream.events.refund.RefundFailedV1;
 import com.paystream.events.refund.RefundReason;
@@ -216,6 +218,16 @@ final class Fixtures {
                             PaymentStatus.PARTIALLY_REFUNDED,
                             40_000,
                             NOW);
+            case DISCREPANCY_DETECTED_V1 ->
+                    new DiscrepancyDetectedV1(
+                            DiscrepancyKind.MISSING_IN_LEDGER,
+                            PAYMENT,
+                            CAPTURE_1,
+                            null,
+                            "2026-12-20",
+                            125_000L,
+                            125_000L,
+                            NOW);
             case REFUND_FAILED_V1 ->
                     new RefundFailedV1(
                             PublicIds.newId(IdPrefix.REFUND),
@@ -266,6 +278,9 @@ final class Fixtures {
         }
         if (type.topic() == Topics.LEDGER_EVENTS) {
             return "ledger-service";
+        }
+        if (type.topic() == Topics.RECONCILIATION_EVENTS) {
+            return "reconciliation-service";
         }
         return type.topic() == Topics.AUTHORIZATION_REPLIES
                 ? "authorization-service"
