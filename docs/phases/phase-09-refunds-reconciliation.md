@@ -642,3 +642,71 @@ t4  ledger: PAYMENT_REFUND entry, Acme's payable 122,500 → 82,500, ledger.entr
 - A STUCK refund waits for a person: the acquirer's file resolves it in 9d (§6.3).
 - No E2E script yet: `scripts/e2e/phase-09.sh` comes with 9d (§8), when the whole phase can be shown end to end.
 - The fee is kept and payables may go negative (P9-6): what to do about a negative balance is a risk-policy decision for a later phase.
+
+---
+
+## 14. Implementation notes (PR 9c: activity files and reconciliation-service)
+
+### 14.1 What was built
+
+| Part | Where | Notes |
+|---|---|---|
+| Simulator files | `ActivityFiles` | Every recorded operation is appended (fsync'd) to `activity-<date>.csv.part` **before** the bank's state changes; day close = `TRAILER,<count>,<sum>` + atomic rename. An operation after its day was closed goes to the next open day (cut-off). **Every day gets a file**, quiet days an empty one (§14.2 item 3) |
+| Simulator memory | `Ledger.restore()` | On startup the bank replays its files: authorizations, captures, refunded totals, idempotent replays and inquiries survive a restart (F9-l). Files hold no tokens, so token behaviours of a replayed request fall back to APPROVE (documented limit) |
+| Simulator switches | `/_sim/files/close?date=`, `/_sim/status-outage?enabled=` | Close a day on demand (tests, E2E); make `GET /status` answer 503 so inquiries fail and operations go STUCK (9d's E2E) |
+| Contracts | `reconciliation.discrepancy_detected` v1, topic `paystream.reconciliation.events.v1` | Open `DiscrepancyKind` (MISSING_AT_BANK, MISSING_AT_US, MISSING_IN_LEDGER, AMOUNT_MISMATCH); 3 partitions, 7 days, keyed by payment; `schemas.lock` +2 |
+| New service | `services/reconciliation-service` (:8086 / :8186, `recon_db`) | Packages as §7: `ingest/`, `projection/`, `matching/`, `run/` (§7's `resolution/`, written in 9d), `ops/` |
+| Schema | `V1__recon.sql` (+ `V2__outbox.sql` verbatim) | `recon_files`, `file_records`, `payments`, `our_operations`, `money_movements`, `ledger_postings`, `recon_runs`, `resolutions`, `discrepancies`, `recon_lock` |
+| Ingest | `Ingestor`, `ActivityFileParser` | Closed files only, in date order with no gap, trailer checked before a record is used, all or nothing; same date + same bytes = no-op, different bytes = refused (`paystream.recon.files.rejected{reason}`); a later file waits for a missing or bad one (`paystream.recon.files.waiting`) |
+| Projections | `ProjectionListener`, `Projections` (pure), `ProjectionStore` | One consumer group over replies, payment events and ledger events; 12 event types, the rest skipped before any DB work; idempotent upserts; per-source DLTs |
+| Matching | `Matcher` (pure) | The rules of §2.9/§2.10 over a `Snapshot`; findings, resolutions, matched and awaiting counts |
+| Runs | `ReconciliationRun`, `Reconciliation`, `ReconScheduler` | One transaction per run under a lock row; a run after every poll that ingested a file; discrepancies opened, kept, closed; each newly open one announced once through the outbox; gauges `paystream.recon.discrepancies.open{kind}` |
+| Operators | `ReconciliationEndpoint` | `GET /actuator/reconciliation` (files, last 10 runs, open discrepancies, resolutions not yet announced), `POST /actuator/reconciliation` (rescan), management port only (P9-12) |
+
+The day of §2.10, as built:
+
+```
+t0  2030-01-10 12:00  capture_succeeded pay_B:capture:1 → our_operations SUCCEEDED, business date 01-10
+t1  file 01-10 ingested, no pay_B:capture:1 → run: "awaiting" (absent from D proves nothing)
+t2  file 01-11 ingested, still absent      → run: MISSING_AT_BANK opened, discrepancy_detected sent
+t3  rescan, nothing changed                → same row, last_seen_run moves, no second event
+```
+
+### 14.2 Changes from the design (and why)
+
+1. **The activity file has 13 columns, not 7 (extends §2.7).** The file is also the simulator's memory, so it carries what a restarted bank needs to answer inquiries and replays the same way: authorization code, card brand and last 4, decline code, parent request (which authorization a capture belongs to), request hash (to recognise a replay with different contents). Still no card numbers and no tokens. Reconciliation reads the first 7 and checks the shape of the rest.
+2. **File statuses are `APPROVED` (authorize), `SUCCEEDED` (capture, void, refund) and `DECLINED`**, as in the §2.7 example; operations the bank never processed are not filed at all.
+3. **Every day gets a file, quiet days an empty one (found while building ingest).** As first written, the simulator closed only days that had activity. Ingest rightly refuses to skip a date ("absent from D+1" means nothing if D+1 was never read), so a single quiet day would have stopped reconciliation for good. A bank sends a file every business day; so does the simulator now, and closing a later day first seals the days before it.
+4. **`sha256` is not unique (corrects §4.4).** Every empty day is the same bytes, so a unique content hash would refuse the second quiet day. A file's identity is its business date (UNIQUE); the hash tells a re-delivery (same bytes: no-op) from a different file for that date (refused).
+5. **No inbox in reconciliation-service (changes §4.4 "inbox copied verbatim").** An inbox protects side effects that must happen once. Every projection write here is an upsert keyed by the fact's natural key (request id, payment or refund, entry), so a redelivered event changes nothing by construction. The one ordering hazard, a late UNKNOWN reply arriving after a final one, is handled in the upsert: an UNKNOWN row takes the next answer, a final answer is never replaced. `ON DUPLICATE KEY UPDATE`, never `INSERT IGNORE` (which would also turn a CHECK violation into a warning).
+6. **Every run compares everything ingested so far, not one day.** A discrepancy a later fact explains (a ledger event that was late, a DLT replayed, a projection fixed) is closed by the next run without tracking which run looked at what. Cost: a run reads all history (§14.4).
+7. **"Absent" means "in no file", not "not in D or D+1".** Our business date is the reply's date, which can be a day after the bank's (`23:59:59.9` at the bank, reply at `00:00:00.1`). The rule still waits for D and D+1 before judging, but a record in *any* file counts as present.
+8. **A capture's money movement is found by payment, a refund's by request id.** `payment.captured` doesn't name its bank request (one capture per payment, P6), `refund.succeeded` does. Ledger postings are keyed by payment (capture) and refund (refund).
+9. **Money checks of an operation resolved in a run wait for the next run.** A run that resolves `pay_C:capture:1` UNKNOWN → SUCCEEDED doesn't also report "payment-service has no capture": payment-service only learns the outcome from that resolution (9d). From the next run on, the resolved operation is checked like any other.
+10. **Reconciliation events use `aggregate_version` 0.** The aggregate is the payment (the envelope's aggregate list is closed, phase-08 §13.2), but reconciliation neither changes the payment nor knows its version. 0 says "not a payment state change"; consumers order by `occurred_at`.
+11. **Ports 8086 / 8186 (corrects §5.3).** The phase-01 port map reserved 8085 for notification-service and 8086 for reconciliation-service; §5.3 picked "the next free pair" by mistake.
+12. **9c records resolutions, 9d announces them (P9-14 split).** `resolutions.emitted_at` stays NULL until 9d's `reconciliation.outcome_resolved`; the operator view counts them. The authorize MISSING_AT_US → late-success resolution of §2.9 also comes with 9d.
+13. **Doc correction for §4.3 (from 9b).** §4.3 says the refund entry's `reference_id` holds the refund's UUID; as built in 9b it holds the **payment's** UUID (all of a payment's entries under one reference), and the refund is identified by the idempotency key `payment_refund:<re_id>` and by `refund_id` in `ledger.entry_posted`, which is what reconciliation uses.
+
+### 14.3 Evidence
+
+- Simulator: `ActivityFilesTest` (9): format and trailer, cut-off to the next day, empty day and close order, `closeBefore` only past days, **quiet days are sealed empty, not skipped**, a new instance continues the totals, commas refused, a restarted bank remembers (status, replay, conflict, `already_captured`, `refund_exceeds_captured`), "not processed" is not filed. `AcquirerSimulatorIT` (12): the day's file lists every recorded operation; a status outage makes inquiries fail. authorization-service ITs run against a simulator with a files directory.
+- Contracts: `ReconciliationContractsTest` (3): request id and business date validated, an unknown kind reads as UNKNOWN, the topic's spec and key.
+- reconciliation-service unit: `ActivityFileParserTest` (7: CRLF, empty day, truncated, trailer mismatch, every bad-row case, file names), `ProjectionsTest` (5), `MatcherTest` (12: every rule of §2.9/§2.10, including the midnight case and resolution timing), `OutboxConventionsTest` (2).
+- reconciliation-service IT (`ReconciliationIT`, 8, MySQL + Kafka): a day where bank, replies, payments and books agree (3 matched, 0 open); same file twice ingested once, a different file for the date refused (F9-f, F9-g); a truncated file refused whole, later days wait, the `.part` ignored, the re-sent file unblocks (F9-h); a capture absent from D and D+1 → MISSING_AT_BANK, announced once with merchant and amounts (P9-8, F9-i); a late ledger entry closes MISSING_IN_LEDGER on rescan; UNKNOWN resolved SUCCEEDED from the file and NOT_PROCESSED after D+1; MISSING_AT_US (bank approved what we declined, F9-j) and AMOUNT_MISMATCH on a refund; a late UNKNOWN never undoes a final answer.
+- **Mutations** (each run, caught, reverted):
+
+  | Mutation | Caught by |
+  |---|---|
+  | M6: judge "absent" after the file for D instead of D+1 | `MatcherTest` (2 tests) |
+  | M7: a late UNKNOWN overwrites a final status | `ReconciliationIT.aFinalAnswerIsNeverUndone…` (the first version of that test let the mutation survive: the redelivered success came last and hid it; reordered) |
+
+- Full build (`./mvnw clean verify`, all modules): **1,305 tests**, all passing (1,247 after 9b).
+
+### 14.4 Known limitations (by design, for later PRs)
+
+- **No outcome is applied yet**: UNKNOWN operations get a resolution row, payment-service doesn't hear of it until 9d (`outcome_resolved`, `Via.RECONCILIATION`, E2E).
+- **A run reads all history.** Fine for a laptop and for this phase's volumes; a real deployment would window runs (e.g. the last 30 business days) and archive older rows: Phase 11 (performance) measures before choosing.
+- **One instance runs at a time** (the lock row); a second instance waits, it doesn't share the work.
+- The files directory is a local path: in AWS the bank's files would land in an object store (S3) with the same ingest-once rules (Phase 15).
+- The operator endpoint has no authentication beyond the private management port (P9-12; Phase 13).
