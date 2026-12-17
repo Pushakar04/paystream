@@ -12,15 +12,11 @@ import com.paystream.payment.domain.CancellationReason;
 import com.paystream.payment.domain.Payment;
 import com.paystream.payment.idempotency.IdempotentCall;
 import com.paystream.payment.idempotency.IdempotentResult;
-import com.paystream.payment.idempotency.RequestFingerprint;
 import com.paystream.payment.idempotency.StoredResponse;
 import com.paystream.security.Caller;
 import jakarta.validation.Valid;
-import java.net.URI;
-import java.util.Map;
 import java.util.function.Function;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -50,7 +46,7 @@ public class PaymentController {
         this.json = json;
     }
 
-    static final String REPLAYED_HEADER = "Idempotency-Replayed";
+    static final String REPLAYED_HEADER = IdempotentHttp.REPLAYED_HEADER;
     private static final String PAYMENTS = "/v1/payments";
 
     @PostMapping
@@ -150,15 +146,8 @@ public class PaymentController {
                 false);
     }
 
-    /** The key's format is checked first; the fingerprint covers method, path and parsed body. */
     private IdempotentCall call(String idempotencyKey, String path, Object request) {
-        String key = IdempotencyKeys.require(idempotencyKey);
-        return new IdempotentCall(
-                key,
-                "POST",
-                path,
-                RequestFingerprint.of(
-                        "POST", path, json.valueToTree(request == null ? Map.of() : request)));
+        return IdempotentHttp.call(json, idempotencyKey, path, request);
     }
 
     private Function<Payment, StoredResponse> render(HttpStatus status) {
@@ -174,16 +163,6 @@ public class PaymentController {
      * @param created the call created the payment: answer with its Location
      */
     private static ResponseEntity<String> respond(IdempotentResult result, boolean created) {
-        StoredResponse r = result.response();
-        ResponseEntity.BodyBuilder b =
-                ResponseEntity.status(r.status())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .header(REPLAYED_HEADER, Boolean.toString(result.replayed()));
-        if (created && r.status() < 300) {
-            b.location(
-                    URI.create(
-                            PAYMENTS + "/" + PublicIds.encode(IdPrefix.PAYMENT, r.resourceId())));
-        }
-        return b.body(r.body());
+        return IdempotentHttp.respond(result, created ? IdPrefix.PAYMENT : null, PAYMENTS);
     }
 }

@@ -21,7 +21,10 @@ import com.paystream.events.payment.PaymentFailedV1;
 import com.paystream.events.payment.PaymentMethodType;
 import com.paystream.events.payment.PaymentOutcomeUnknownV1;
 import com.paystream.events.payment.PaymentStatus;
+import com.paystream.events.refund.RefundCreatedV1;
+import com.paystream.events.refund.RefundReason;
 import com.paystream.payment.domain.Payment;
+import com.paystream.payment.domain.Refund;
 import java.time.Instant;
 import java.util.Locale;
 
@@ -259,6 +262,22 @@ public final class PaymentEvents {
 
     private static PaymentStatus status(Payment p) {
         return PaymentStatus.valueOf(p.getStatus().name());
+    }
+
+    // --- Phase 9: refunds. Aggregate = the payment (§5.2): its version after the reservation ---
+
+    public static EventEnvelope refundCreated(Payment p, Refund r, String correlationId) {
+        return envelope(
+                p,
+                new RefundCreatedV1(
+                        r.publicId(),
+                        p.publicId(),
+                        r.amount().minorUnits(),
+                        r.getCurrency().name(),
+                        r.getCreatedAt(),
+                        r.getReason() == null ? null : RefundReason.valueOf(r.getReason().name())),
+                r.getCreatedAt(),
+                correlationId);
     }
 
     private static EventEnvelope envelope(

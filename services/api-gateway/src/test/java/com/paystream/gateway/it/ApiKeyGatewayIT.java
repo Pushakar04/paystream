@@ -164,6 +164,24 @@ class ApiKeyGatewayIT extends AbstractGatewayIT {
     }
 
     @Test
+    void refundsAreRoutedToPaymentService() throws Exception {
+        String key =
+                newKey(PublicIds.newId(IdPrefix.API_KEY), PublicIds.newId(IdPrefix.MERCHANT), null);
+
+        Response created =
+                send(
+                        "POST",
+                        "/v1/payments/pay_x/refunds",
+                        Map.of("Authorization", "Bearer " + key, "Idempotency-Key", "rma-77"));
+        assertThat(created.body().path("path").asString()).isEqualTo("/v1/payments/pay_x/refunds");
+        assertThat(created.forwarded("Idempotency-Key")).isEqualTo("rma-77");
+        assertThat(get("/v1/refunds/re_x", key).body().path("path").asString())
+                .isEqualTo("/v1/refunds/re_x");
+
+        assertThat(get("/v1/refunds/re_x", null).status()).isEqualTo(401);
+    }
+
+    @Test
     void balancesAreRoutedForGetOnly() throws Exception {
         String merchant = PublicIds.newId(IdPrefix.MERCHANT);
         String key = newKey(PublicIds.newId(IdPrefix.API_KEY), merchant, null);

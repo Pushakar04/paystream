@@ -44,6 +44,8 @@ import com.paystream.events.payment.PaymentFailedV1;
 import com.paystream.events.payment.PaymentMethodType;
 import com.paystream.events.payment.PaymentOutcomeUnknownV1;
 import com.paystream.events.payment.PaymentStatus;
+import com.paystream.events.refund.RefundCreatedV1;
+import com.paystream.events.refund.RefundReason;
 import java.time.Instant;
 import java.util.List;
 
@@ -190,6 +192,14 @@ final class Fixtures {
                             100_000,
                             "authorization_expired",
                             NOW);
+            case REFUND_CREATED_V1 ->
+                    new RefundCreatedV1(
+                            PublicIds.newId(IdPrefix.REFUND),
+                            PAYMENT,
+                            40_000,
+                            "INR",
+                            NOW,
+                            RefundReason.REQUESTED_BY_CUSTOMER);
             case MERCHANT_REGISTERED_V1 ->
                     new MerchantRegisteredV1(MERCHANT, MerchantStatus.ACTIVE, NOW);
             case API_KEY_CREATED_V1 -> new ApiKeyCreatedV1(API_KEY, "7QX2M9KD4HZT", NOW);

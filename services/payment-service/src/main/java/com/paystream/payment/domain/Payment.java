@@ -73,6 +73,14 @@ public class Payment extends BaseEntity {
     @Column(name = "amount_refunded", nullable = false)
     private long amountRefunded;
 
+    /** Refunds the bank hasn't answered yet: already reserved, so never refundable twice. */
+    @Column(name = "amount_refund_pending", nullable = false)
+    private long amountRefundPending;
+
+    /** How many refunds this payment has had: the last one's sequence (P9-4). */
+    @Column(name = "refund_count", nullable = false)
+    private int refundCount;
+
     @Column(name = "payment_method_type", nullable = false, length = 16, updatable = false)
     private String paymentMethodType;
 
@@ -395,6 +403,103 @@ public class Payment extends BaseEntity {
         this.cancelledAt = now;
     }
 
+    // --- Phase 9: refunds (design §2.2) -------------------------------------------------------
+
+    /**
+     * The merchant asks to refund {@code requested} (null = everything still refundable). The rule
+     * is <b>refunded + pending &lt;= captured</b>: a refund the bank hasn't answered yet already
+     * counts, otherwise two in-flight refunds could each see the whole captured amount. The caller
+     * holds the payment's row lock, so no other refund decides between this check and the commit;
+     * {@code chk_pay_refunded} refuses the commit if that were ever not true.
+     *
+     * <p>The payment's status does not change: it changes when money moves ({@link
+     * #refundSucceeded}), not when a refund is requested (P9-5).
+     *
+     * @return the new PENDING refund; the caller persists it in the same transaction
+     */
+    public Refund reserveRefund(
+            Long requested, RefundReason reason, String metadataJson, Instant now) {
+        if (status != PaymentStatus.CAPTURED && status != PaymentStatus.PARTIALLY_REFUNDED) {
+            throw new PaystreamException(
+                    ErrorCode.REFUND_NOT_ALLOWED,
+                    status == PaymentStatus.REFUNDED
+                            ? "This payment is already fully refunded."
+                            : "Only a captured payment can be refunded; this payment is "
+                                    + status
+                                    + (status == PaymentStatus.AUTHORIZED
+                                            ? " (cancel it to release the authorization)."
+                                            : "."));
+        }
+        long available = amountRefundable().minorUnits();
+        long amountToRefund = requested == null ? available : requested;
+        if (amountToRefund <= 0 || amountToRefund > available) {
+            throw new PaystreamException(
+                    ErrorCode.REFUND_EXCEEDS_AVAILABLE,
+                    available == 0
+                            ? "Nothing is left to refund: refunds pending or succeeded already"
+                                    + " cover the captured "
+                                    + amountCaptured
+                                    + "."
+                            : "Refund amount must be between 1 and the "
+                                    + available
+                                    + " still available (captured "
+                                    + amountCaptured
+                                    + ", refunded "
+                                    + amountRefunded
+                                    + ", pending "
+                                    + amountRefundPending
+                                    + ").");
+        }
+        this.amountRefundPending += amountToRefund;
+        this.refundCount += 1;
+        this.updatedAt = now;
+        return Refund.pending(this, refundCount, amountToRefund, reason, metadataJson, now);
+    }
+
+    /**
+     * The bank refunded: the reservation becomes a refund, and the payment is {@code
+     * PARTIALLY_REFUNDED}, or {@code REFUNDED} once everything captured is refunded.
+     */
+    public void refundSucceeded(Refund refund, Instant now, UUID causation) {
+        release(refund);
+        this.amountRefunded += refund.amount().minorUnits();
+        transitionTo(
+                amountRefunded == amountCaptured
+                        ? PaymentStatus.REFUNDED
+                        : PaymentStatus.PARTIALLY_REFUNDED,
+                "refunded",
+                Actor.system(),
+                now,
+                causation);
+        refund.succeeded(now);
+    }
+
+    /** The refund definitively did not happen: its amount is available again. */
+    public void refundFailed(Refund refund, String code, Instant now) {
+        release(refund);
+        this.updatedAt = now;
+        refund.failed(code, now);
+    }
+
+    private void release(Refund refund) {
+        if (!refund.getPaymentId().equals(getId())
+                || refund.getStatus() != RefundStatus.PENDING
+                || refund.amount().minorUnits() > amountRefundPending) {
+            throw new IllegalStateException(
+                    "Refund "
+                            + refund.publicId()
+                            + " ("
+                            + refund.getStatus()
+                            + ", "
+                            + refund.amount().minorUnits()
+                            + ") does not match the pending "
+                            + amountRefundPending
+                            + " of payment "
+                            + publicId());
+        }
+        this.amountRefundPending -= refund.amount().minorUnits();
+    }
+
     private void transitionTo(
             PaymentStatus target, String reason, Actor actor, Instant now, UUID causation) {
         if (!PaymentStateMachine.canTransition(status, target)) {
@@ -436,6 +541,19 @@ public class Payment extends BaseEntity {
 
     public Money amountRefunded() {
         return Money.of(amountRefunded, currency);
+    }
+
+    public Money amountRefundPending() {
+        return Money.of(amountRefundPending, currency);
+    }
+
+    /** What a new refund may still take: captured - refunded - pending. Derived, not stored. */
+    public Money amountRefundable() {
+        return Money.of(amountCaptured - amountRefunded - amountRefundPending, currency);
+    }
+
+    public int getRefundCount() {
+        return refundCount;
     }
 
     /** Status changes made in this unit of work (and, once loaded, earlier ones). Read-only. */

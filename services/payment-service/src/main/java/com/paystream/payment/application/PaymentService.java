@@ -26,8 +26,6 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
-import java.util.function.Supplier;
-import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
@@ -47,10 +45,6 @@ import tools.jackson.databind.ObjectMapper;
  */
 @Service
 public class PaymentService {
-
-    static final int MAX_METADATA_KEYS = 20;
-    static final int MAX_METADATA_KEY_LENGTH = 40;
-    static final int MAX_METADATA_VALUE_LENGTH = 500;
 
     private final PaymentRepository payments;
     private final IdempotentExecutor idempotency;
@@ -124,7 +118,8 @@ public class PaymentService {
             Function<Payment, StoredResponse> render) {
         caller.requireApiKey();
         IdempotentResult result =
-                withOneRetryOnConflict(
+                MerchantRequests.withOneRetryOnConflict(
+                        meters,
                         "confirm",
                         () ->
                                 idempotency.execute(
@@ -156,7 +151,8 @@ public class PaymentService {
             Function<Payment, StoredResponse> render) {
         caller.requireApiKey();
         IdempotentResult result =
-                withOneRetryOnConflict(
+                MerchantRequests.withOneRetryOnConflict(
+                        meters,
                         "capture",
                         () ->
                                 idempotency.execute(
@@ -251,7 +247,8 @@ public class PaymentService {
             Function<Payment, StoredResponse> render) {
         caller.requireApiKey();
         IdempotentResult result =
-                withOneRetryOnConflict(
+                MerchantRequests.withOneRetryOnConflict(
+                        meters,
                         "cancel",
                         () ->
                                 idempotency.execute(
@@ -284,34 +281,6 @@ public class PaymentService {
     }
 
     /**
-     * The retry wraps the whole idempotent execution: a second attempt re-reads the payment and
-     * re-applies the rule (which now answers truthfully, e.g. "payment is EXPIRED"), and first
-     * checks whether a same-key request has meanwhile committed (then it replays that instead).
-     */
-    private IdempotentResult withOneRetryOnConflict(
-            String operation, Supplier<IdempotentResult> work) {
-        for (int attempt = 1; ; attempt++) {
-            try {
-                return work.get();
-            } catch (ConcurrencyFailureException e) {
-                // optimistic conflict, or a lock wait timeout / deadlock victim: both transient
-                meters.counter("paystream.payments.optimistic.conflicts", "operation", operation)
-                        .increment();
-                if (attempt == 2) {
-                    throw new PaystreamException(
-                            ErrorCode.CONCURRENT_MODIFICATION,
-                            "The payment was modified concurrently; retry the request.");
-                }
-            }
-        }
-    }
-
-    private static IdempotencyScope scope(Caller caller, IdempotentCall call) {
-        return new IdempotencyScope(
-                caller.merchantId(), caller.mode() == ApiKeyMode.LIVE, call.key());
-    }
-
-    /**
      * For a change: the row is locked until commit (see {@link
      * PaymentRepository#findByIdForUpdate}).
      */
@@ -325,50 +294,25 @@ public class PaymentService {
 
     private static Payment owned(Caller caller, java.util.Optional<Payment> loaded) {
         Payment p =
-                loaded.filter(found -> found.getMerchantId().equals(caller.merchantId()))
-                        .orElseThrow(() ->
-                                new PaystreamException(
-                                        ErrorCode.RESOURCE_NOT_FOUND, "Payment not found."));
-        if (caller.isApiKey() && p.isLivemode() != (caller.mode() == ApiKeyMode.LIVE)) {
-            throw new PaystreamException(
-                    ErrorCode.MODE_MISMATCH,
-                    "This payment is a "
-                            + (p.isLivemode() ? "live" : "test")
-                            + "-mode payment; use a "
-                            + (p.isLivemode() ? "live" : "test")
-                            + " API key.");
-        }
+                loaded.orElseThrow(() ->
+                        new PaystreamException(ErrorCode.RESOURCE_NOT_FOUND, "Payment not found."));
+        MerchantRequests.requireVisible(caller, p.getMerchantId(), p.isLivemode(), "Payment");
         return p;
     }
 
     private String metadataJson(Map<String, String> metadata) {
-        if (metadata == null || metadata.isEmpty()) {
-            return null;
-        }
-        if (metadata.size() > MAX_METADATA_KEYS) {
-            throw invalid("metadata can have at most " + MAX_METADATA_KEYS + " keys");
-        }
-        metadata.forEach((k, v) -> {
-            if (k.isEmpty() || k.length() > MAX_METADATA_KEY_LENGTH) {
-                throw invalid("metadata keys must be 1-" + MAX_METADATA_KEY_LENGTH + " chars");
-            }
-            if (v == null || v.length() > MAX_METADATA_VALUE_LENGTH) {
-                throw invalid(
-                        "metadata values must be strings of at most "
-                                + MAX_METADATA_VALUE_LENGTH
-                                + " chars");
-            }
-        });
-        return json.writeValueAsString(metadata);
+        return MerchantRequests.metadataJson(json, metadata);
     }
 
     private static Actor actor(Caller caller) {
-        return caller.isApiKey()
-                ? Actor.apiKey(caller.subjectId())
-                : Actor.user(caller.subjectId());
+        return MerchantRequests.actor(caller);
+    }
+
+    private static IdempotencyScope scope(Caller caller, IdempotentCall call) {
+        return MerchantRequests.scope(caller, call);
     }
 
     private static PaystreamException invalid(String detail) {
-        return new PaystreamException(ErrorCode.VALIDATION_FAILED, detail + ".");
+        return MerchantRequests.invalid(detail);
     }
 }

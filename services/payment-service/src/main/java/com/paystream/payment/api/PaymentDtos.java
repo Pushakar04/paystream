@@ -1,19 +1,24 @@
 package com.paystream.payment.api;
 
+import com.paystream.common.id.IdPrefix;
+import com.paystream.common.id.PublicIds;
 import com.paystream.payment.domain.CancellationReason;
 import com.paystream.payment.domain.Money;
 import com.paystream.payment.domain.Payment;
+import com.paystream.payment.domain.Refund;
+import com.paystream.payment.domain.RefundReason;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.time.Instant;
+import java.util.Locale;
 import java.util.Map;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
-/** Request and response bodies of /v1/payments (snake_case on the wire). */
+/** Request and response bodies of /v1/payments and /v1/refunds (snake_case on the wire). */
 public final class PaymentDtos {
 
     /**
@@ -59,6 +64,7 @@ public final class PaymentDtos {
             long amountCapturable,
             long amountCaptured,
             long amountRefunded,
+            long amountRefundPending,
             String currency,
             String captureMethod,
             PaymentMethodResponse paymentMethod,
@@ -88,6 +94,7 @@ public final class PaymentDtos {
                     p.amountCapturable().minorUnits(),
                     p.amountCaptured().minorUnits(),
                     p.amountRefunded().minorUnits(),
+                    p.amountRefundPending().minorUnits(),
                     amount.currency().name(),
                     p.getCaptureMethod().name(),
                     new PaymentMethodResponse(
@@ -111,6 +118,48 @@ public final class PaymentDtos {
                     p.getExpiresAt(),
                     p.getAuthorizedAt(),
                     p.getCapturedAt());
+        }
+    }
+
+    // --- Phase 9: refunds ---------------------------------------------------------------------
+
+    /** {@code amount} omitted = everything still refundable. */
+    public record CreateRefundRequest(
+            @Positive Long amount,
+            @Pattern(regexp = RefundReason.API_PATTERN, message = "is not a valid reason") String reason,
+            Map<String, String> metadata) {}
+
+    /** Status in lower case ({@code pending | succeeded | failed}, P9-5). */
+    public record RefundResponse(
+            String id,
+            String object,
+            String paymentId,
+            long amount,
+            String currency,
+            String status,
+            String reason,
+            String failureCode,
+            Map<String, String> metadata,
+            boolean livemode,
+            Instant createdAt) {
+
+        private static final TypeReference<Map<String, String>> METADATA = new TypeReference<>() {};
+
+        static RefundResponse of(Refund r, ObjectMapper json) {
+            return new RefundResponse(
+                    r.publicId(),
+                    "refund",
+                    PublicIds.encode(IdPrefix.PAYMENT, r.getPaymentId()),
+                    r.amount().minorUnits(),
+                    r.getCurrency().name(),
+                    r.getStatus().name().toLowerCase(Locale.ROOT),
+                    r.getReason() == null ? null : r.getReason().apiValue(),
+                    r.getFailureCode(),
+                    r.getMetadataJson() == null
+                            ? Map.of()
+                            : json.readValue(r.getMetadataJson(), METADATA),
+                    r.isLivemode(),
+                    r.getCreatedAt());
         }
     }
 
