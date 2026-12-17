@@ -95,6 +95,7 @@ class DeliveryClaimIT extends AbstractDeliveryIT {
                                         "http_status",
                                         now,
                                         null,
+                                        false,
                                         now)))
                 .isFalse();
         worker.deliver(lost);
@@ -136,6 +137,35 @@ class DeliveryClaimIT extends AbstractDeliveryIT {
                     assertThat(a.errorKind()).isEqualTo("lease_expired");
                 });
         assertThat(STUB.received("/last")).isEmpty();
+    }
+
+    /** A redelivery is outside the schedule: its lost result means "send it again", not DEAD. */
+    @Test
+    void aRedeliveryWhoseLeaseIsLostIsSentAgainEvenAfterTheLastScheduledAttempt() {
+        stubHook("/re-lost");
+        EventEnvelope event = accepted(1);
+        Delivery d = only(event);
+        Instant t0 = clock.instant();
+        jdbc.update(
+                "UPDATE webhook_deliveries SET status = 'IN_FLIGHT', attempts = 12, redelivery ="
+                        + " TRUE, next_attempt_at = NULL, lease_until = ? WHERE id = ?",
+                java.sql.Timestamp.from(t0.minusSeconds(1)),
+                com.paystream.notification.infrastructure.Binary.bytes(d.id()));
+
+        assertThat(scheduler.claim(t0))
+                .singleElement()
+                .satisfies(c -> assertThat(c.attempt()).isEqualTo(13));
+        assertThat(attempts(d.id()))
+                .singleElement()
+                .satisfies(a -> assertThat(a.errorKind()).isEqualTo("lease_expired"));
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT redelivery FROM webhook_delivery_attempts WHERE delivery_id"
+                                        + " = ?",
+                                Boolean.class,
+                                com.paystream.notification.infrastructure.Binary.bytes(d.id())))
+                .as("the lost attempt is logged as the redelivery it was")
+                .isTrue();
     }
 
     @Test

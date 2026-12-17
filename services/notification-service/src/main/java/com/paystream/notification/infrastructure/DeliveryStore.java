@@ -47,10 +47,12 @@ public class DeliveryStore {
             String secretKeyId,
             byte[] previousCiphertext,
             String previousKeyId,
-            Instant previousExpiresAt) {}
+            Instant previousExpiresAt,
+            boolean redelivery) {}
 
     /** An expired lease found by the claim: the attempt whose result never came back. */
-    public record LostAttempt(UUID deliveryId, int attempt, Instant leaseUntil) {}
+    public record LostAttempt(
+            UUID deliveryId, int attempt, Instant leaseUntil, boolean redelivery) {}
 
     /** The result of one attempt. {@code nextAttemptAt} set = PENDING again; dead set = DEAD. */
     public record Result(
@@ -62,6 +64,7 @@ public class DeliveryStore {
             String errorKind,
             Instant nextAttemptAt,
             String deadReason,
+            boolean redelivery,
             Instant now) {
 
         boolean succeeded() {
@@ -142,14 +145,15 @@ public class DeliveryStore {
      */
     public List<LostAttempt> lockExpiredLeases(Instant now, int limit) {
         return jdbc.query(
-                "SELECT id, attempts, lease_until FROM webhook_deliveries"
+                "SELECT id, attempts, lease_until, redelivery FROM webhook_deliveries"
                         + " WHERE status = 'IN_FLIGHT' AND lease_until <= ?"
                         + " ORDER BY lease_until LIMIT ? FOR UPDATE SKIP LOCKED",
                 (rs, i) ->
                         new LostAttempt(
                                 uuid(rs.getBytes("id")),
                                 rs.getInt("attempts"),
-                                rs.getTimestamp("lease_until").toInstant()),
+                                rs.getTimestamp("lease_until").toInstant(),
+                                rs.getBoolean("redelivery")),
                 Timestamp.from(now),
                 limit);
     }
@@ -183,9 +187,10 @@ public class DeliveryStore {
         jdbc.update(
                 "INSERT IGNORE INTO webhook_delivery_attempts (delivery_id, attempt, redelivery,"
                         + " started_at, duration_ms, status_code, error_kind)"
-                        + " VALUES (?, ?, FALSE, ?, ?, NULL, 'lease_expired')",
+                        + " VALUES (?, ?, ?, ?, ?, NULL, 'lease_expired')",
                 bytes(lost.deliveryId()),
                 lost.attempt(),
+                lost.redelivery(),
                 Timestamp.from(lost.leaseUntil().minus(lease)),
                 lease.toMillis());
     }
@@ -194,7 +199,8 @@ public class DeliveryStore {
     public void dead(UUID deliveryId, String reason, Instant now) {
         jdbc.update(
                 "UPDATE webhook_deliveries SET status = 'DEAD', dead_reason = ?,"
-                        + " next_attempt_at = NULL, lease_until = NULL, completed_at = ?"
+                        + " next_attempt_at = NULL, lease_until = NULL, completed_at = ?,"
+                        + " redelivery = FALSE"
                         + " WHERE id = ?",
                 reason,
                 Timestamp.from(now),
@@ -216,19 +222,34 @@ public class DeliveryStore {
                 == 1;
     }
 
+    /**
+     * A merchant's redelivery (§2.9): a finished delivery (SUCCEEDED or DEAD) is due now, as one
+     * extra attempt. Guarded by the status, so two concurrent redeliveries make one attempt.
+     *
+     * @return false if the delivery isn't finished (PENDING or IN_FLIGHT)
+     */
+    public boolean redeliver(UUID deliveryId, Instant now) {
+        return jdbc.update(
+                        "UPDATE webhook_deliveries SET status = 'PENDING', next_attempt_at = ?,"
+                                + " dead_reason = NULL, completed_at = NULL, redelivery = TRUE"
+                                + " WHERE id = ? AND status IN ('SUCCEEDED', 'DEAD')",
+                        Timestamp.from(now),
+                        bytes(deliveryId))
+                == 1;
+    }
+
     // --- the worker --------------------------------------------------------------------------
 
     public Optional<Job> job(Claimed claimed) {
         return jdbc
                 .query(
-                        "SELECT d.id, d.attempts, ev.id AS event_id, ev.type, ev.created_at,"
-                                + " ev.body, e.id AS endpoint_id, e.status, e.url, e.livemode,"
-                                + " e.secret_ciphertext, e.secret_key_id, e.previous_ciphertext,"
-                                + " e.previous_key_id, e.previous_expires_at"
-                                + " FROM webhook_deliveries d"
-                                + " JOIN webhook_events ev ON ev.id = d.event_id"
-                                + " JOIN webhook_endpoints e ON e.id = d.endpoint_id"
-                                + " WHERE d.id = ? AND d.status = 'IN_FLIGHT' AND d.attempts = ?",
+                        "SELECT d.id, d.attempts, d.redelivery, ev.id AS event_id, ev.type,"
+                            + " ev.created_at, ev.body, e.id AS endpoint_id, e.status, e.url,"
+                            + " e.livemode, e.secret_ciphertext, e.secret_key_id,"
+                            + " e.previous_ciphertext, e.previous_key_id, e.previous_expires_at"
+                            + " FROM webhook_deliveries d JOIN webhook_events ev ON ev.id ="
+                            + " d.event_id JOIN webhook_endpoints e ON e.id = d.endpoint_id WHERE"
+                            + " d.id = ? AND d.status = 'IN_FLIGHT' AND d.attempts = ?",
                         (rs, i) -> {
                             Timestamp prev = rs.getTimestamp("previous_expires_at");
                             return new Job(
@@ -246,7 +267,8 @@ public class DeliveryStore {
                                     rs.getString("secret_key_id"),
                                     rs.getBytes("previous_ciphertext"),
                                     rs.getString("previous_key_id"),
-                                    prev == null ? null : prev.toInstant());
+                                    prev == null ? null : prev.toInstant(),
+                                    rs.getBoolean("redelivery"));
                         },
                         bytes(claimed.deliveryId()),
                         claimed.attempt())
@@ -270,7 +292,8 @@ public class DeliveryStore {
         int updated =
                 jdbc.update(
                         "UPDATE webhook_deliveries SET status = ?, next_attempt_at = ?,"
-                                + " lease_until = NULL, dead_reason = ?, completed_at = ?"
+                                + " lease_until = NULL, dead_reason = ?, completed_at = ?,"
+                                + " redelivery = FALSE"
                                 + " WHERE id = ? AND status = 'IN_FLIGHT' AND attempts = ?",
                         status,
                         r.nextAttemptAt() == null ? null : Timestamp.from(r.nextAttemptAt()),
@@ -283,10 +306,11 @@ public class DeliveryStore {
         }
         jdbc.update(
                 "INSERT INTO webhook_delivery_attempts (delivery_id, attempt, redelivery,"
-                    + " started_at, duration_ms, status_code, error_kind) VALUES (?, ?, FALSE, ?,"
-                    + " ?, ?, ?)",
+                    + " started_at, duration_ms, status_code, error_kind) VALUES (?, ?, ?, ?, ?, ?,"
+                    + " ?)",
                 bytes(r.deliveryId()),
                 r.attempt(),
+                r.redelivery(),
                 Timestamp.from(r.startedAt()),
                 (int) Math.min(Integer.MAX_VALUE, Math.max(0, r.durationMs())),
                 r.statusCode(),

@@ -16,7 +16,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -43,7 +42,6 @@ public class EndpointService {
     public record Changes(
             String url, String description, List<String> enabledEvents, Boolean disabled) {}
 
-    static final Set<String> WRITE_ROLES = Set.of("OWNER", "ADMIN", "DEVELOPER");
     static final Duration DEFAULT_OVERLAP = Duration.ofHours(24);
 
     private final EndpointStore store;
@@ -210,18 +208,11 @@ public class EndpointService {
     // --- rules -----------------------------------------------------------------------------
 
     private static void requireRead(Caller caller) {
-        if (!caller.isApiKey() && !caller.isUser()) {
-            throw new PaystreamException(ErrorCode.FORBIDDEN, "An API key or a user is required.");
-        }
+        Access.requireRead(caller);
     }
 
     private static void requireWrite(Caller caller) {
-        requireRead(caller);
-        if (caller.isUser() && !WRITE_ROLES.contains(caller.role())) {
-            throw new PaystreamException(
-                    ErrorCode.INSUFFICIENT_ROLE,
-                    "Managing webhook endpoints needs the OWNER, ADMIN or DEVELOPER role.");
-        }
+        Access.requireWrite(caller, "Managing webhook endpoints");
     }
 
     /** API key: its own mode (a different {@code livemode} is a mismatch). User: must say. */
@@ -245,8 +236,7 @@ public class EndpointService {
     /** 404 for: no such id, another merchant's, deleted, or a mode this API key can't see. */
     private Endpoint visible(Caller caller, UUID id) {
         return store.find(caller.merchantId(), id)
-                .filter(e ->
-                        !caller.isApiKey() || e.livemode() == (caller.mode() == ApiKeyMode.LIVE))
+                .filter(e -> Access.sees(caller, e.livemode()))
                 .orElseThrow(EndpointService::notFound);
     }
 

@@ -96,6 +96,7 @@ public class DeliveryWorker {
                             reason,
                             null,
                             reason,
+                            job.redelivery(),
                             now));
             return;
         }
@@ -152,6 +153,7 @@ public class DeliveryWorker {
                                 null,
                                 null,
                                 null,
+                                job.redelivery(),
                                 now));
             } else {
                 fail(job, claim, started, r.durationMs(), r.statusCode(), r.errorKind());
@@ -162,9 +164,17 @@ public class DeliveryWorker {
     private void fail(
             Job job, Claimed claim, Instant started, long durationMs, Integer status, String kind) {
         Instant now = clock.instant();
+        // A redelivery is one extra attempt: if it fails, DEAD again; the schedule doesn't restart
         Instant next =
-                schedule.next(claim.attempt(), now, ThreadLocalRandom.current()::nextDouble)
-                        .orElse(null);
+                job.redelivery()
+                        ? null
+                        : schedule.next(
+                                        claim.attempt(),
+                                        now,
+                                        ThreadLocalRandom.current()::nextDouble)
+                                .orElse(null);
+        String dead =
+                next != null ? null : job.redelivery() ? "redelivery_failed" : "schedule_exhausted";
         finish(
                 job,
                 new Result(
@@ -175,7 +185,8 @@ public class DeliveryWorker {
                         status,
                         kind,
                         next,
-                        next == null ? "schedule_exhausted" : null,
+                        dead,
+                        job.redelivery(),
                         now));
     }
 
