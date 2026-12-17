@@ -19,7 +19,11 @@ public record FileRecord(
         Long amount,
         String currency,
         String acquirerReference,
-        Instant processedAt) {
+        Instant processedAt,
+        String authorizationCode,
+        String cardBrand,
+        String cardLast4,
+        String declineCode) {
 
     /** The bank did it: money or an authorization exists at the bank. */
     public boolean bankSucceeded() {

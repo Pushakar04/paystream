@@ -39,6 +39,11 @@ class ActivityFileParserTest {
         assertThat(capture.bankSucceeded()).isTrue();
         assertThat(capture.processedAt()).isEqualTo(T);
         assertThat(file.records().get(2).amount()).isNull(); // a void has no amount
+        FileRecord auth = file.records().getFirst();
+        assertThat(auth.authorizationCode()).isEqualTo("A1B2C3");
+        assertThat(auth.cardBrand()).isEqualTo("visa");
+        assertThat(auth.cardLast4()).isEqualTo("4242");
+        assertThat(capture.authorizationCode()).isNull();
         assertThat(file.sha256()).hasSize(64);
     }
 

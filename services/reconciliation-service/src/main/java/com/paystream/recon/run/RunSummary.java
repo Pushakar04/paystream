@@ -10,6 +10,7 @@ import java.time.LocalDate;
  * @param opened discrepancies new or open again
  * @param closed discrepancies this run no longer finds
  * @param openAfter discrepancies open when the run ended
+ * @param announced resolutions announced by this run (new ones, and older ones that waited)
  */
 public record RunSummary(
         long run,
@@ -20,9 +21,10 @@ public record RunSummary(
         int resolved,
         int opened,
         int closed,
-        int openAfter) {
+        int openAfter,
+        int announced) {
 
     static RunSummary none(String trigger) {
-        return new RunSummary(0, trigger, null, 0, 0, 0, 0, 0, 0);
+        return new RunSummary(0, trigger, null, 0, 0, 0, 0, 0, 0, 0);
     }
 }

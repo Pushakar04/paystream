@@ -27,7 +27,8 @@ import java.util.UUID;
  * <pre>
  * we have it as UNKNOWN            → RESOLVED: the bank's answer is the outcome (once)
  * bank succeeded, we have nothing,
- *   or a non-success               → MISSING_AT_US
+ *   or a non-success               → MISSING_AT_US (an authorization we declined: also RESOLVED
+ *                                    SUCCEEDED, so payment-service voids the payer's hold)
  * bank declined, we say succeeded  → MISSING_AT_BANK
  * both succeeded, amounts differ   → AMOUNT_MISMATCH
  * a capture or refund both agree on (or resolved SUCCEEDED by an earlier run):
@@ -78,6 +79,20 @@ public final class Matcher {
             } else if (b.succeeded()) {
                 if (o == null || o.status() != OurStatus.SUCCEEDED) {
                     add(findings, DiscrepancyKind.MISSING_AT_US, b, null, ourAmount(o));
+                    if (o != null
+                            && "authorize".equals(b.operation())
+                            && !s.resolved().containsKey(b.requestId())) {
+                        // F9-j: we told the merchant "no", the payer has a hold: payment-service
+                        // voids it on this resolution (its late-success path, F7-m)
+                        resolutions.add(
+                                new Resolution(
+                                        b.requestId(),
+                                        b.paymentId(),
+                                        b.operation(),
+                                        Outcome.SUCCEEDED,
+                                        b.amount(),
+                                        b.businessDate()));
+                    }
                 } else {
                     if (differs(b.amount(), o.amount())) {
                         add(findings, DiscrepancyKind.AMOUNT_MISMATCH, b, null, o.amount());

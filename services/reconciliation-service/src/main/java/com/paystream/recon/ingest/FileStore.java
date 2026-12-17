@@ -77,8 +77,9 @@ public class FileStore {
         List<FileRecord> records = file.records();
         jdbc.batchUpdate(
                 "INSERT INTO file_records (request_id, file_id, business_date, payment_id,"
-                        + " operation, status, amount, currency, acquirer_reference, processed_at)"
-                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        + " operation, status, amount, currency, acquirer_reference, processed_at,"
+                        + " authorization_code, card_brand, card_last4, decline_code)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 records,
                 500,
                 (ps, r) -> {
@@ -92,6 +93,10 @@ public class FileStore {
                     ps.setString(8, r.currency());
                     ps.setString(9, r.acquirerReference());
                     ps.setTimestamp(10, Timestamp.from(r.processedAt()));
+                    ps.setString(11, r.authorizationCode());
+                    ps.setString(12, r.cardBrand());
+                    ps.setString(13, r.cardLast4());
+                    ps.setString(14, r.declineCode());
                 });
     }
 }

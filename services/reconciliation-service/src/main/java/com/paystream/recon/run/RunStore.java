@@ -36,6 +36,26 @@ public class RunStore {
     /** Whose payment it is, to address an event. */
     public record Owner(UUID merchantId, boolean livemode) {}
 
+    /**
+     * A resolution not announced yet, with what the file says about its operation.
+     *
+     * @param owner null when no event about the payment was ever seen (can't be addressed)
+     */
+    public record PendingResolution(
+            String requestId,
+            UUID paymentId,
+            String operation,
+            Outcome outcome,
+            Long amount,
+            LocalDate businessDate,
+            String currency,
+            String acquirerReference,
+            String authorizationCode,
+            String cardBrand,
+            String cardLast4,
+            String declineCode,
+            Owner owner) {}
+
     private final JdbcTemplate jdbc;
 
     public RunStore(JdbcTemplate jdbc) {
@@ -168,6 +188,44 @@ public class RunStore {
                     ps.setLong(7, run);
                     ps.setTimestamp(8, Timestamp.from(now));
                 });
+    }
+
+    /** Resolutions whose {@code outcome_resolved} wasn't written yet, oldest run first. */
+    public List<PendingResolution> pendingResolutions() {
+        return jdbc.query(
+                "SELECT r.request_id, r.payment_id, r.operation, r.outcome, r.amount,"
+                        + " r.business_date, f.currency, f.acquirer_reference,"
+                        + " f.authorization_code, f.card_brand, f.card_last4, f.decline_code,"
+                        + " p.merchant_id, p.livemode"
+                        + " FROM resolutions r"
+                        + " LEFT JOIN file_records f ON f.request_id = r.request_id"
+                        + " LEFT JOIN payments p ON p.payment_id = r.payment_id"
+                        + " WHERE r.emitted_at IS NULL ORDER BY r.run_id, r.request_id",
+                (rs, n) ->
+                        new PendingResolution(
+                                rs.getString(1),
+                                Binary.uuid(rs.getBytes(2)),
+                                rs.getString(3),
+                                Outcome.valueOf(rs.getString(4)),
+                                nullableLong(rs, 5),
+                                rs.getObject(6, LocalDate.class),
+                                rs.getString(7),
+                                rs.getString(8),
+                                rs.getString(9),
+                                rs.getString(10),
+                                rs.getString(11),
+                                rs.getString(12),
+                                rs.getBytes(13) == null
+                                        ? null
+                                        : new Owner(
+                                                Binary.uuid(rs.getBytes(13)), rs.getBoolean(14))));
+    }
+
+    public void resolutionAnnounced(String requestId, Instant now) {
+        jdbc.update(
+                "UPDATE resolutions SET emitted_at = ? WHERE request_id = ?",
+                Timestamp.from(now),
+                requestId);
     }
 
     public Map<String, Existing> discrepancies() {
