@@ -665,7 +665,7 @@ The gateway authenticates whichever credential it gets; it does **not** decide "
 | Scenario | Behaviour |
 |---|---|
 | merchant-service down | Cached keys keep working (≤ 5 min). Uncached keys and login → `503`. User JWTs still verify while the JWKS is cached |
-| Redis down | L1 + direct verification (correct, slower). Rate limiting **fails open**, counted in a metric `paystream_ratelimit_fail_open_total` |
+| Redis down | L1 + direct verification (correct, slower). Rate limiting **fails open**, counted in a metric `paystream_ratelimit_fail_open_total`. *Phase 11b: replaced by an in-memory limit per instance, `paystream.ratelimit.fallback` (P11-10)* |
 | Gateway restart | L1 empty, L2 still warm: no verify storm |
 | Flood of distinct, checksum-valid fake keys | Each costs one verify call (CRC32 is public, so the checksum doesn't stop a deliberate attacker). Accepted risk for now; Phase 11 adds per-IP throttling of failed authentications |
 | Passport signing key leaked | Rotate: new `kid` in the gateway JWKS, then remove the old one |
@@ -700,7 +700,7 @@ The gateway authenticates whichever credential it gets; it does **not** decide "
 | `config/` | `GatewayProperties`, `RoutesConfig` (3 routes, metadata `access` + `rate-limit`, no catch-all), `GatewayConfig` (wiring, passport JWKS endpoint) |
 | `edge/` | `RequestIdWebFilter`, `HeaderSanitizingWebFilter`, `Problems` (problem+json writer), `ProblemJsonErrorHandler` (404, upstream down → 503, bugs → 500 without details) |
 | `auth/` | `AuthenticationFilter` (-300), `ApiKeyAuthenticator` (L1/L2/verify), `UserTokenAuthenticator` (JWKS), `PassportMinter` + `PassportFilter` (-100), `RevocationListener` |
-| `ratelimit/` | `TokenBucketRateLimiter` (Lua in Redis), `RateLimitFilter` (-200, fails open) |
+| `ratelimit/` | `TokenBucketRateLimiter` (Lua in Redis), `RateLimitFilter` (-200, fails open; Phase 11b: limits in memory instead) |
 | merchant-service | Accepts `typ: ANONYMOUS` passports; audit IP from the `cip` claim; random `kid` for ephemeral keys; `ApiKeyFormat` + `ApiKeyMode` moved to `paystream-common` |
 | Ops | Actuator on a separate management port **8180** (never public); Prometheus target; `make run-gateway`, `make e2e`; `scripts/e2e/phase-02.sh` |
 
