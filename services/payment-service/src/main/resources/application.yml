@@ -122,6 +122,9 @@ paystream:
       concurrency: 4
       retry-initial: 200ms     # transient DB errors only: retried without limit (P7-8)
       retry-max: 5s
+  resolutions:                 # Phase 9d: reconciliation.outcome_resolved (group payment-service-resolutions)
+    consumer:                  # concurrency and retry: paystream.saga.consumer
+      enabled: ${RESOLUTIONS_CONSUMER_ENABLED:true}
   payments:
     # Platform-wide until per-merchant settings exist (backlog, Phase 6 P6-10). Currencies not listed here
     # are rejected even if the Currency enum knows them. Amounts are in minor units.

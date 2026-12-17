@@ -30,3 +30,6 @@ paystream:
       enabled: false   # SagaFlowIT turns it on (it imports Kafka)
       retry-initial: 50ms
       retry-max: 200ms
+  resolutions:
+    consumer:
+      enabled: false   # ResolutionIT turns it on (it imports Kafka)

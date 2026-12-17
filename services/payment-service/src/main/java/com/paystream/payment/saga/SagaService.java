@@ -3,6 +3,7 @@ package com.paystream.payment.saga;
 import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
 import com.paystream.events.EventEnvelope;
+import com.paystream.events.EventPayload;
 import com.paystream.inbox.Inbox;
 import com.paystream.outbox.OutboxWriter;
 import com.paystream.payment.application.events.Commands;
@@ -34,6 +35,12 @@ public class SagaService {
 
     /** The reply consumer's group, also the inbox's key (design §5.2). */
     public static final String GROUP = "payment-service-saga";
+
+    /**
+     * The resolution consumer's group, also its inbox key (Phase 9 §2.11): its own, so a
+     * resolution's event id never collides with a reply's in the inbox, and its lag is its own.
+     */
+    public static final String RESOLUTIONS_GROUP = "payment-service-resolutions";
 
     private static final Logger log = LoggerFactory.getLogger(SagaService.class);
 
@@ -110,6 +117,70 @@ public class SagaService {
     }
 
     /** One reply from authorization-service, one transaction. */
+    /**
+     * A resolution from the acquirer's files about a payment operation, one transaction (Phase 9
+     * §2.11). {@code answer} is the reply it stands for ({@code Resolutions.answer}).
+     */
+    public void onResolution(EventEnvelope resolution, EventPayload answer) {
+        tx.executeWithoutResult(status -> {
+            if (!inbox.firstTime(RESOLUTIONS_GROUP, resolution.eventId())) {
+                meters.counter("paystream.saga.resolutions", "verdict", "duplicate").increment();
+                return;
+            }
+            UUID paymentId = PublicIds.decode(IdPrefix.PAYMENT, resolution.aggregateId());
+            Payment p =
+                    payments.findById(paymentId)
+                            .orElseThrow(() ->
+                                    new SagaViolationException(
+                                            "Resolution for unknown payment "
+                                                    + resolution.aggregateId()));
+            SagaInstance s =
+                    sagas.findById(paymentId)
+                            .orElseThrow(() ->
+                                    new SagaViolationException(
+                                            "Resolution for payment "
+                                                    + resolution.aggregateId()
+                                                    + " that has no saga"));
+            Instant now = clock.instant();
+            Decision d = saga.onResolution(p, s, answer, now);
+            meters.counter(
+                            "paystream.saga.resolutions",
+                            "verdict",
+                            d.verdict().name().toLowerCase(java.util.Locale.ROOT))
+                    .increment();
+            switch (d.verdict()) {
+                case STALE ->
+                        log.info(
+                                "Stale resolution {} ({}) for {}: the saga no longer waits for it",
+                                resolution.eventId(),
+                                answer.getClass().getSimpleName(),
+                                resolution.aggregateId());
+                case DISCREPANCY -> {
+                    meters.counter(
+                                    "paystream.saga.discrepancy",
+                                    "kind",
+                                    d.discrepancy().name().toLowerCase(java.util.Locale.ROOT))
+                            .increment();
+                    log.error(
+                            "Discrepancy {} from the acquirer's file: {} for {} which is {}{}",
+                            d.discrepancy(),
+                            answer.getClass().getSimpleName(),
+                            resolution.aggregateId(),
+                            p.getStatus(),
+                            d.command() != null ? ": voiding the hold" : ": needs a person");
+                    apply(p, s, d, now, resolution.correlationId(), resolution.eventId());
+                }
+                default -> {
+                    log.info(
+                            "Resolved {} for {} from the acquirer's file",
+                            answer.getClass().getSimpleName(),
+                            resolution.aggregateId());
+                    apply(p, s, d, now, resolution.correlationId(), resolution.eventId());
+                }
+            }
+        });
+    }
+
     public void onReply(EventEnvelope reply) {
         tx.executeWithoutResult(status -> {
             if (!inbox.firstTime(GROUP, reply.eventId())) {

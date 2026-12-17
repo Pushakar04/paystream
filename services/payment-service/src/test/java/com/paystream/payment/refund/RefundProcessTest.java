@@ -18,6 +18,8 @@ import com.paystream.events.authorization.RefundPaymentV1;
 import com.paystream.events.authorization.RefundSucceededReplyV1;
 import com.paystream.events.authorization.UnknownOutcomeReason;
 import com.paystream.events.authorization.Via;
+import com.paystream.events.reconciliation.OutcomeResolvedV1;
+import com.paystream.events.reconciliation.ResolvedOutcome;
 import com.paystream.payment.domain.Actor;
 import com.paystream.payment.domain.CaptureMethod;
 import com.paystream.payment.domain.Currency;
@@ -96,6 +98,23 @@ class RefundProcessTest {
     private OperationOutcomeUnknownV1 unknown() {
         return new OperationOutcomeUnknownV1(
                 pay, AcquirerOperation.REFUND, key, UnknownOutcomeReason.TIMEOUT);
+    }
+
+    private OutcomeResolvedV1 resolved(ResolvedOutcome outcome, Long amount, String decline) {
+        boolean ok = outcome == ResolvedOutcome.SUCCEEDED;
+        return new OutcomeResolvedV1(
+                pay,
+                AcquirerOperation.REFUND,
+                key,
+                outcome,
+                "2026-12-20",
+                amount,
+                ok ? "INR" : null,
+                ok ? "acq_r1" : null,
+                null,
+                null,
+                decline,
+                T0.plusSeconds(3600));
     }
 
     @Test
@@ -229,6 +248,81 @@ class RefundProcessTest {
         assertThatThrownBy(() -> process.onDue(p, r, T0.plus(OVERDUE)))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("nothing to send");
+    }
+
+    @Test
+    void theAcquirersFileEndsAPendingRefundResolvedViaReconciliation() {
+        start();
+        assertThat(
+                        process.onResolution(
+                                pay, r, resolved(ResolvedOutcome.SUCCEEDED, 40_000L, null), T0))
+                .isEqualTo(
+                        new Decision(
+                                Verdict.APPLIED,
+                                new Succeeded("acq_r1", ResolvedVia.RECONCILIATION)));
+        assertThat(
+                        process.onResolution(
+                                pay, r, resolved(ResolvedOutcome.DECLINED, null, "limit"), T0))
+                .isEqualTo(
+                        new Decision(
+                                Verdict.APPLIED, new Failed("limit", ResolvedVia.RECONCILIATION)));
+        assertThat(process.onResolution(pay, r, resolved(ResolvedOutcome.DECLINED, null, null), T0))
+                .isEqualTo(
+                        new Decision(
+                                Verdict.APPLIED,
+                                new Failed("refund_declined", ResolvedVia.RECONCILIATION)));
+        assertThat(
+                        process.onResolution(
+                                pay, r, resolved(ResolvedOutcome.NOT_PROCESSED, null, null), T0))
+                .isEqualTo(
+                        new Decision(
+                                Verdict.APPLIED,
+                                new Failed("acquirer_not_processed", ResolvedVia.RECONCILIATION)));
+    }
+
+    @Test
+    void aResolutionOfAnEndedRefundIsStaleUnlessTheBankRefundedWhatWeFailed() {
+        start();
+        p.refundFailed(r, "acquirer_not_processed", T0);
+
+        assertThat(
+                        process.onResolution(
+                                pay, r, resolved(ResolvedOutcome.SUCCEEDED, 40_000L, null), T0))
+                .isEqualTo(Decision.LATE);
+        assertThat(
+                        process.onResolution(
+                                pay, r, resolved(ResolvedOutcome.NOT_PROCESSED, null, null), T0))
+                .isEqualTo(Decision.STALE);
+    }
+
+    @Test
+    void aResolutionForAnotherRefundOrAnotherAmountIsABug() {
+        start();
+        String other = AcquirerRequestIds.of(pay, AcquirerOperation.REFUND, 2);
+        OutcomeResolvedV1 ok = resolved(ResolvedOutcome.SUCCEEDED, 40_000L, null);
+        OutcomeResolvedV1 elsewhere =
+                new OutcomeResolvedV1(
+                        pay,
+                        AcquirerOperation.REFUND,
+                        other,
+                        ok.outcome(),
+                        ok.businessDate(),
+                        ok.amount(),
+                        ok.currency(),
+                        ok.acquirerReference(),
+                        null,
+                        null,
+                        null,
+                        ok.resolvedAt());
+
+        assertThatThrownBy(() -> process.onResolution(pay, r, elsewhere, T0))
+                .isInstanceOf(SagaViolationException.class);
+        assertThatThrownBy(() ->
+                        process.onResolution(
+                                pay, r, resolved(ResolvedOutcome.SUCCEEDED, 39_999L, null), T0))
+                .isInstanceOf(SagaViolationException.class)
+                .hasMessageContaining("resolved with 39999");
+        assertThat(r.getStatus()).isEqualTo(RefundStatus.PENDING);
     }
 
     @Test
