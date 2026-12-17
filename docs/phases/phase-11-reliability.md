@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Design in review** (decisions P11-1..12, §11) |
+| **Status** | Design **approved** (P11-1..12, §11). **11a** in review (§12) |
 | **Branch** | `phase/11-reliability` (design) |
 | **Blueprint sections** | §14.1 (Resilience4j policy matrix), §14.2 (retry-storm prevention), §14.3 (graceful degradation ladder), §13.1 (pool sizing), §19.2 row 11 |
 | **Exit criteria (blueprint §19.2)** | **A fault-injection suite (Toxiproxy) passes.** |
@@ -409,8 +409,96 @@ Timeouts first (every other tool needs them) · circuit breaker states and what 
 | P11-11 | **Shutdown order**: readiness down + drain delay → HTTP graceful → schedulers → listeners → relay **releases its lease** → pools (§2.9) | rely on SIGTERM defaults (errors during deploys, 10 s publishing gap) |
 | P11-12 | **The fault suite = Testcontainers + Toxiproxy ITs tagged `fault`**, in CI, plus a runner script; E2E on Compose for the cross-service flows (§8) | a Compose-only chaos script (not in CI, slower, flakier) |
 
-### 11.1 Corrections to the blueprint (in this PR)
+### 11.1 Corrections to the blueprint (made with 11a)
 
 - §14.1: two acquirer breakers (P11-2); inquiry bulkhead 2 of the consumer threads, not semaphores 50/10 (P11-5); no in-call `/status` retries (P11-6).
 - §14.3: "Redis down → local rate limiting" is now real (it failed open since Phase 2). "Acquirer down" row: the code is `acquirer_unreachable` (the blueprint says `ACQUIRER_UNAVAILABLE`), and captures and refunds are retried, not failed.
-- `Refund` class comment and the Phase 9 doc's P9-4 note: the `<n>.<try>` suffix for never-sent retries (P11-4).
+- `Refund` class comment and the Phase 9 doc's P9-4 note: the try is part of the request number for never-sent retries (P11-4; the `<n>.<try>` form planned in §2.3 could not be used, see §12.1).
+
+---
+
+## 12. Implementation notes (PR 11a: the acquirer path)
+
+### 12.1 As built, and where it differs from the design
+
+| # | Design said | Built | Why |
+|---|---|---|---|
+| 1 | A new `libs/paystream-resilience` (§7) | **No new lib.** `AcquirerResilience` + `ResilienceProperties` live in authorization-service; the parent pom imports the Resilience4j 2.4.0 BOM | Only one service uses breakers in 11a. A one-class shared library is the kind of extra module the brief warns against. The gateway (11b) needs the reactive operator anyway, so it gets its own small class |
+| 2 | Refund retries as `<payment>:refund:<n>.<try>` (§2.3) | **`n = (try − 1) × 1000 + sequence`**: `refund:1`, then `refund:1001`, `refund:2001`. Column `refunds.request_try` (V9). **At most 999 refunds per payment** (409 `REFUND_NOT_ALLOWED` for the 1000th) | Every service checks request ids against `<payment>:<operation>:<digits>` (`AcquirerRequestIds`, since P7-2): a dot would have been a contract change in 5 services. With the try inside the number, the id keeps its shape, and every try still leads back to its refund (`n % 1000`). The cost is the 999 cap |
+| 3 | A change in reconciliation's matcher (§2.3) | **None needed**: it matches by the whole request id and only reads the operation word. Proved by `MatcherTest.aRefundSentAgainMatchesByTheTryThatWentThrough` | Follows from #2 |
+| 4 | F11-d/e as cross-service fault tests (§8) | payment-service ITs where the test plays authorization-service (`SagaSchedulerIT`, `RefundProcessingIT`), plus the unit tables. The cross-service run (bank down while captures and refunds flow) moves to the 11c E2E | They need payment-service, authorization-service, the simulator and Toxiproxy in one test. Compose (11c) is the place for that |
+| 5 | Toxiproxy "down" = connection refused | Through Docker's port mapping, a disabled proxy **accepts and then drops** the connection: the client sees a reset after connecting, so the outcome is UNKNOWN ("maybe sent"), never FAILED. The breaker counts it all the same. "Refused" (nothing listening) is covered against a closed local port (`AcquirerResilienceTest`) | That is what the network really does; the classifier must not guess "never sent" when a connection was made |
+| 6 | — | **Every authorization-service IT goes through the proxy** (`AbstractAuthorizationIT.ACQUIRER`); each test starts with the proxy healed, the status outage off and the breakers reset | A second Spring context pointed at the proxy would join the same consumer group and steal partitions from the first. With one proxy, there is one context |
+| 7 | — | A never-received capture is retried while `authorized_at + authorization-validity` is ahead; a refund for `refund-retry-for` (1 h) after it was created. Schedule `never-sent-backoff: 1s, 2s, 5s, 10s, 30s, 60s` (the last repeats), shared by both | The design's numbers, now in `paystream.saga.*` |
+| 8 | — | **Only `acquirer_unreachable` is retried.** `not_processed` (an inquiry's answer after a timeout) is not, as before | After a timeout the request *was* sent; "not found" from the bank may still be processed later, and a new try could then refund or capture twice. Tested: `notProcessedFromAnInquiryIsNotTriedAgain` / `…NotSentAgain` |
+| 9 | — | `SagaSchedulerIT`'s "broken saga" used SEND in step CAPTURE, which is now a valid retry. It now uses SEND in step AUTHORIZE (an authorize is never resent, P7-3) | It only kept failing because the capture amount was null: a test passing for the wrong reason |
+
+### 12.2 What happens now, in one picture
+
+```
+authorization-service (one consumer thread per command, 4 threads)
+  operation ──▶ [acquirer-operations breaker] ──▶ HTTP ──▶ bank
+                  open? → FAILED acquirer_unreachable, nothing sent
+                  refused? → one more try after 50–150 ms
+  inquiry ───▶ [bulkhead 2] ──▶ [acquirer-status breaker] ──▶ HTTP /status
+                  full or open? → UNKNOWN acquirer_unreachable (the saga asks again later)
+
+payment-service
+  capture/refund FAILED acquirer_unreachable
+     → same status for the merchant (CAPTURE_PENDING / refund pending)
+     → next try with a new request id after 1 s, 2 s, 5 s, 10 s, 30 s, 60 s…
+     → until the authorization expires (capture) or 1 h (refund): then failed, as before
+```
+
+### 12.3 Configuration added
+
+- authorization-service `paystream.acquirer.resilience.*`:
+  - `operations` and `status` breakers: window 20, minimum 10, failure 50 %, slow ≥ 1.5 s at 80 %, open 30 s, 5 probes;
+  - `inquiry-bulkhead: 2`;
+  - `connect-retries: 1`.
+  - The ITs use window 10, minimum 5, open 2 s and 2 probes.
+- payment-service:
+  - `paystream.saga.never-sent-backoff: 1s, 2s, 5s, 10s, 30s, 60s`;
+  - `paystream.saga.refund-retry-for: 1h`.
+- Metrics:
+  - `resilience4j_circuitbreaker_*{name=acquirer-operations|acquirer-status}`;
+  - `resilience4j_bulkhead_*{name=acquirer-inquiries}`;
+  - `paystream.acquirer.calls{outcome=short_circuited|bulkhead_full|…}`;
+  - `paystream.acquirer.connect_retries`;
+  - `paystream.saga.capture_retries`;
+  - `paystream.refunds.retries`.
+
+### 12.4 Tests
+
+| Fault suite row | Test | Kind |
+|---|---|---|
+| F11-a bank slower than the read timeout | `AcquirerFaultIT.aSlowBankIsUnknownAndIsNeverPostedTwice` | Toxiproxy latency 1.5 s, real simulator |
+| F11-b bank down → breaker → probes → closed | `AcquirerFaultIT.aBankThatIsDownOpensTheBreakerThenProbesCloseItWhenItIsBack` (the short-circuited authorization reaches the bank **0** times, in < 1 s) | Toxiproxy down/heal |
+| F11-c status API broken, payments fine | `AcquirerFaultIT.aBrokenStatusApiOpensOnlyTheStatusBreaker` | simulator status outage |
+| F11-c bulkhead | `AcquirerResilienceTest.theInquiryBulkheadKeepsThreadsForOperations` (2 hang, the 3rd answers in < 100 ms, an authorization still goes through) | real sockets |
+| F11-d capture never received | `SagaSchedulerIT.aCaptureTheBankNeverReceivedIsSentAgainAsCaptureTwo`, `PaymentSagaTest.NeverReceivedCapture` (6) | IT (MySQL), unit |
+| F11-e refund never received | `RefundProcessingIT.aRefundTheBankNeverReceivedIsSentAgainAsANewTry`, `RefundProcessTest` (+7), `MatcherTest` (+1) | IT (MySQL), unit |
+| P11-3 what counts | `AcquirerResilienceTest`: declines and 4xx never open it; 429, 5xx, slow do; open → probes → closed; a failed probe reopens; connect retry for operations only, never after an open breaker | real sockets |
+
+`AcquirerFaultIT` is tagged `fault`. 11c's runner script will run the tagged tests on their own.
+
+**Evidence (11a):**
+- **Full build:** 1,529 tests (+30), all green.
+- **Fault ITs:** `AcquirerFaultIT` 3/3, in about 36 s.
+- **Mutation checks: 10 of 10 caught.**
+
+| Mutation | Caught by |
+|---|---|
+| UNKNOWN not counted as a failure | `aBrokenStatusApiDoesNotStopAuthorizations`, `aFailedProbeOpensItAgain` |
+| 429 not counted | `isFailureTable` |
+| no inquiry bulkhead | `theInquiryBulkheadKeepsThreadsForOperations` |
+| one shared breaker | `aBrokenStatusApiDoesNotStopAuthorizations` |
+| connect retry after an open breaker | `anOpenBreakerIsNotRetried` |
+| `not_processed` retried too | `aTechnicalFailureIsAFailureInPaystreamWords` |
+| capture retried past the authorization's expiry | `whenTheAuthorizationWouldExpireItIsCancelledAsBefore` |
+| a try's id not leading back to its refund | `everyTrysRequestIdLeadsBackToItsRefund` |
+| an earlier try's reply applied | `anEarlierTrysReplyIsStaleUnlessItSaysMoneyMoved` |
+| refund retried forever | `afterRefundRetryForItFailsAsBefore` |
+
+**Sandbox note** (nothing committed): this build environment can't download from ghcr's blob host, so the Toxiproxy image was rebuilt locally from the official v2.12.0 release binary, under the same name and tag. CI and laptops pull `ghcr.io/shopify/toxiproxy:2.12.0` normally.
+
