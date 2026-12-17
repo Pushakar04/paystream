@@ -36,13 +36,16 @@ public class LoadShedder {
     /**
      * The first unpublished row in publish order. {@code ORDER BY id LIMIT 1} rather than {@code
      * MIN(created_at)}: the index is {@code (published_at, id)}, so this reads one index entry
-     * instead of every pending row (a backlog is exactly when there are many). LoadShedderIT checks
-     * the plan.
+     * instead of every pending row (a backlog is exactly when there are many).
+     *
+     * <p>{@code FORCE INDEX}: left to itself, MySQL sometimes walks the primary key instead (it did
+     * in CI), stopping at the first pending row. With 7 days of published rows kept, that first
+     * pending row can be millions of rows in. LoadShedderIT checks the plan.
      */
     static final String OLDEST_PENDING_AGE_MICROS =
             """
             SELECT TIMESTAMPDIFF(MICROSECOND, created_at, NOW(6))
-              FROM outbox_events
+              FROM outbox_events FORCE INDEX (idx_outbox_pending)
              WHERE published_at IS NULL
              ORDER BY id
              LIMIT 1
