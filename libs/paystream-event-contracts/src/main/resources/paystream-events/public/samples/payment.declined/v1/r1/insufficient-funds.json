@@ -1,0 +1,18 @@
+{
+  "id": "evt_01JG7A00000000000000000011",
+  "object": "event",
+  "type": "payment.declined",
+  "created": "2026-12-14T10:15:32.400Z",
+  "livemode": false,
+  "data": {
+    "object": {
+      "id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R",
+      "object": "payment",
+      "status": "DECLINED",
+      "amount": 125000,
+      "currency": "INR",
+      "failure_code": "insufficient_funds"
+    },
+    "object_version": 2
+  }
+}

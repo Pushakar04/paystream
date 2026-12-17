@@ -26,6 +26,18 @@ import java.util.regex.Pattern;
  * A revision is a compatible change inside one version (only optional fields added). The highest
  * revision is the current one; older ones stay forever so the compatibility tests can check new
  * code against them.
+ *
+ * <p>Phase 10 adds the <b>public</b> webhook contract under {@code public/} (phase-10 §2.3): the
+ * bodies merchants receive, a different shape from the internal events. Same layout and the same
+ * lock:
+ *
+ * <pre>
+ * public/schemas/&lt;public_type&gt;/v&lt;version&gt;/r&lt;revision&gt;.json
+ * public/samples/&lt;public_type&gt;/v&lt;version&gt;/r&lt;revision&gt;/&lt;scenario&gt;.json
+ * </pre>
+ *
+ * Each public sample has the scenario name of the internal sample it was derived from, so a
+ * consumer can check its mapper against both.
  */
 public final class ContractFiles {
 
@@ -37,6 +49,11 @@ public final class ContractFiles {
             Pattern.compile("^schemas/([a-z_.]+)/v(\\d+)/r(\\d+)\\.json$");
     private static final Pattern SAMPLE =
             Pattern.compile("^samples/([a-z_.]+)/v(\\d+)/r(\\d+)/([a-z0-9-]+)\\.json$");
+
+    private static final Pattern PUBLIC_SCHEMA =
+            Pattern.compile("^public/schemas/([a-z_.]+)/v(\\d+)/r(\\d+)\\.json$");
+    private static final Pattern PUBLIC_SAMPLE =
+            Pattern.compile("^public/samples/([a-z_.]+)/v(\\d+)/r(\\d+)/([a-z0-9-]+)\\.json$");
 
     private ContractFiles() {}
 
@@ -75,9 +92,18 @@ public final class ContractFiles {
     }
 
     public static List<SchemaFile> schemas() {
+        return schemas(SCHEMA);
+    }
+
+    /** The public webhook schemas (Phase 10); {@code name} is the public event type. */
+    public static List<SchemaFile> publicSchemas() {
+        return schemas(PUBLIC_SCHEMA);
+    }
+
+    private static List<SchemaFile> schemas(Pattern pattern) {
         List<SchemaFile> out = new ArrayList<>();
         for (LockEntry e : lock()) {
-            Matcher m = SCHEMA.matcher(e.path());
+            Matcher m = pattern.matcher(e.path());
             if (m.matches()) {
                 out.add(
                         new SchemaFile(
@@ -91,9 +117,18 @@ public final class ContractFiles {
     }
 
     public static List<Sample> samples() {
+        return samples(SAMPLE);
+    }
+
+    /** The public webhook samples (Phase 10): complete bodies as a merchant receives them. */
+    public static List<Sample> publicSamples() {
+        return samples(PUBLIC_SAMPLE);
+    }
+
+    private static List<Sample> samples(Pattern pattern) {
         List<Sample> out = new ArrayList<>();
         for (LockEntry e : lock()) {
-            Matcher m = SAMPLE.matcher(e.path());
+            Matcher m = pattern.matcher(e.path());
             if (m.matches()) {
                 out.add(
                         new Sample(
@@ -109,7 +144,10 @@ public final class ContractFiles {
 
     /** True for paths that follow the layout above (the lock test rejects anything else). */
     public static boolean isContractPath(String path) {
-        return SCHEMA.matcher(path).matches() || SAMPLE.matcher(path).matches();
+        return SCHEMA.matcher(path).matches()
+                || SAMPLE.matcher(path).matches()
+                || PUBLIC_SCHEMA.matcher(path).matches()
+                || PUBLIC_SAMPLE.matcher(path).matches();
     }
 
     public static byte[] read(String path) {

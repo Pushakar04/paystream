@@ -1,0 +1,24 @@
+{
+  "id": "evt_01JG7A00000000000000000010",
+  "object": "event",
+  "type": "payment.authorized",
+  "created": "2026-12-14T10:15:32.440Z",
+  "livemode": false,
+  "data": {
+    "object": {
+      "id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R",
+      "object": "payment",
+      "status": "AUTHORIZED",
+      "amount": 125000,
+      "currency": "INR",
+      "amount_authorized": 125000,
+      "capture_method": "AUTOMATIC",
+      "payment_method": {
+        "brand": "visa",
+        "last4": "4242"
+      },
+      "authorized_at": "2026-12-14T10:15:32.440Z"
+    },
+    "object_version": 2
+  }
+}
