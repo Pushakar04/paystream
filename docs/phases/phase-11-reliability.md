@@ -637,3 +637,22 @@ The same masking reached the HTTP side: a failed rollback after a transient erro
 | F11-n DB reset | `LedgerFaultIT`: reset mid-transaction → retried, one journal entry, nothing dead-lettered, the reset really happened ("marked as broken") | Toxiproxy `reset_peer` |
 | P11-11 drain rules | `ShutdownDrainTest` (4): highest phase; the callback comes after the delay and the caller isn't blocked; 0 = no pause; a negative delay fails at startup | unit |
 | F11-n classification | `TemporaryFailuresTest` (9); an `ErrorHandlerTest` in each of the five consumers: a bad record is dead-lettered once, database trouble including the rollback-failed shape is retried without limit | unit |
+
+The fault runner covers the rows that need a broken dependency: F11-a..c (`AcquirerFaultIT`), F11-f, g, j (`PaymentFaultIT`), F11-h, i, k (`GatewayFaultIT`), F11-l, m, n. F11-d/e (a blip during capture or refund) are the never-sent retries of 11a, tested in the ordinary ITs (`SagaSchedulerIT`, `RefundProcessingIT`), and in part 1 of the E2E.
+
+**Evidence (11c):**
+- **Full build:** 1,576 tests (+17), all green.
+- **Fault suite** (`scripts/fault/phase-11.sh`): 13 tests in 6 classes, all green: `AcquirerFaultIT` 3, `PaymentFaultIT` 4, `GatewayFaultIT` 3, `LedgerFaultIT` 1, `ShutdownDrainIT` 1, `OutboxRuntimeIT` 1.
+- **E2E** `scripts/e2e/phase-11.sh`: written; **not run here** (this build environment has no Compose stack). Run it on a laptop before tagging phase-11.
+- **Mutation checks: 8 of 8 caught.**
+
+| Mutation | Caught by |
+|---|---|
+| a failed rollback is not unmasked | `TemporaryFailuresTest.aFailedRollbackIsJudgedByTheFailureItReplaced` |
+| SQLState class 08 ignored | `TemporaryFailuresTest.driverConnectionErrorsCountByTheirSqlState` |
+| the ledger consumer retries everything (a bad record blocks the partition) | ledger `ErrorHandlerTest.badEventsGoToTheDeadLetterTopicOnTheirSamePartition` |
+| the saga consumer retries nothing (F11-n again) | payment `ErrorHandlerTest.databaseTroubleIsRetriedEvenWhenTheRollbackFailsToo` |
+| the drain reports done at once | `ShutdownDrainTest.theCallbackComesOnlyAfterTheDelayAndDoesNotBlockTheCaller` |
+| the drain stops last instead of first | `ShutdownDrainIT` |
+| `drain-delay` ignored | `ShutdownDrainIT` |
+| the relay keeps its lease on stop | `OutboxRuntimeIT.oneLeaderRelaysAndTheOtherTakesOverWhenItStops` |
