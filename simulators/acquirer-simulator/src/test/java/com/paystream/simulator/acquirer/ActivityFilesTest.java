@@ -80,13 +80,38 @@ class ActivityFilesTest {
     @Test
     void closeBeforeSealsOnlyPastDays() {
         ActivityFiles files = new ActivityFiles(dir);
+        assertThat(files.closeBefore(D)).isEmpty(); // nothing ever happened: nothing to seal
         files.append(record("a", "SUCCEEDED", 1L, T));
         files.append(record("b", "SUCCEEDED", 2L, T.plusSeconds(86_400)));
 
         assertThat(files.closeBefore(D.plusDays(1)))
-                .extracting(p -> p.getFileName().toString())
-                .containsExactly("activity-2026-12-20.csv");
+                .map(p -> p.getFileName().toString())
+                .contains("activity-2026-12-20.csv");
         assertThat(dir.resolve("activity-2026-12-21.csv.part")).exists();
+        assertThat(files.closeBefore(D.plusDays(1))).isEmpty();
+    }
+
+    /** A quiet day still gets its file: reconciliation waits for every date (phase-09 §2.10). */
+    @Test
+    void daysWithoutActivityAreSealedEmptyNotSkipped() throws Exception {
+        ActivityFiles files = new ActivityFiles(dir);
+        files.append(record("a", "SUCCEEDED", 1L, T));
+        files.close(D);
+
+        files.closeBefore(D.plusDays(4)); // three quiet days
+
+        for (int i = 1; i <= 3; i++) {
+            assertThat(Files.readAllLines(dir.resolve("activity-" + D.plusDays(i) + ".csv")))
+                    .containsExactly(ActivityFiles.HEADER, "TRAILER,0,0");
+        }
+        assertThat(files.lastClosed()).contains(D.plusDays(3));
+
+        files.append(record("b", "SUCCEEDED", 5L, T.plusSeconds(6 * 86_400)));
+        files.close(D.plusDays(6)); // closing a later day seals the one before it first
+        assertThat(dir.resolve("activity-" + D.plusDays(4) + ".csv")).exists();
+        assertThat(dir.resolve("activity-" + D.plusDays(5) + ".csv")).exists();
+        assertThat(Files.readAllLines(dir.resolve("activity-" + D.plusDays(6) + ".csv")).getLast())
+                .isEqualTo("TRAILER,1,5");
     }
 
     /** A restart reads open and closed days back, and continues the open day's totals. */

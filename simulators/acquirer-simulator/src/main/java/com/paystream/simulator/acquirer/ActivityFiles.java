@@ -124,7 +124,7 @@ public final class ActivityFiles {
     private final Path dir;
 
     /** Open days: business date → record count and amount sum so far. */
-    private final Map<LocalDate, long[]> open = new TreeMap<>();
+    private final TreeMap<LocalDate, long[]> open = new TreeMap<>();
 
     private LocalDate lastClosed;
 
@@ -177,7 +177,9 @@ public final class ActivityFiles {
     /**
      * Seals the file of {@code date}: trailer, then the atomic rename. Closing a day with no
      * activity writes an empty file (header and {@code TRAILER,0,0}): "nothing happened" is a fact
-     * reconciliation needs too. Closing a closed day does nothing.
+     * reconciliation needs too. Days are sealed in order and none is skipped: days between the last
+     * closed one and {@code date} are sealed first (a bank sends a file every business day, and
+     * reconciliation waits for a missing one, phase-09 §2.10). Closing a closed day does nothing.
      *
      * @return the closed file
      */
@@ -190,6 +192,18 @@ public final class ActivityFiles {
             throw new IllegalStateException(
                     "days close in order: " + date + " is before " + lastClosed);
         }
+        LocalDate first =
+                lastClosed != null
+                        ? lastClosed.plusDays(1)
+                        : open.isEmpty() ? date : open.firstKey();
+        for (LocalDate d = first; d.isBefore(date); d = d.plusDays(1)) {
+            seal(d);
+        }
+        return seal(date);
+    }
+
+    private Path seal(LocalDate date) {
+        Path closed = dir.resolve(name(date));
         Path part = dir.resolve(name(date) + ".part");
         long[] totals = open.getOrDefault(date, new long[2]);
         try {
@@ -211,15 +225,20 @@ public final class ActivityFiles {
         return closed;
     }
 
-    /** Closes every open day before {@code today} (the day-close schedule). */
-    public synchronized List<Path> closeBefore(LocalDate today) {
-        List<Path> closed = new ArrayList<>();
-        for (LocalDate d : List.copyOf(open.keySet())) {
-            if (d.isBefore(today)) {
-                closed.add(close(d));
-            }
-        }
-        return closed;
+    /**
+     * The day-close schedule: seals every day before {@code today} that isn't sealed yet, empty
+     * ones included. Before the first operation ever there is nothing to seal.
+     *
+     * @return the newest file sealed, if any
+     */
+    public synchronized Optional<Path> closeBefore(LocalDate today) {
+        LocalDate yesterday = today.minusDays(1);
+        boolean started = lastClosed != null || !open.isEmpty();
+        boolean due =
+                lastClosed != null
+                        ? lastClosed.isBefore(yesterday)
+                        : !open.isEmpty() && open.firstKey().isBefore(today);
+        return started && due ? Optional.of(close(yesterday)) : Optional.empty();
     }
 
     /** Every record ever filed, oldest day first, each day in file order (for the restart). */

@@ -68,7 +68,8 @@ class LedgerConfig {
             }
             try {
                 files.closeBefore(LocalDate.now(clock.withZone(ZoneOffset.UTC)))
-                        .forEach(p -> log.info("Closed activity file {}", p.getFileName()));
+                        .ifPresent(
+                                p -> log.info("Closed activity files up to {}", p.getFileName()));
             } catch (RuntimeException e) {
                 log.warn("Day close failed; retried next check", e);
             }
