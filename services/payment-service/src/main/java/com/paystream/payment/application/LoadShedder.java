@@ -33,6 +33,21 @@ public class LoadShedder {
 
     private static final Logger log = LoggerFactory.getLogger(LoadShedder.class);
 
+    /**
+     * The first unpublished row in publish order. {@code ORDER BY id LIMIT 1} rather than {@code
+     * MIN(created_at)}: the index is {@code (published_at, id)}, so this reads one index entry
+     * instead of every pending row (a backlog is exactly when there are many). LoadShedderIT checks
+     * the plan.
+     */
+    static final String OLDEST_PENDING_AGE_MICROS =
+            """
+            SELECT TIMESTAMPDIFF(MICROSECOND, created_at, NOW(6))
+              FROM outbox_events
+             WHERE published_at IS NULL
+             ORDER BY id
+             LIMIT 1
+            """;
+
     private final JdbcTemplate jdbc;
     private final SheddingProperties properties;
     private final MeterRegistry meters;
@@ -62,16 +77,7 @@ public class LoadShedder {
             return;
         }
         try {
-            List<Long> ageMicros =
-                    jdbc.queryForList(
-                            """
-                            SELECT TIMESTAMPDIFF(MICROSECOND, created_at, NOW(6))
-                              FROM outbox_events
-                             WHERE published_at IS NULL
-                             ORDER BY id
-                             LIMIT 1
-                            """,
-                            Long.class);
+            List<Long> ageMicros = jdbc.queryForList(OLDEST_PENDING_AGE_MICROS, Long.class);
             boolean was = shedding();
             outboxAgeSeconds = ageMicros.isEmpty() ? 0 : Math.max(0, ageMicros.get(0)) / 1e6;
             boolean now = shedding();

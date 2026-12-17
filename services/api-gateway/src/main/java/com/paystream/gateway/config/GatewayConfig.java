@@ -5,8 +5,10 @@ import com.paystream.gateway.auth.AuthenticationFilter;
 import com.paystream.gateway.auth.PassportFilter;
 import com.paystream.gateway.auth.PassportMinter;
 import com.paystream.gateway.auth.UserTokenAuthenticator;
+import com.paystream.gateway.ratelimit.LocalTokenBuckets;
 import com.paystream.gateway.ratelimit.RateLimitFilter;
 import com.paystream.gateway.ratelimit.TokenBucketRateLimiter;
+import com.paystream.gateway.resilience.BackendBreakerFilter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import org.springframework.beans.factory.ObjectProvider;
@@ -21,7 +23,7 @@ import org.springframework.web.reactive.function.server.ServerResponse;
 
 /**
  * Wires the gateway pipeline. Filter order: authenticate (-300), rate limit (-200), passport
- * (-100).
+ * (-100), backend breaker (-50), then Spring Cloud Gateway's routing.
  */
 @Configuration(proxyBeanMethods = false)
 public class GatewayConfig {
@@ -72,7 +74,13 @@ public class GatewayConfig {
     @Bean
     RateLimitFilter rateLimitFilter(
             TokenBucketRateLimiter limiter, GatewayProperties properties, MeterRegistry meters) {
-        return new RateLimitFilter(limiter, properties, meters);
+        return new RateLimitFilter(
+                limiter, new LocalTokenBuckets(properties.instances()), properties, meters);
+    }
+
+    @Bean
+    BackendBreakerFilter backendBreakerFilter(GatewayProperties properties, MeterRegistry meters) {
+        return new BackendBreakerFilter(properties.breaker(), meters);
     }
 
     @Bean

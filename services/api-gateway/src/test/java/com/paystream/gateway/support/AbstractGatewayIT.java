@@ -5,6 +5,7 @@ import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.ECDSASigner;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import com.paystream.gateway.resilience.BackendBreakerFilter;
 import com.paystream.test.containers.RedisContainerConfig;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -48,10 +49,12 @@ public abstract class AbstractGatewayIT {
 
     @LocalServerPort protected int port;
     @Autowired protected StringRedisTemplate redis;
+    @Autowired protected BackendBreakerFilter breakers;
 
     @BeforeEach
     void resetState() {
         STUB.reset();
+        breakers.reset(); // a test's 5xx must not leave a breaker open for the next one
         var keys = redis.keys("rl:*"); // rate-limit buckets: every test starts with full buckets
         if (keys != null && !keys.isEmpty()) {
             redis.delete(keys);

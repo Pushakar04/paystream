@@ -102,6 +102,16 @@ paystream:
       retry-initial: 200ms
       retry-max: 5s
       redis-timeout: 1s
+    # Phase 11 (P11-9): one breaker per backend route. Open → 503 + Retry-After (= open-for) at
+    # once, instead of every request waiting for a connect or response timeout.
+    breaker:
+      window: 20
+      minimum-calls: 10
+      failure-rate: 50          # percent
+      open-for: 5s
+      half-open-calls: 3
+    # P11-10: when Redis is down each instance limits on its own, with 1/instances of each policy.
+    instances: ${GATEWAY_INSTANCES:1}
     rate-limits:                # token buckets: capacity = burst, refill = sustained rate
       auth-ip:
         capacity: 10

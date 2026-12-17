@@ -21,9 +21,10 @@ import reactor.core.publisher.Mono;
  * Step 5: one token per request from the caller's bucket (policy named in the route metadata). Runs
  * after authentication because the bucket belongs to the caller (IP, user or merchant).
  *
- * <p><b>Fails open</b>: if Redis is down, requests are allowed and counted in {@code
- * paystream_ratelimit_fail_open_total}. Losing abuse protection for a few minutes is better than
- * refusing every payment because a protective component is broken.
+ * <p><b>Redis down</b> (Phase 11, P11-10): the bucket moves to this instance's memory ({@link
+ * LocalTokenBuckets}, 1/instances of the policy) and each such decision is counted in {@code
+ * paystream.ratelimit.fallback}. Until Phase 11 the filter failed open; but "no limit" during an
+ * incident lets one client flood payment-service exactly when it is weakest.
  */
 public class RateLimitFilter implements GlobalFilter, Ordered {
 
@@ -31,12 +32,17 @@ public class RateLimitFilter implements GlobalFilter, Ordered {
     private static final Logger log = LoggerFactory.getLogger(RateLimitFilter.class);
 
     private final TokenBucketRateLimiter limiter;
+    private final LocalTokenBuckets fallback;
     private final GatewayProperties properties;
     private final MeterRegistry meters;
 
     public RateLimitFilter(
-            TokenBucketRateLimiter limiter, GatewayProperties properties, MeterRegistry meters) {
+            TokenBucketRateLimiter limiter,
+            LocalTokenBuckets fallback,
+            GatewayProperties properties,
+            MeterRegistry meters) {
         this.limiter = limiter;
+        this.fallback = fallback;
         this.properties = properties;
         this.meters = meters;
     }
@@ -59,9 +65,11 @@ public class RateLimitFilter implements GlobalFilter, Ordered {
         }
         return limiter.tryConsume(policyName, policy, identity.rateLimitKey())
                 .onErrorResume(e -> {
-                    log.warn("Rate limiter unavailable, failing open: {}", e.toString());
-                    meters.counter("paystream.ratelimit.fail.open").increment();
-                    return Mono.just(new TokenBucketRateLimiter.Decision(true, -1, 0));
+                    log.warn("Rate limiter unavailable, limiting locally: {}", e.toString());
+                    meters.counter("paystream.ratelimit.fallback", "policy", policyName)
+                            .increment();
+                    return Mono.just(
+                            fallback.tryConsume(policyName, policy, identity.rateLimitKey()));
                 })
                 .flatMap(decision -> {
                     if (decision.allowed()) {
