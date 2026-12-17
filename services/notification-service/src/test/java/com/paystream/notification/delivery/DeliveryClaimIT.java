@@ -69,19 +69,20 @@ class DeliveryClaimIT extends AbstractDeliveryIT {
         Claimed lost = claimed.getFirst();
 
         clock.advance(Duration.ofSeconds(29));
-        assertThat(deliverDue()).as("the lease still holds").isZero();
+        assertThat(scheduler.claim(clock.instant())).as("the lease still holds").isEmpty();
         clock.advance(Duration.ofSeconds(2));
-        assertThat(deliverDue()).isEqualTo(1);
+        List<Claimed> again = scheduler.claim(clock.instant()); // attempt 2, still in flight
+        assertThat(again).singleElement().satisfies(c -> assertThat(c.attempt()).isEqualTo(2));
+        assertThat(attempts(lost.deliveryId()))
+                .singleElement()
+                .satisfies(a -> {
+                    assertThat(a.attempt()).isEqualTo(1);
+                    assertThat(a.errorKind()).isEqualTo("lease_expired");
+                    assertThat(a.startedAt()).isEqualTo(t0);
+                });
 
-        assertThat(STUB.received("/lost")).hasSize(1);
-        Delivery d = only(event);
-        assertThat(d.status()).isEqualTo("SUCCEEDED");
-        assertThat(d.attempts()).isEqualTo(2);
-        List<Attempt> attempts = attempts(d.id());
-        assertThat(attempts).extracting(Attempt::errorKind).containsExactly("lease_expired", null);
-        assertThat(attempts.getFirst().startedAt()).isEqualTo(t0);
-
-        // the crashed worker wakes up: its result and its job are both refused
+        // The crashed worker wakes up while attempt 2 is in flight: its result is refused (the
+        // row is IN_FLIGHT, but for attempt 2) and its job is gone.
         Instant now = clock.instant();
         assertThat(
                         store.record(
@@ -97,8 +98,19 @@ class DeliveryClaimIT extends AbstractDeliveryIT {
                                         now)))
                 .isFalse();
         worker.deliver(lost);
+        assertThat(STUB.received("/lost")).isEmpty();
+        Delivery inFlight = only(event);
+        assertThat(inFlight.status()).isEqualTo("IN_FLIGHT");
+        assertThat(inFlight.attempts()).isEqualTo(2);
+
+        // attempt 2's own worker finishes normally
+        worker.deliver(again.getFirst());
         assertThat(STUB.received("/lost")).hasSize(1);
-        assertThat(only(event).status()).isEqualTo("SUCCEEDED");
+        Delivery d = only(event);
+        assertThat(d.status()).isEqualTo("SUCCEEDED");
+        assertThat(attempts(d.id()))
+                .extracting(Attempt::errorKind)
+                .containsExactly("lease_expired", null);
     }
 
     @Test
