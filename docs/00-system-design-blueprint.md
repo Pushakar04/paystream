@@ -1296,14 +1296,14 @@ sequenceDiagram
     S->>NDB: claim due deliveries FOR UPDATE SKIP LOCKED
     S->>M: POST body, Paystream-Signature t=...,v1=..., Paystream-Event-Id evt_1 (timeout 10s)
     M-->>S: 503
-    S->>NDB: attempt 1 failed, next = now + 30s x 2^n + jitter
-    Note over S,M: schedule 30s, 1m, 2m, 5m, 15m, 1h, 3h, 6h, 12h, 24h (about 72h total)
+    S->>NDB: attempt 1 failed, next = now + table[n] ± 10% jitter
+    Note over S,M: retry table 30s, 2m, 10m, 30m, 1h, 3h, 6h, 12h, 24h, 24h (11 attempts, about 71h)
     S->>M: POST (attempt 2, same event id, fresh timestamp and signature)
     M-->>S: 200
     S->>NDB: SUCCEEDED
     Note over M: merchant dedupes by Paystream-Event-Id and rejects timestamps older than 5 min
 ```
-After the final attempt the delivery is `DEAD` (the DB status is the DLQ for webhooks) and is visible in the delivery log with manual redelivery. An endpoint failing continuously for 72 h is **auto-disabled**, with an email/notice in a real system. Per-endpoint circuit breaking keeps one dead endpoint from consuming the worker pool (bulkhead per endpoint host).
+*(Corrected in Phase 10, P10-6: the first version listed 30s, 1m, 2m, 5m, 15m, 1h, 3h, 6h, 12h, 24h as "about 72 h", which sums to 46 h, next to a 30s × 2^n formula that gives different values.)* After the final attempt the delivery is `DEAD` (the DB status is the DLQ for webhooks) and is visible in the delivery log with manual redelivery. An endpoint failing continuously for 72 h is **auto-disabled**, with an email/notice in a real system. Per-endpoint circuit breaking keeps one dead endpoint from consuming the worker pool (bulkhead per endpoint host).
 
 ### 12.7 Remaining scenarios (summarized; full diagrams in Phase 6–11 docs)
 

@@ -217,7 +217,7 @@ t5  the same event redelivered → inbox says "seen" → nothing
 
 ## 12. A negative balance is information, not an error
 
-**Paystream example.** The refund entry debits `merchant_payable` and **doesn't return the 2 % fee** (P9-6). A merchant who was paid out (Phase 10) and then refunds can see their payable go **below zero**. The ledger allows it: the merchant owes us.
+**Paystream example.** The refund entry debits `merchant_payable` and **doesn't return the 2 % fee** (P9-6). A merchant whose balance was already paid out (payouts are outside this roadmap, phase-08 §2.9) and who then refunds sees their payable go **below zero**. The ledger allows it: the merchant owes us.
 
 **In simple words.** An overdrawn account isn't a broken bank. It's a fact: someone owes money.
 
