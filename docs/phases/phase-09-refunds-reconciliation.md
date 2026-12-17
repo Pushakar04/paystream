@@ -710,3 +710,58 @@ t3  rescan, nothing changed                → same row, last_seen_run moves, no
 - **One instance runs at a time** (the lock row); a second instance waits, it doesn't share the work.
 - The files directory is a local path: in AWS the bank's files would land in an object store (S3) with the same ingest-once rules (Phase 15).
 - The operator endpoint has no authentication beyond the private management port (P9-12; Phase 13).
+
+---
+
+## 15. Implementation notes (PR 9d: UNKNOWN resolved from the file, E2E, learning doc)
+
+### 15.1 What was built
+
+| Part | Where | Notes |
+|---|---|---|
+| Contract | `reconciliation.outcome_resolved` v1 (`OutcomeResolvedV1`, open `ResolvedOutcome`), same topic | Correlated by `acquirer_request_id`; carries the file's details: amount and currency (a success that moves money), acquirer reference (any success), authorization code and card (an authorize success), decline code (DECLINED). Validated per operation; `schemas.lock` +3 |
+| Recon schema | `V3__file_details.sql` | `file_records` keeps authorization code, card brand and last 4, decline code (the file always had them, §14.2 item 1) |
+| Recon announce | `ReconciliationRun.announceResolutions`, `RunStore.pendingResolutions`, `ResolutionEvents` | After the run's resolutions are stored, each one not yet announced goes to the outbox in the same transaction and gets `emitted_at`. One whose payment reconciliation never saw is logged and stays pending; one the file can't describe (`IllegalArgumentException` from the contract) is counted (`paystream.recon.resolutions.unannounceable`) and stays pending. Neither fails the run |
+| Late approval | `Matcher` | The bank approved an authorize we called DECLINED/FAILED → MISSING_AT_US **and** a SUCCEEDED resolution (once, F9-j): payment-service voids the hold |
+| Consumer | payment-service `resolution/ResolutionListener`, `ResolutionConfig` | Group `payment-service-resolutions` (own offsets, inbox key and DLT `paystream.reconciliation.events.v1.payment-service-resolutions.dlt`, provisioned like the replies DLT); same failure policy as the reply consumer (`SagaConfig.errorHandler`, now shared). `discrepancy_detected` and unknown types are skipped and counted (`paystream.resolutions.skipped{type}`); an `outcome_resolved` of an unknown version is dead-lettered |
+| Saga | `Resolutions.answer`, `PaymentSaga.onResolution`, `SagaService.onResolution` | The resolution is said as the reply the saga already understands (approved / declined / capture succeeded or failed / void succeeded / operation failed NOT_PROCESSED) and goes through the same decision code. Applied only while the saga is RUNNING or STUCK on that operation **and** waits for that request id; otherwise stale. Late approval for a DECLINED payment → void, as for a late reply |
+| Refunds | `RefundProcess.onResolution`, `RefundProcessor.onResolution` | PENDING refund: SUCCEEDED (amount and currency must match, else dead-lettered) / DECLINED / NOT_PROCESSED end it with `resolved_via = RECONCILIATION`; a success for a FAILED refund is LATE (discrepancy counter); else stale |
+| E2E | `scripts/e2e/phase-09.sh`, `make e2e` (`make e2e-08` keeps Phase 8's) | Below |
+| Learning doc | `docs/learning/phase-09-concepts.md` | The topics of §10, plus "an answer nobody asked for" (9d) |
+
+The exit criterion, as the E2E shows it:
+
+```
+t0   status outage on; pay tok_timeout_then_success → the bank approves, the answer is lost
+t1   4 inquiries 1 s apart → 503 → saga STUCK INQUIRE, payment OUTCOME_UNKNOWN
+t2   POST /_sim/files/close → activity-<day>.csv
+t3   reconciliation (polls every 2 s): ingest, match → resolution SUCCEEDED → outcome_resolved
+t4   payment-service: STUCK saga waits for pay_S:authorize:1 → AUTHORIZED → capture → CAPTURED
+     (1-2 s after the close in two laptop runs: one observation, not a benchmark)
+```
+
+### 15.2 Changes from the design (and why)
+
+1. **No `Via.RECONCILIATION` on the wire (changes §2.11, the `Via` row of the contracts table and P9-13's wording).** The saga's replies carry `Via` (REQUEST / INQUIRY); adding a value means a new revision of 7 released reply schemas for a value only payment-service would see. Instead the resolution is translated in memory into the reply the saga already handles, with `Via.INQUIRY` (an answer about an operation we had to ask about, which is what it is), and is never written to Kafka in that form. The history keeps the truth: the transition's `causation_event_id` is the `outcome_resolved` event, and refunds record `resolved_via = RECONCILIATION` on their own row.
+2. **Correlated by request id, not causation (new).** A reply answers a command (`causation_id` = the command's event id). A resolution answers no command, so the guard is "the process waits for this operation" (`saga.operation_key` / the refund's request id) plus RUNNING or STUCK. This is what makes an old resolution harmless: a saga that moved on (or a second run's announcement after the first was applied) sees it as stale.
+3. **A separate consumer group (new).** Sharing `payment-service-saga` would put resolutions behind replies on another topic's offsets and into the same inbox key space. With its own group the lag of each is visible separately, and a poison resolution dead-letters to its own topic without touching replies.
+4. **The resolution carries the file's details (extends §2.11).** An authorization resolved from the file must leave the payment as complete as a live approval (card brand and last 4, authorization code, reference), so `file_records` keeps them (V3) and the event carries them. In the E2E the STUCK payment shows `visa 4242` after resolution.
+5. **The E2E shares the simulator's files directory with `make run-recon` (operational note).** Reconciliation ingests a business date once (P9-9), so a fresh directory per run would offer it different files for dates it already has. Each run closes the open day; operations after a close go to the next day, so the simulator's calendar moves ahead of the wall clock by a day or two per run. Shown in a second consecutive run (open day 2026-12-19 on 2026-12-17). `rm -r var/acquirer-files` + `make reset` start over.
+6. **Found while testing: refund `NOT_PROCESSED` was not refused by the saga's translation.** `Resolutions.answer` turned any NOT_PROCESSED into a saga reply before looking at the operation, so a misrouted refund resolution would have reached the saga (where the request-id guard would then have called it stale). `ResolutionsTest` caught it; the operation is now checked first.
+
+### 15.3 Evidence
+
+- Contracts: `ReconciliationContractsTest` +3 (a success carries its details, the request id must match the operation, an unknown outcome reads UNKNOWN); contracts module 506 tests.
+- reconciliation-service: `ActivityFileParserTest` reads the new columns; `MatcherTest.theBankSucceededAndWeDidNotKnow` asserts the late-approval resolution (once); `ReconciliationIT` asserts two `outcome_resolved` events with their details (approval with amount, code, card; capture NOT_PROCESSED without amount), `emitted_at` set, and `announced` in the run summary.
+- payment-service unit: `PaymentSagaTest.Resolution` (7: STUCK authorize → capture; NOT_PROCESSED → DECLINED; a resolution before the inquiry's answer applies and the answer is then stale; another operation's resolution is stale; redelivered → stale; after the saga ended → stale; approval of a DECLINED payment → void), `RefundProcessTest` +3, `ResolutionsTest` (4).
+- payment-service IT `ResolutionIT` (3, MySQL + Kafka): a STUCK payment resolved through Kafka → CAPTURE_PENDING with the resolution as causation → CAPTURED with the file's card; a STUCK refund → SUCCEEDED, `resolved_via RECONCILIATION`, one `refund.succeeded`; poison → the resolutions DLT, a duplicate dropped by the inbox, a second announcement stale.
+- **Mutation** M8: drop the request-id guard in `PaymentSaga.onResolution` → caught by `aResolutionOfAnotherOperationIsStale` (reverted).
+- **E2E `scripts/e2e/phase-09.sh`: 29 checks, all passing, twice in a row** on this branch (one laptop-class container, `make up-lite`): 10 concurrent refunds of 20,000 on 125,000 → 6 × 202, 4 × 422, `PARTIALLY_REFUNDED 120000 0`, 7 ledger entries; payment and refund STUCK under the status outage, both resolved after the file closed (payment CAPTURED 1–2 s after the close), exactly 2 `outcome_resolved`; 0 open discrepancies for the merchant; a hand-made AMOUNT_MISMATCH reported with `discrepancy_detected` and closed when put back; no dead letters, outboxes drained.
+- Full build (`./mvnw clean verify`, all modules): **1,339 tests**, all passing (1,305 after 9c). The first run failed on `KafkaTopicsConfigTest`, which lists the provisioned topics and didn't know the new DLT; updated.
+
+### 15.4 Known limitations
+
+- **The capture after a resolution still goes through the live bank call.** If the bank is down then too, the payment is back to the ordinary capture retries and inquiries; the next file resolves it again. Nothing new, but resolution is not a shortcut around the acquirer.
+- **A resolution of a void that the bank refused** is translated to `ACQUIRER_REJECTED_REQUEST` and leaves the saga STUCK for a person, as a live refusal does.
+- **Simulator calendar drift in the E2E** (§15.2 item 5) is a test-harness property; a real bank's calendar is not ours to move.
+- Still open from §14.4: a run reads all history; one instance runs at a time; operator endpoint without auth (Phase 13).
