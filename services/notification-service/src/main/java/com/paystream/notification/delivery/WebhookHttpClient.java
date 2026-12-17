@@ -82,6 +82,7 @@ public final class WebhookHttpClient implements AutoCloseable {
                         .disableAutomaticRetries()
                         .disableCookieManagement()
                         .disableAuthCaching()
+                        .disableContentCompression() // no Accept-Encoding: we read 1 KB, raw
                         .setUserAgent(USER_AGENT)
                         .build(); // not useSystemProperties(): no proxy settings from the JVM
     }

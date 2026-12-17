@@ -127,8 +127,9 @@ public class EndpointStore {
                         "UPDATE webhook_endpoints SET url = ?, description = ?, enabled_events = ?,"
                             + " status = ?, disabled_reason = ?, secret_ciphertext = ?,"
                             + " secret_key_id = ?, previous_ciphertext = ?, previous_key_id = ?,"
-                            + " previous_expires_at = ?, failing_since = ?, updated_at = ?, version"
-                            + " = version + 1 WHERE id = ? AND merchant_id = ? AND version = ?",
+                            + " previous_expires_at = ?, failing_since = IF(?, NULL,"
+                            + " failing_since), updated_at = ?, version = version + 1 WHERE id = ?"
+                            + " AND merchant_id = ? AND version = ?",
                         e.url(),
                         e.description(),
                         json.writeValueAsString(e.enabledEvents()),

@@ -46,7 +46,7 @@ CREATE TABLE webhook_deliveries (
 CREATE TABLE webhook_delivery_attempts (
   delivery_id   BINARY(16)   NOT NULL,
   attempt       INT          NOT NULL,                 -- 1, 2, ...
-  manual        BOOLEAN      NOT NULL,                 -- a merchant's redelivery (10c)
+  redelivery    BOOLEAN      NOT NULL,                 -- TRUE: a merchant asked for it (10c); MANUAL is a MySQL keyword
   started_at    DATETIME(6)  NOT NULL,
   duration_ms   INT          NOT NULL,
   status_code   SMALLINT     NULL,                     -- NULL: no HTTP response

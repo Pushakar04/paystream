@@ -181,7 +181,7 @@ public class DeliveryStore {
     /** The attempt row for an attempt whose result was lost (worker crash, §6.3). */
     public void recordLost(LostAttempt lost, Duration lease) {
         jdbc.update(
-                "INSERT IGNORE INTO webhook_delivery_attempts (delivery_id, attempt, manual,"
+                "INSERT IGNORE INTO webhook_delivery_attempts (delivery_id, attempt, redelivery,"
                         + " started_at, duration_ms, status_code, error_kind)"
                         + " VALUES (?, ?, FALSE, ?, ?, NULL, 'lease_expired')",
                 bytes(lost.deliveryId()),
@@ -282,8 +282,9 @@ public class DeliveryStore {
             return false;
         }
         jdbc.update(
-                "INSERT INTO webhook_delivery_attempts (delivery_id, attempt, manual, started_at,"
-                        + " duration_ms, status_code, error_kind) VALUES (?, ?, FALSE, ?, ?, ?, ?)",
+                "INSERT INTO webhook_delivery_attempts (delivery_id, attempt, redelivery,"
+                    + " started_at, duration_ms, status_code, error_kind) VALUES (?, ?, FALSE, ?,"
+                    + " ?, ?, ?)",
                 bytes(r.deliveryId()),
                 r.attempt(),
                 Timestamp.from(r.startedAt()),

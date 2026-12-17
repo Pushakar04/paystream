@@ -19,9 +19,11 @@ import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.MountableFile;
 
 /**
- * notification_app has no DELETE (design §4): deleting an endpoint is a status change and the
- * delivery log is kept. Checked against the <b>real</b> init scripts, as Compose runs them on a
- * fresh volume; Flyway migrates as notification_migrator; every check connects as notification_app.
+ * notification_app has no DELETE on its own tables (design §4): deleting an endpoint is a status
+ * change and the delivery log is kept. The one exception is the inbox ({@code processed_events}),
+ * whose purge needs DELETE on that table only. Checked against the <b>real</b> init scripts, as
+ * Compose runs them on a fresh volume; Flyway migrates as notification_migrator; every check
+ * connects as notification_app.
  */
 class NotificationGrantsIT {
 
@@ -88,6 +90,45 @@ class NotificationGrantsIT {
     }
 
     @Test
+    void theOnlyDeleteIsTheInboxPurge() {
+        assertThat(asApp("DELETE FROM processed_events WHERE processed_at < '2000-01-01'"))
+                .isZero();
+        assertThat(asApp("DELETE FROM webhook_deliveries")).isEqualTo(TABLE_ACCESS_DENIED);
+        assertThat(asApp("DELETE FROM webhook_delivery_attempts")).isEqualTo(TABLE_ACCESS_DENIED);
+        assertThat(asApp("DELETE FROM webhook_events")).isEqualTo(TABLE_ACCESS_DENIED);
+    }
+
+    @Test
+    void theDeliveryTablesRejectInconsistentRows() {
+        String event =
+                "INSERT INTO webhook_events (id, merchant_id, livemode, type, object_id, body,"
+                    + " created_at, received_at) VALUES (UNHEX('01900000000070008000000000000010'),"
+                    + " UNHEX('01900000000070008000000000000002'), FALSE, 'payment.captured',"
+                    + " 'pay_x', x'7b7d', NOW(6), NOW(6))";
+        assertThat(asApp(ROW.replace("0001'", "0011'"))).isZero();
+        assertThat(asApp(event)).isZero();
+        String delivery =
+                "INSERT INTO webhook_deliveries (id, event_id, endpoint_id, status, attempts,"
+                        + " next_attempt_at, lease_until, dead_reason, created_at, completed_at)"
+                        + " VALUES (UNHEX('0190000000007000800000000000002%s'),"
+                        + " UNHEX('01900000000070008000000000000010'),"
+                        + " UNHEX('01900000000070008000000000000011'), %s, NOW(6), %s)";
+        // PENDING needs next_attempt_at and nothing else
+        assertThat(asApp(delivery.formatted("1", "'PENDING', 0, NULL, NULL, NULL", "NULL")))
+                .isNotZero();
+        // IN_FLIGHT needs a lease
+        assertThat(asApp(delivery.formatted("2", "'IN_FLIGHT', 1, NULL, NULL, NULL", "NULL")))
+                .isNotZero();
+        // DEAD needs a reason and a completion time
+        assertThat(asApp(delivery.formatted("3", "'DEAD', 11, NULL, NULL, NULL", "NOW(6)")))
+                .isNotZero();
+        assertThat(asApp(delivery.formatted("4", "'PENDING', -1, NOW(6), NULL, NULL", "NULL")))
+                .isNotZero();
+        assertThat(asApp(delivery.formatted("5", "'PENDING', 0, NOW(6), NULL, NULL", "NULL")))
+                .isZero();
+    }
+
+    @Test
     void theAppHasNoDdlAndNoOtherSchema() {
         assertThat(asApp("CREATE TABLE sneaky (id INT)")).isEqualTo(TABLE_ACCESS_DENIED);
         assertThat(asApp("DROP TABLE webhook_endpoints")).isEqualTo(TABLE_ACCESS_DENIED);
@@ -114,7 +155,13 @@ class NotificationGrantsIT {
         assertThat(grants()).isEqualTo(before);
         assertThat(before)
                 .anyMatch(g -> g.contains("GRANT SELECT, INSERT, UPDATE ON `notification_db`.*"))
-                .noneMatch(g -> g.contains("DELETE"));
+                .filteredOn(g -> g.contains("DELETE"))
+                .singleElement()
+                .satisfies(g ->
+                        assertThat(g)
+                                .endsWith(
+                                        "ON `notification_db`.`processed_events` TO"
+                                                + " `notification_app`@`%`"));
     }
 
     static List<String> grants() throws Exception {
