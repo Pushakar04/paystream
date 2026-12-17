@@ -43,6 +43,7 @@
         <module>services/api-gateway</module>
         <module>services/authorization-service</module>
         <module>services/ledger-service</module>
+        <module>services/reconciliation-service</module>
         <module>simulators/acquirer-simulator</module>
     </modules>
 

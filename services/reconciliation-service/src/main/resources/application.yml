@@ -1,0 +1,104 @@
+# reconciliation-service: configuration shared by every environment (Phase 9 §5.3).
+#
+# Rules (same as the other services):
+#   - No secrets in this file. Credentials come from environment variables.
+#   - Anything that differs between environments is a ${PLACEHOLDER} with no default,
+#     so a missing setting fails fast at startup instead of silently using a dev value.
+
+server:
+  port: ${SERVER_PORT:8086}      # no public API (P9-12): operators use the management port
+  shutdown: graceful
+
+spring:
+  application:
+    name: reconciliation-service
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+  datasource:
+    url: jdbc:mysql://${DB_HOST}:${DB_PORT:3306}/recon_db?sslMode=${DB_SSL_MODE:REQUIRED}&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+    username: ${DB_APP_USER:recon_app}
+    password: ${DB_APP_PASSWORD}
+    hikari:
+      pool-name: recon-db
+      maximum-pool-size: 6
+      minimum-idle: 2
+      connection-timeout: 2000
+
+  flyway:                        # DDL as a separate privileged user (ADR-0014)
+    user: ${DB_MIGRATOR_USER:recon_migrator}
+    password: ${DB_MIGRATOR_PASSWORD}
+    locations: classpath:db/migration
+
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+
+  # Kafka: same delivery settings as the other services (Phase 5). Values are EventCodec bytes.
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
+    client-id: ${spring.application.name}
+    producer:                    # the outbox relay (reconciliation events) and dead letters
+      acks: all
+      compression-type: lz4
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        linger.ms: 5
+    consumer:
+      enable-auto-commit: false      # commit the offset after the projection committed
+      auto-offset-reset: earliest    # a new group must see what happened before it existed
+      isolation-level: read-committed
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+      properties:
+        allow.auto.create.topics: false
+    admin:
+      fail-fast: false
+      operation-timeout: 5s
+      close-timeout: 2s
+      modify-topic-configs: false
+
+paystream:
+  outbox:
+    enabled: ${OUTBOX_RELAY_ENABLED:true}
+  kafka:
+    # Create the topics this service owns (reconciliation events, its dead-letter topics). true
+    # locally; false in AWS, where IaC creates them (P5-8).
+    provision-topics: ${KAFKA_PROVISION_TOPICS:false}
+    topics:
+      replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:}
+      min-insync-replicas: ${KAFKA_TOPIC_MIN_INSYNC_REPLICAS:}
+  recon:
+    files-dir: ${RECON_FILES_DIR}            # where the acquirer's activity-<date>.csv files land
+    poll-interval: ${RECON_POLL_INTERVAL:60s}
+    schedule-enabled: ${RECON_SCHEDULE_ENABLED:true}
+    consumer:
+      enabled: ${RECON_CONSUMER_ENABLED:true}
+      concurrency: 2
+      retry-initial: 200ms         # transient DB errors only (P7-8): 200 ms ... 5 s, unbounded
+      retry-max: 5s
+
+# Actuator on its own port (8186), like every service. /actuator/reconciliation is the operator's
+# view and rescan button (P9-12): never routed by the gateway.
+management:
+  server:
+    port: ${MANAGEMENT_PORT:8186}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,reconciliation
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+logging:
+  structured:
+    format:
+      console: logstash
