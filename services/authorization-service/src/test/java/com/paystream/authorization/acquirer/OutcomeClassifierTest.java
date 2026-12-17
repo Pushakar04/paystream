@@ -7,6 +7,7 @@ import com.paystream.authorization.acquirer.AcquirerOutcome.Captured;
 import com.paystream.authorization.acquirer.AcquirerOutcome.Declined;
 import com.paystream.authorization.acquirer.AcquirerOutcome.Failed;
 import com.paystream.authorization.acquirer.AcquirerOutcome.NotFound;
+import com.paystream.authorization.acquirer.AcquirerOutcome.Refunded;
 import com.paystream.authorization.acquirer.AcquirerOutcome.Unknown;
 import com.paystream.authorization.acquirer.AcquirerOutcome.Voided;
 import com.paystream.events.authorization.AcquirerOperation;
@@ -65,6 +66,27 @@ class OutcomeClassifierTest {
         String voided = "{\"request_id\":\"%s\",\"status\":\"VOIDED\"}".formatted(ID);
         assertThat(OutcomeClassifier.fromResponse(AcquirerOperation.VOID, ID, 200, voided, false))
                 .isEqualTo(new Voided());
+    }
+
+    @Test
+    void refunded() {
+        String refunded =
+                "{\"request_id\":\"%s\",\"status\":\"REFUNDED\",\"amount\":400,\"currency\":\"INR\","
+                                .formatted(ID)
+                        + "\"acquirer_reference\":\"acq_7\"}";
+        assertThat(
+                        OutcomeClassifier.fromResponse(
+                                AcquirerOperation.REFUND, ID, 200, refunded, false))
+                .isEqualTo(new Refunded(400, "INR", "acq_7"));
+        // a refund answered with another operation's status is not trusted
+        String captured =
+                "{\"request_id\":\"%s\",\"status\":\"CAPTURED\",\"amount\":400,\"currency\":\"INR\","
+                                .formatted(ID)
+                        + "\"acquirer_reference\":\"acq_7\"}";
+        assertThat(
+                        OutcomeClassifier.fromResponse(
+                                AcquirerOperation.REFUND, ID, 200, captured, false))
+                .isInstanceOf(Unknown.class);
     }
 
     /** A 200 we can't trust is still "the bank did something": UNKNOWN, never FAILED. */

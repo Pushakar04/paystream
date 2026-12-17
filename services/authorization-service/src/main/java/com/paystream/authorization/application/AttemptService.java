@@ -9,6 +9,7 @@ import com.paystream.events.authorization.AuthorizePaymentV1;
 import com.paystream.events.authorization.CapturePaymentV1;
 import com.paystream.events.authorization.InquireStatusV1;
 import com.paystream.events.authorization.OperationFailureCode;
+import com.paystream.events.authorization.RefundPaymentV1;
 import com.paystream.events.authorization.UnknownOutcomeReason;
 import com.paystream.events.authorization.Via;
 import com.paystream.events.authorization.VoidAuthorizationV1;
@@ -113,6 +114,25 @@ public class AttemptService {
                 () ->
                         acquirer.voidAuthorization(
                                 c.acquirerRequestId(), c.authorizationRequestId()));
+    }
+
+    /** Phase 9b: like a capture, one POST per request id, ever; a redelivery inquires. */
+    public void refund(EventEnvelope command, RefundPaymentV1 c) {
+        execute(
+                command,
+                new NewAttempt(
+                        c.acquirerRequestId(),
+                        c.paymentId(),
+                        command.merchantId(),
+                        AcquirerOperation.REFUND,
+                        c.amount(),
+                        c.currency()),
+                () ->
+                        acquirer.refund(
+                                c.acquirerRequestId(),
+                                c.captureRequestId(),
+                                c.amount(),
+                                c.currency()));
     }
 
     public void inquire(EventEnvelope command, InquireStatusV1 c) {

@@ -25,6 +25,10 @@ public sealed interface AcquirerOutcome {
 
     record Voided() implements AcquirerOutcome {}
 
+    /** Phase 9b: the acquirer gave {@code amount} back to the payer. */
+    record Refunded(long amount, String currency, String acquirerReference)
+            implements AcquirerOutcome {}
+
     /** The acquirer processed the request and said no. */
     record Declined(String code) implements AcquirerOutcome {}
 
