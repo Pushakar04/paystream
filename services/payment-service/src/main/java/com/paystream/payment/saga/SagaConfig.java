@@ -4,6 +4,7 @@ import com.paystream.events.EventCodec;
 import com.paystream.inbox.Inbox;
 import com.paystream.outbox.OutboxWriter;
 import com.paystream.payment.infrastructure.PaymentRepository;
+import com.paystream.payment.refund.RefundProcessor;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import org.apache.kafka.common.TopicPartition;
@@ -93,12 +94,13 @@ public class SagaConfig {
             KafkaOperations<?, ?> dltProducer,
             EventCodec codec,
             SagaService service,
+            RefundProcessor refunds,
             SagaProperties properties,
             MeterRegistry meters) {
         ContainerProperties container = new ContainerProperties(SagaTopics.REPLIES.name());
         container.setGroupId(SagaService.GROUP);
         container.setAckMode(AckMode.RECORD); // commit each reply once its transaction committed
-        container.setMessageListener(new ReplyListener(codec, service));
+        container.setMessageListener(new ReplyListener(codec, service, refunds));
         ConcurrentMessageListenerContainer<String, byte[]> listener =
                 new ConcurrentMessageListenerContainer<>(cast(consumers), container);
         listener.setConcurrency(properties.consumer().concurrency());

@@ -12,6 +12,7 @@ import com.paystream.payment.idempotency.IdempotentResult;
 import com.paystream.payment.idempotency.StoredResponse;
 import com.paystream.payment.infrastructure.PaymentRepository;
 import com.paystream.payment.infrastructure.RefundRepository;
+import com.paystream.payment.refund.RefundProcessor;
 import com.paystream.security.Caller;
 import com.paystream.web.RequestIdFilter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -30,7 +31,8 @@ import tools.jackson.databind.ObjectMapper;
  * the payment row is locked ({@code SELECT … FOR UPDATE}) before the rule is checked, so refunds of
  * one payment decide one after the other, and each sees the amounts the previous ones reserved. In
  * one transaction: the reservation on the payment, the refund row, {@code refund.created}, and the
- * idempotency record. 9b adds the command to the bank to that same transaction.
+ * idempotency record, and the command to the bank (9b): the refund can't be created without being
+ * sent, nor sent without existing.
  */
 @Service
 public class RefundService {
@@ -39,6 +41,7 @@ public class RefundService {
     private final RefundRepository refunds;
     private final IdempotentExecutor idempotency;
     private final OutboxWriter outbox;
+    private final RefundProcessor processor;
     private final ObjectMapper json;
     private final Clock clock;
     private final MeterRegistry meters;
@@ -48,6 +51,7 @@ public class RefundService {
             RefundRepository refunds,
             IdempotentExecutor idempotency,
             OutboxWriter outbox,
+            RefundProcessor processor,
             ObjectMapper json,
             Clock clock,
             MeterRegistry meters) {
@@ -55,6 +59,7 @@ public class RefundService {
         this.refunds = refunds;
         this.idempotency = idempotency;
         this.outbox = outbox;
+        this.processor = processor;
         this.json = json;
         this.clock = clock;
         this.meters = meters;
@@ -99,7 +104,9 @@ public class RefundService {
         // Flush: the payment's versioned UPDATE runs now, so the event carries its new version;
         // chk_pay_refunded and the refund's constraints are checked here, not at commit.
         payments.flush();
-        outbox.append(PaymentEvents.refundCreated(p, refund, RequestIdFilter.current()));
+        String correlationId = RequestIdFilter.current();
+        outbox.append(PaymentEvents.refundCreated(p, refund, correlationId));
+        processor.start(p, refund, now, correlationId);
         return refund;
     }
 

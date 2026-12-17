@@ -15,9 +15,11 @@ import com.paystream.events.EventCodec;
 import com.paystream.events.EventEnvelope;
 import com.paystream.events.EventType;
 import com.paystream.events.authorization.AcquirerOperation;
+import com.paystream.events.authorization.AcquirerRequestIds;
 import com.paystream.events.authorization.CaptureFailedV1;
 import com.paystream.events.authorization.CapturePaymentV1;
 import com.paystream.events.authorization.InquireStatusV1;
+import com.paystream.events.authorization.RefundSucceededReplyV1;
 import com.paystream.events.authorization.Via;
 import com.paystream.events.authorization.VoidAuthorizationV1;
 import com.paystream.events.payment.PaymentCancelledV1;
@@ -254,6 +256,51 @@ class SagaFlowIT extends AbstractPaymentIT {
 
         awaitStatus(id, "CAPTURE_PENDING");
         assertThat(deadLetters(id)).extracting(ConsumerRecord::value).containsExactly(poison);
+    }
+
+    /**
+     * 9b, design §2.3: refund replies share the reply topic, the consumer group and the inbox, and
+     * are dispatched by operation. A refund and a payment reply on the same partition both apply.
+     */
+    @Test
+    void aRefundReplyIsDispatchedToTheRefundProcessor() {
+        Merchant m = Merchant.random();
+        String id = confirmedPayment(m);
+        publish(reply(lastCommand(jdbc, id), approved(id, 125_000, Via.REQUEST)));
+        awaitStatus(id, "CAPTURE_PENDING");
+        publish(reply(lastCommand(jdbc, id), captured(id, 125_000)));
+        awaitStatus(id, "CAPTURED");
+
+        Response r =
+                send(
+                        "POST",
+                        "/v1/payments/" + id + "/refunds",
+                        m.testKey(),
+                        "re-" + UUID.randomUUID(),
+                        Map.of("amount", 40_000));
+        assertThat(r.status()).isEqualTo(202);
+        EventEnvelope refund = lastCommand(jdbc, id);
+        assertThat(refund.type()).isEqualTo(EventType.REFUND_PAYMENT_V1);
+
+        publish(
+                reply(
+                        refund,
+                        new RefundSucceededReplyV1(
+                                id,
+                                AcquirerRequestIds.of(id, AcquirerOperation.REFUND, 1),
+                                40_000,
+                                "INR",
+                                "acq_r1",
+                                Via.REQUEST)));
+
+        awaitStatus(id, "PARTIALLY_REFUNDED");
+        assertThat(sagaColumn(id, "status")).isEqualTo("COMPLETED"); // the saga wasn't involved
+        assertThat(
+                        get("/v1/refunds/" + r.body().path("id").asString(), m.testKey())
+                                .body()
+                                .path("status")
+                                .asString())
+                .isEqualTo("succeeded");
     }
 
     // --- helpers ---------------------------------------------------------------------------

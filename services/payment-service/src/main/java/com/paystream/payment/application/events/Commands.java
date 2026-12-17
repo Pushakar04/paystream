@@ -56,8 +56,22 @@ public final class Commands {
                     case SagaCommand.Inquire i ->
                             new InquireStatusV1(paymentId, i.operation(), i.acquirerRequestId());
                 };
+        return envelope(command.eventId(), data, p, now, correlationId, causationId);
+    }
+
+    /**
+     * Any command for authorization-service about {@code p}, with the event id the sender stored as
+     * the one a reply must answer (refunds: {@code RefundProcess.Command}).
+     */
+    public static EventEnvelope envelope(
+            String eventId,
+            EventPayload data,
+            Payment p,
+            Instant now,
+            String correlationId,
+            String causationId) {
         return EventEnvelope.builder(data)
-                .eventId(command.eventId())
+                .eventId(eventId)
                 .aggregateVersion(p.getVersion())
                 .merchantId(PublicIds.encode(IdPrefix.MERCHANT, p.getMerchantId()))
                 .livemode(p.isLivemode())

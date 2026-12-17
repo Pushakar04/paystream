@@ -2,6 +2,7 @@ package com.paystream.payment.domain;
 
 import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
+import com.paystream.payment.saga.NextAction;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -64,6 +65,39 @@ public class Refund extends BaseEntity {
     @Column(name = "failure_code", length = 48)
     private String failureCode;
 
+    // --- processing at the bank (9b, design §2.3): changed only by RefundProcess ----------------
+
+    /** Null once the refund ended (chk_refund_step). */
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "step", length = 16)
+    private RefundStep step;
+
+    @Column(name = "current_command_id")
+    private UUID currentCommandId;
+
+    @Column(name = "step_attempt", nullable = false)
+    private int stepAttempt;
+
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "next_action", length = 8)
+    private NextAction nextAction;
+
+    @Column(name = "next_action_at")
+    private Instant nextActionAt;
+
+    @Column(name = "stuck_reason", length = 64)
+    private String stuckReason;
+
+    @Column(name = "acquirer_reference", length = 64)
+    private String acquirerReference;
+
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "resolved_via", length = 16)
+    private ResolvedVia resolvedVia;
+
     /** A flat JSON object of strings, serialized by the application. */
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "metadata", updatable = false)
@@ -102,6 +136,7 @@ public class Refund extends BaseEntity {
         r.reason = reason;
         r.metadata = metadataJson;
         r.status = RefundStatus.PENDING;
+        r.step = RefundStep.REFUND; // sent in the same transaction (RefundProcess#start)
         r.createdAt = now;
         r.updatedAt = now;
         return r;
@@ -124,6 +159,91 @@ public class Refund extends BaseEntity {
         this.status = target;
         this.completedAt = now;
         this.updatedAt = now;
+        this.step = null;
+        this.currentCommandId = null;
+        this.nextAction = null;
+        this.nextActionAt = null;
+        this.stuckReason = null;
+    }
+
+    // --- processing changes, made only by RefundProcess ----------------------------------------
+
+    /** The refund command was sent: its reply is expected by {@code deadline}. */
+    public void sent(UUID commandId, Instant deadline, Instant now) {
+        requirePending("be sent");
+        this.step = RefundStep.REFUND;
+        this.currentCommandId = Objects.requireNonNull(commandId, "commandId");
+        this.stepAttempt = 1;
+        this.nextAction = NextAction.AWAIT;
+        this.nextActionAt = deadline;
+        this.updatedAt = now;
+    }
+
+    /**
+     * The bank's answer is unknown: ask, first at {@code firstInquiryAt}. The current command id is
+     * kept: a late definitive answer to the refund command itself is still accepted (as the saga
+     * does, phase-07 §14.2).
+     */
+    public void startInquiry(Instant firstInquiryAt, Instant now) {
+        requirePending("be inquired about");
+        this.step = RefundStep.INQUIRE;
+        this.stepAttempt = 0;
+        sendAt(firstInquiryAt, now);
+    }
+
+    /** Send the next inquiry at {@code at}. */
+    public void sendAt(Instant at, Instant now) {
+        requirePending("send");
+        this.nextAction = NextAction.SEND;
+        this.nextActionAt = Objects.requireNonNull(at, "at");
+        this.updatedAt = now;
+    }
+
+    /** An inquiry was sent: only the command id is new; the bank request id never changes. */
+    public void inquirySent(UUID commandId, Instant deadline, Instant now) {
+        if (step != RefundStep.INQUIRE) {
+            throw new IllegalStateException("Refund " + publicId() + " is not inquiring");
+        }
+        this.currentCommandId = Objects.requireNonNull(commandId, "commandId");
+        this.stepAttempt++;
+        this.nextAction = NextAction.AWAIT;
+        this.nextActionAt = deadline;
+        this.updatedAt = now;
+    }
+
+    /**
+     * Stop acting alone. The current command is kept: a late definitive answer to it is still
+     * accepted.
+     */
+    public void stuck(String reason, Instant now) {
+        requirePending("be stuck");
+        this.step = RefundStep.STUCK;
+        this.stuckReason = Objects.requireNonNull(reason, "reason");
+        this.nextAction = null;
+        this.nextActionAt = null;
+        this.updatedAt = now;
+    }
+
+    /**
+     * How the outcome became known, recorded after {@link Payment#refundSucceeded} or {@link
+     * Payment#refundFailed}.
+     *
+     * @param via null when a newer producer used a word this build doesn't know
+     * @param reference the bank's reference of a successful refund; null otherwise
+     */
+    public void resolved(ResolvedVia via, String reference) {
+        if (status == RefundStatus.PENDING) {
+            throw new IllegalStateException("Refund " + publicId() + " has not ended");
+        }
+        this.resolvedVia = via;
+        this.acquirerReference = reference;
+    }
+
+    private void requirePending(String what) {
+        if (status != RefundStatus.PENDING) {
+            throw new IllegalStateException(
+                    "Refund " + publicId() + " is " + status + " and can't " + what);
+        }
     }
 
     public String publicId() {
@@ -168,6 +288,38 @@ public class Refund extends BaseEntity {
 
     public String getMetadataJson() {
         return metadata;
+    }
+
+    public RefundStep step() {
+        return step;
+    }
+
+    public UUID currentCommandId() {
+        return currentCommandId;
+    }
+
+    public int stepAttempt() {
+        return stepAttempt;
+    }
+
+    public NextAction nextAction() {
+        return nextAction;
+    }
+
+    public Instant nextActionAt() {
+        return nextActionAt;
+    }
+
+    public String stuckReason() {
+        return stuckReason;
+    }
+
+    public String getAcquirerReference() {
+        return acquirerReference;
+    }
+
+    public ResolvedVia resolvedVia() {
+        return resolvedVia;
     }
 
     public Instant getCreatedAt() {

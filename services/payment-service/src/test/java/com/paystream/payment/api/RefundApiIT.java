@@ -29,7 +29,8 @@ import org.springframework.dao.DuplicateKeyException;
 
 /**
  * PR 9a: creating and reading refunds (Phase 9 design §2.2, §5.1, P9-1, P9-2, P9-5). Refunds stay
- * {@code pending} here: sending them to the bank is 9b.
+ * {@code pending} here: nothing answers the command sent to the bank ({@code RefundProcessingIT}
+ * does, 9b).
  *
  * <p>{@link #concurrentRefundsNeverExceedTheCapturedAmount} is the evidence for the phase's first
  * exit criterion.

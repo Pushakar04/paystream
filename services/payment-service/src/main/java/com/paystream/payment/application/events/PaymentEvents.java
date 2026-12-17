@@ -22,7 +22,9 @@ import com.paystream.events.payment.PaymentMethodType;
 import com.paystream.events.payment.PaymentOutcomeUnknownV1;
 import com.paystream.events.payment.PaymentStatus;
 import com.paystream.events.refund.RefundCreatedV1;
+import com.paystream.events.refund.RefundFailedV1;
 import com.paystream.events.refund.RefundReason;
+import com.paystream.events.refund.RefundSucceededV1;
 import com.paystream.payment.domain.Payment;
 import com.paystream.payment.domain.Refund;
 import java.time.Instant;
@@ -278,6 +280,42 @@ public final class PaymentEvents {
                         r.getReason() == null ? null : RefundReason.valueOf(r.getReason().name())),
                 r.getCreatedAt(),
                 correlationId);
+    }
+
+    /** The bank refunded: {@code p} is PARTIALLY_REFUNDED or REFUNDED now (design §5.2). */
+    public static EventEnvelope refundSucceeded(
+            Payment p, Refund r, String acquirerRequestId, String correlationId, String causation) {
+        return envelope(
+                p,
+                new RefundSucceededV1(
+                        r.publicId(),
+                        p.publicId(),
+                        r.amount().minorUnits(),
+                        r.getCurrency().name(),
+                        acquirerRequestId,
+                        status(p),
+                        p.amountRefunded().minorUnits(),
+                        r.getCompletedAt()),
+                r.getCompletedAt(),
+                correlationId,
+                causation);
+    }
+
+    /** The refund did not happen; its amount is refundable again. */
+    public static EventEnvelope refundFailed(
+            Payment p, Refund r, String correlationId, String causation) {
+        return envelope(
+                p,
+                new RefundFailedV1(
+                        r.publicId(),
+                        p.publicId(),
+                        r.amount().minorUnits(),
+                        r.getCurrency().name(),
+                        r.getFailureCode(),
+                        r.getCompletedAt()),
+                r.getCompletedAt(),
+                correlationId,
+                causation);
     }
 
     private static EventEnvelope envelope(
