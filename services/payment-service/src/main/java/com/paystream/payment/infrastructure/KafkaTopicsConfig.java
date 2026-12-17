@@ -2,6 +2,7 @@ package com.paystream.payment.infrastructure;
 
 import com.paystream.events.TopicSpec;
 import com.paystream.events.Topics;
+import com.paystream.payment.resolution.ResolutionConfig;
 import com.paystream.payment.saga.SagaTopics;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.config.TopicConfig;
@@ -14,9 +15,10 @@ import org.springframework.kafka.config.TopicBuilder;
 
 /**
  * Creates the topics this service is the only producer of (Phase 5, decision P5-8): payment events,
- * the saga's commands (Phase 7), and its reply consumer's dead letters. Spring's {@code KafkaAdmin}
- * picks up {@link NewTopic} beans at startup and creates the ones that don't exist; it never
- * deletes a topic and (with {@code modify-topic-configs: false}) never changes an existing one.
+ * the saga's commands (Phase 7), and the dead letters of its reply and resolution (Phase 9d)
+ * consumers. Spring's {@code KafkaAdmin} picks up {@link NewTopic} beans at startup and creates the
+ * ones that don't exist; it never deletes a topic and (with {@code modify-topic-configs: false})
+ * never changes an existing one.
  *
  * <p>Only when {@code paystream.kafka.provision-topics=true} (local). In AWS the same {@link
  * TopicSpec} is created by IaC and the application has no topic-create rights.
@@ -49,6 +51,11 @@ public class KafkaTopicsConfig {
     @Bean
     NewTopic authorizationRepliesDeadLetterTopic(TopicProperties properties) {
         return newTopic(SagaTopics.REPLIES_DLT, properties);
+    }
+
+    @Bean
+    NewTopic resolutionsDeadLetterTopic(TopicProperties properties) {
+        return newTopic(ResolutionConfig.DLT, properties);
     }
 
     static NewTopic newTopic(TopicSpec spec, TopicProperties properties) {

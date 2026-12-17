@@ -8,8 +8,12 @@ import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
 import com.paystream.events.EventEnvelope;
 import com.paystream.events.authorization.AcquirerOperation;
+import com.paystream.events.authorization.Card;
+import com.paystream.events.payment.CardBrand;
 import com.paystream.events.reconciliation.DiscrepancyDetectedV1;
 import com.paystream.events.reconciliation.DiscrepancyKind;
+import com.paystream.events.reconciliation.OutcomeResolvedV1;
+import com.paystream.events.reconciliation.ResolvedOutcome;
 import com.paystream.recon.messaging.ReconTopics;
 import com.paystream.recon.ops.ReconciliationEndpoint;
 import com.paystream.recon.run.Reconciliation;
@@ -225,6 +229,37 @@ class ReconciliationIT extends AbstractReconIT {
                                 String.class))
                 .containsExactly("authorize=SUCCEEDED", "capture=NOT_PROCESSED");
         assertThat(count("SELECT COUNT(*) FROM discrepancies")).isZero();
+        assertThat(count("SELECT COUNT(*) FROM resolutions WHERE emitted_at IS NULL")).isZero();
+
+        // 9d: each announced once, with what payment-service needs to act on it
+        List<OutcomeResolvedV1> announced =
+                awaitEvents(
+                                ReconTopics.RECONCILIATION_EVENTS,
+                                e ->
+                                        p.payment.equals(e.aggregateId())
+                                                && e.data() instanceof OutcomeResolvedV1)
+                        .stream()
+                        .map(e -> (OutcomeResolvedV1) e.data())
+                        .toList();
+        assertThat(announced).hasSize(2);
+        OutcomeResolvedV1 approval =
+                announced.stream()
+                        .filter(r -> r.operation() == AcquirerOperation.AUTHORIZE)
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(approval.outcome()).isEqualTo(ResolvedOutcome.SUCCEEDED);
+        assertThat(approval.amount()).isEqualTo(100L);
+        assertThat(approval.authorizationCode()).isEqualTo("A1B2C3");
+        assertThat(approval.card()).isEqualTo(new Card(CardBrand.VISA, "4242"));
+        assertThat(approval.acquirerReference()).isEqualTo("acq_authorize");
+        OutcomeResolvedV1 never =
+                announced.stream()
+                        .filter(r -> r.operation() == AcquirerOperation.CAPTURE)
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(never.outcome()).isEqualTo(ResolvedOutcome.NOT_PROCESSED);
+        assertThat(never.amount()).isNull();
+        assertThat(never.businessDate()).isEqualTo(D.toString());
     }
 
     @Test
@@ -246,6 +281,7 @@ class ReconciliationIT extends AbstractReconIT {
         assertThat(run.opened()).isEqualTo(2);
         assertThat(status(DiscrepancyKind.MISSING_AT_US, p.request("authorize", 1)))
                 .isEqualTo("OPEN");
+        assertThat(run.announced()).isEqualTo(1); // the declined authorization: void its hold
         assertThat(
                         jdbc.queryForMap(
                                 "SELECT bank_amount, our_amount, refund_id IS NOT NULL AS"

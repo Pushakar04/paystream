@@ -12,9 +12,10 @@ import java.util.List;
 /** Activity files as the simulator writes them (phase-09 §2.7). */
 public final class BankFiles {
 
-    /** One record; the columns reconciliation doesn't keep are left empty. */
+    /** One record: an approval with its code and card, a decline with its reason. */
     public static String row(String requestId, String status, Long amount, Instant processedAt) {
         String operation = requestId.split(":")[1];
+        boolean approval = "APPROVED".equals(status);
         return String.join(
                 ",",
                 requestId,
@@ -24,10 +25,10 @@ public final class BankFiles {
                 amount == null ? "" : "INR",
                 "acq_" + operation,
                 processedAt.toString(),
-                "",
-                "",
-                "",
-                "",
+                approval ? "A1B2C3" : "",
+                approval ? "visa" : "",
+                approval ? "4242" : "",
+                "DECLINED".equals(status) ? "do_not_honor" : "",
                 "",
                 "");
     }

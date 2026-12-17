@@ -1,6 +1,7 @@
 package com.paystream.payment.saga;
 
 import com.paystream.events.EventCodec;
+import com.paystream.events.TopicSpec;
 import com.paystream.inbox.Inbox;
 import com.paystream.outbox.OutboxWriter;
 import com.paystream.payment.infrastructure.PaymentRepository;
@@ -104,20 +105,31 @@ public class SagaConfig {
         ConcurrentMessageListenerContainer<String, byte[]> listener =
                 new ConcurrentMessageListenerContainer<>(cast(consumers), container);
         listener.setConcurrency(properties.consumer().concurrency());
-        listener.setCommonErrorHandler(errorHandler(dltProducer, properties.consumer(), meters));
+        listener.setCommonErrorHandler(
+                errorHandler(
+                        dltProducer,
+                        properties.consumer(),
+                        meters,
+                        SagaTopics.REPLIES_DLT,
+                        SagaService.GROUP));
         return listener;
     }
 
-    static DefaultErrorHandler errorHandler(
+    /**
+     * The failure policy above, shared by the reply consumer and the resolution consumer (Phase
+     * 9d); each dead-letters to its own {@code <topic>.<group>.dlt}.
+     */
+    public static DefaultErrorHandler errorHandler(
             KafkaOperations<?, ?> dltProducer,
             SagaProperties.Consumer properties,
-            MeterRegistry meters) {
+            MeterRegistry meters,
+            TopicSpec deadLetterTopic,
+            String group) {
         DeadLetterPublishingRecoverer deadLetters =
                 new DeadLetterPublishingRecoverer(
                         dltProducer,
                         (record, e) ->
-                                new TopicPartition(
-                                        SagaTopics.REPLIES_DLT.name(), record.partition()));
+                                new TopicPartition(deadLetterTopic.name(), record.partition()));
         ExponentialBackOff backOff =
                 new ExponentialBackOff(properties.retryInitial().toMillis(), 2.0);
         backOff.setMaxInterval(properties.retryMax().toMillis()); // no max elapsed time or attempts
@@ -125,8 +137,7 @@ public class SagaConfig {
                 new DefaultErrorHandler(
                         (record, e) -> {
                             deadLetters.accept(record, e); // throws if the DLT write fails
-                            meters.counter("paystream.consumer.dlt", "group", SagaService.GROUP)
-                                    .increment();
+                            meters.counter("paystream.consumer.dlt", "group", group).increment();
                         },
                         backOff);
         handler.defaultFalse();
@@ -141,7 +152,7 @@ public class SagaConfig {
 
     /** Boot's factory is configured with String/byte[] deserializers in application.yml. */
     @SuppressWarnings("unchecked")
-    private static ConsumerFactory<String, byte[]> cast(ConsumerFactory<?, ?> factory) {
+    public static ConsumerFactory<String, byte[]> cast(ConsumerFactory<?, ?> factory) {
         return (ConsumerFactory<String, byte[]>) factory;
     }
 }

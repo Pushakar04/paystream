@@ -3,8 +3,11 @@ package com.paystream.events;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.paystream.events.authorization.AcquirerOperation;
 import com.paystream.events.reconciliation.DiscrepancyDetectedV1;
 import com.paystream.events.reconciliation.DiscrepancyKind;
+import com.paystream.events.reconciliation.OutcomeResolvedV1;
+import com.paystream.events.reconciliation.ResolvedOutcome;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -68,5 +71,91 @@ class ReconciliationContractsTest {
                         Topics.RECONCILIATION_EVENTS.keyFor(
                                 Fixtures.envelope(EventType.DISCREPANCY_DETECTED_V1)))
                 .isEqualTo(Fixtures.PAYMENT);
+    }
+
+    private static OutcomeResolvedV1 resolved(
+            AcquirerOperation op, String requestId, ResolvedOutcome outcome, Long amount) {
+        return new OutcomeResolvedV1(
+                Fixtures.PAYMENT,
+                op,
+                requestId,
+                outcome,
+                "2026-12-20",
+                amount,
+                amount == null ? null : "INR",
+                amount == null ? null : "acq_1",
+                null,
+                null,
+                outcome == ResolvedOutcome.DECLINED ? "insufficient_funds" : null,
+                NOW);
+    }
+
+    @Test
+    void aSuccessCarriesWhatTheReplyWouldHave() {
+        assertThat(
+                        resolved(
+                                        AcquirerOperation.CAPTURE,
+                                        Fixtures.CAPTURE_1,
+                                        ResolvedOutcome.SUCCEEDED,
+                                        100L)
+                                .amount())
+                .isEqualTo(100L);
+        assertThatThrownBy(() ->
+                        resolved(
+                                AcquirerOperation.REFUND,
+                                Fixtures.REFUND_1,
+                                ResolvedOutcome.SUCCEEDED,
+                                null))
+                .hasMessageContaining("needs amount");
+        assertThatThrownBy( // an approval without its code and card can't make a payment AUTHORIZED
+                        () ->
+                                resolved(
+                                        AcquirerOperation.AUTHORIZE,
+                                        Fixtures.AUTHORIZE_1,
+                                        ResolvedOutcome.SUCCEEDED,
+                                        100L))
+                .hasMessageContaining("authorization_code and card");
+        assertThat(
+                        resolved(
+                                        AcquirerOperation.REFUND,
+                                        Fixtures.REFUND_1,
+                                        ResolvedOutcome.NOT_PROCESSED,
+                                        null)
+                                .declineCode())
+                .isNull();
+        assertThat(
+                        resolved(
+                                        AcquirerOperation.VOID,
+                                        Fixtures.VOID_1,
+                                        ResolvedOutcome.SUCCEEDED,
+                                        null)
+                                .operation())
+                .isEqualTo(AcquirerOperation.VOID); // a void moves no money: nothing to carry
+    }
+
+    @Test
+    void theRequestIdMustBeForTheOperation() {
+        assertThatThrownBy(() ->
+                        resolved(
+                                AcquirerOperation.CAPTURE,
+                                Fixtures.REFUND_1,
+                                ResolvedOutcome.DECLINED,
+                                null))
+                .hasMessageContaining("operation 'capture'");
+    }
+
+    @Test
+    void anOutcomeThisBuildDoesNotKnowReadsAsUnknown() {
+        EventCodec codec = new EventCodec();
+        String json =
+                new String(
+                                codec.encode(Fixtures.envelope(EventType.OUTCOME_RESOLVED_V1)),
+                                StandardCharsets.UTF_8)
+                        .replace("\"SUCCEEDED\"", "\"PARTIALLY_SUCCEEDED\"");
+
+        var decoded = (DecodeResult.Decoded) codec.decode(json.getBytes(StandardCharsets.UTF_8));
+
+        assertThat(((OutcomeResolvedV1) decoded.envelope().data()).outcome())
+                .isEqualTo(ResolvedOutcome.UNKNOWN);
     }
 }

@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:paystream:event:reconciliation.outcome_resolved:v1",
+  "title": "reconciliation.outcome_resolved v1 (data)",
+  "description": "The acquirer's activity files give the final outcome of an operation Paystream has as unknown, or got wrong. payment-service applies it like an inquiry's answer when its saga or refund still waits for that operation. A success carries what the reply would have: amount, currency and acquirer_reference for authorize, capture and refund; authorization_code and card for authorize. The envelope's aggregate_version is 0.",
+  "type": "object",
+  "required": [
+    "payment_id",
+    "operation",
+    "acquirer_request_id",
+    "outcome",
+    "business_date",
+    "resolved_at"
+  ],
+  "properties": {
+    "payment_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "operation": {
+      "type": "string",
+      "enum": [
+        "authorize",
+        "capture",
+        "void",
+        "refund"
+      ],
+      "description": "Open enum"
+    },
+    "acquirer_request_id": {
+      "type": "string",
+      "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}:(authorize|capture|void|refund):[1-9][0-9]{0,8}$",
+      "description": "<payment_id>:<operation>:<n>"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "SUCCEEDED",
+        "DECLINED",
+        "NOT_PROCESSED"
+      ],
+      "description": "NOT_PROCESSED: in neither the file for its day nor the next. Open enum: a reader that doesn't know a value must not guess"
+    },
+    "business_date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "description": "The activity file's day (UTC), or our operation's day for NOT_PROCESSED"
+    },
+    "amount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Minor units, as the bank's file lists it"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "acquirer_reference": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "authorization_code": {
+      "type": "string",
+      "pattern": "^[A-Z0-9]{6}$"
+    },
+    "card": {
+      "type": "object",
+      "required": [
+        "brand",
+        "last4"
+      ],
+      "properties": {
+        "brand": {
+          "type": "string",
+          "enum": [
+            "visa",
+            "mastercard"
+          ],
+          "description": "Open enum"
+        },
+        "last4": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$"
+        }
+      }
+    },
+    "decline_code": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$",
+      "description": "The bank's reason, for DECLINED"
+    },
+    "resolved_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "description": "UTC, exactly 3 fractional digits"
+    }
+  }
+}

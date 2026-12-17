@@ -8,11 +8,14 @@ import com.paystream.events.authorization.AcquirerOperation;
 import com.paystream.events.authorization.AcquirerRequestIds;
 import com.paystream.events.authorization.InquireStatusV1;
 import com.paystream.events.authorization.OperationFailedV1;
+import com.paystream.events.authorization.OperationFailureCode;
 import com.paystream.events.authorization.OperationOutcomeUnknownV1;
 import com.paystream.events.authorization.RefundFailedReplyV1;
 import com.paystream.events.authorization.RefundPaymentV1;
 import com.paystream.events.authorization.RefundSucceededReplyV1;
 import com.paystream.events.authorization.Via;
+import com.paystream.events.reconciliation.OutcomeResolvedV1;
+import com.paystream.events.reconciliation.ResolvedOutcome;
 import com.paystream.payment.domain.Payment;
 import com.paystream.payment.domain.Refund;
 import com.paystream.payment.domain.RefundStatus;
@@ -37,7 +40,7 @@ import java.util.UUID;
  * REFUND (await) ──refund_succeeded──────────────▶ SUCCEEDED
  *    │ ──refund_failed / operation_failed──────▶ FAILED
  *    └─unknown─▶ INQUIRE (2 s, 10 s, 60 s, 5 min) ──found──▶ SUCCEEDED | FAILED
- *                   └─budget spent─▶ STUCK ──(9d: the acquirer's file)──▶ SUCCEEDED | FAILED
+ *                   └─budget spent─▶ STUCK ──the acquirer's file (onResolution)──▶ SUCCEEDED | FAILED
  * </pre>
  *
  * <p>The rules, in order: a reply about another refund is a bug (dead-lettered); a success for a
@@ -48,6 +51,9 @@ import java.util.UUID;
 public final class RefundProcess {
 
     static final String INQUIRY_BUDGET_SPENT = "inquiry_budget_spent";
+
+    /** A bank refusal the file gives without a reason. */
+    static final String REFUND_DECLINED = "refund_declined";
 
     private final SagaProperties properties;
 
@@ -147,6 +153,64 @@ public final class RefundProcess {
                 yield Decision.CONTINUES;
             }
             default -> throw new SagaViolationException("Not a refund reply: " + data.eventType());
+        };
+    }
+
+    /**
+     * The acquirer's file answered (Phase 9 design §6.3, P9-13). A refund has one bank request for
+     * life (P9-4), so a resolution for it applies whenever the refund is still PENDING: sent,
+     * inquiring or STUCK. For an ended refund it is stale, unless the bank refunded what we called
+     * FAILED (a discrepancy, as for replies). Recorded as {@link ResolvedVia#RECONCILIATION}.
+     */
+    public Decision onResolution(String paymentId, Refund r, OutcomeResolvedV1 res, Instant now) {
+        if (!res.acquirerRequestId().equals(requestId(paymentId, r.getSequence()))) {
+            throw new SagaViolationException(
+                    "Resolution of "
+                            + res.acquirerRequestId()
+                            + " was routed to refund "
+                            + r.publicId());
+        }
+        if (r.getStatus() != RefundStatus.PENDING) {
+            return res.outcome() == ResolvedOutcome.SUCCEEDED
+                            && r.getStatus() == RefundStatus.FAILED
+                    ? Decision.LATE
+                    : Decision.STALE;
+        }
+        return switch (res.outcome()) {
+            case SUCCEEDED -> {
+                if (res.amount() != r.amount().minorUnits()
+                        || !r.getCurrency().name().equals(res.currency())) {
+                    throw new SagaViolationException( // never book a guess
+                            "Refund "
+                                    + r.publicId()
+                                    + " of "
+                                    + r.amount()
+                                    + " resolved with "
+                                    + res.amount()
+                                    + " "
+                                    + res.currency());
+                }
+                yield new Decision(
+                        Verdict.APPLIED,
+                        new Succeeded(res.acquirerReference(), ResolvedVia.RECONCILIATION));
+            }
+            case DECLINED ->
+                    new Decision(
+                            Verdict.APPLIED,
+                            new Failed(
+                                    res.declineCode() != null ? res.declineCode() : REFUND_DECLINED,
+                                    ResolvedVia.RECONCILIATION));
+            case NOT_PROCESSED ->
+                    new Decision(
+                            Verdict.APPLIED,
+                            new Failed(
+                                    PaymentSaga.failureCode(OperationFailureCode.NOT_PROCESSED),
+                                    ResolvedVia.RECONCILIATION));
+            case UNKNOWN ->
+                    throw new SagaViolationException(
+                            "Resolution of "
+                                    + res.acquirerRequestId()
+                                    + " with an unknown outcome");
         };
     }
 

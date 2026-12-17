@@ -49,6 +49,8 @@ import com.paystream.events.payment.PaymentOutcomeUnknownV1;
 import com.paystream.events.payment.PaymentStatus;
 import com.paystream.events.reconciliation.DiscrepancyDetectedV1;
 import com.paystream.events.reconciliation.DiscrepancyKind;
+import com.paystream.events.reconciliation.OutcomeResolvedV1;
+import com.paystream.events.reconciliation.ResolvedOutcome;
 import com.paystream.events.refund.RefundCreatedV1;
 import com.paystream.events.refund.RefundFailedV1;
 import com.paystream.events.refund.RefundReason;
@@ -227,6 +229,20 @@ final class Fixtures {
                             "2026-12-20",
                             125_000L,
                             125_000L,
+                            NOW);
+            case OUTCOME_RESOLVED_V1 ->
+                    new OutcomeResolvedV1(
+                            PAYMENT,
+                            AcquirerOperation.AUTHORIZE,
+                            AUTHORIZE_1,
+                            ResolvedOutcome.SUCCEEDED,
+                            "2026-12-20",
+                            125_000L,
+                            "INR",
+                            "acq_7f3a9c",
+                            "A1B2C3",
+                            new Card(CardBrand.VISA, "4242"),
+                            null,
                             NOW);
             case REFUND_FAILED_V1 ->
                     new RefundFailedV1(

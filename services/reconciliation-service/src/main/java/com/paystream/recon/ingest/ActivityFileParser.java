@@ -169,7 +169,15 @@ public final class ActivityFileParser {
                 amount,
                 currency,
                 f[5].isEmpty() ? null : f[5],
-                processedAt);
+                processedAt,
+                blankToNull(f[7]),
+                blankToNull(f[8]),
+                blankToNull(f[9]),
+                blankToNull(f[10]));
+    }
+
+    private static String blankToNull(String v) {
+        return v.isEmpty() ? null : v;
     }
 
     private static long number(String value, String what) {

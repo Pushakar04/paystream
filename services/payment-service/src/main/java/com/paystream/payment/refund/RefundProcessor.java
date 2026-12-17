@@ -5,6 +5,7 @@ import com.paystream.common.id.PublicIds;
 import com.paystream.events.EventEnvelope;
 import com.paystream.events.authorization.AcquirerOperation;
 import com.paystream.events.authorization.AcquirerRequestIds;
+import com.paystream.events.reconciliation.OutcomeResolvedV1;
 import com.paystream.inbox.Inbox;
 import com.paystream.outbox.OutboxWriter;
 import com.paystream.payment.application.events.Commands;
@@ -136,6 +137,63 @@ public class RefundProcessor {
                             requestId);
                 }
                 case APPLIED -> apply(p, r, d, requestId, now, reply);
+            }
+        });
+    }
+
+    /** A resolution from the acquirer's files about a refund, one transaction (§6.3). */
+    public void onResolution(EventEnvelope resolution) {
+        OutcomeResolvedV1 res = (OutcomeResolvedV1) resolution.data();
+        tx.executeWithoutResult(status -> {
+            if (!inbox.firstTime(SagaService.RESOLUTIONS_GROUP, resolution.eventId())) {
+                meters.counter("paystream.refunds.resolutions", "verdict", "duplicate").increment();
+                return;
+            }
+            UUID paymentId = PublicIds.decode(IdPrefix.PAYMENT, resolution.aggregateId());
+            Payment p =
+                    payments.findByIdForUpdate(paymentId)
+                            .orElseThrow(() ->
+                                    new SagaViolationException(
+                                            "Resolution for unknown payment "
+                                                    + resolution.aggregateId()));
+            String requestId = res.acquirerRequestId();
+            Refund r =
+                    refunds.findForUpdate(paymentId, RefundProcess.sequenceOf(requestId))
+                            .orElseThrow(() ->
+                                    new SagaViolationException(
+                                            "Resolution for unknown refund " + requestId));
+            Instant now = clock.instant();
+            Decision d = process.onResolution(p.publicId(), r, res, now);
+            meters.counter(
+                            "paystream.refunds.resolutions",
+                            "verdict",
+                            d.verdict().name().toLowerCase(java.util.Locale.ROOT))
+                    .increment();
+            switch (d.verdict()) {
+                case STALE ->
+                        log.info(
+                                "Stale resolution {} for refund {}: it is {}",
+                                resolution.eventId(),
+                                r.publicId(),
+                                r.getStatus());
+                case LATE_SUCCESS -> {
+                    meters.counter("paystream.refunds.discrepancy", "kind", "late_refund")
+                            .increment();
+                    log.error(
+                            "Discrepancy LATE_REFUND: the acquirer's file says refund {} ({})"
+                                    + " succeeded, but it is FAILED: needs a person",
+                            r.publicId(),
+                            requestId);
+                }
+                case APPLIED -> {
+                    log.info(
+                            "Refund {} ({}) resolved {} from the acquirer's file of {}",
+                            r.publicId(),
+                            requestId,
+                            res.outcome(),
+                            res.businessDate());
+                    apply(p, r, d, requestId, now, resolution);
+                }
             }
         });
     }

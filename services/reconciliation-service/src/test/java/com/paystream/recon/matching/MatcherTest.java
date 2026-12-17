@@ -99,7 +99,16 @@ class MatcherTest {
         ours(auth, OurStatus.DECLINED, null); // F9-j: we marked it declined
         bank(capture, "SUCCEEDED", 100L); // no reply at all
 
-        assertThat(match().findings())
+        MatchResult r = match();
+
+        // the declined authorization is also resolved, so payment-service voids the payer's hold
+        assertThat(r.resolutions())
+                .singleElement()
+                .extracting(Resolution::requestId, Resolution::outcome)
+                .containsExactly(auth, Outcome.SUCCEEDED);
+        resolved.put(auth, Outcome.SUCCEEDED);
+        assertThat(match().resolutions()).isEmpty(); // once
+        assertThat(r.findings())
                 .extracting(Finding::kind, Finding::requestId)
                 .containsExactlyInAnyOrder(
                         tuple(DiscrepancyKind.MISSING_AT_US, auth),

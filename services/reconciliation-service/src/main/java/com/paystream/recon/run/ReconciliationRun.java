@@ -1,11 +1,13 @@
 package com.paystream.recon.run;
 
+import com.paystream.events.EventEnvelope;
 import com.paystream.outbox.OutboxWriter;
 import com.paystream.recon.ingest.FileStore;
 import com.paystream.recon.matching.Finding;
 import com.paystream.recon.matching.MatchResult;
 import com.paystream.recon.matching.Matcher;
 import com.paystream.recon.matching.Snapshot;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -20,8 +22,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * One reconciliation run, in one transaction (phase-09 §2.9): lock, snapshot, match, then record
- * resolutions, open new discrepancies (each announced once through the outbox), keep the ones still
- * found, close the ones no longer found. Runs never overlap: the lock row serializes them.
+ * resolutions and announce them ({@code outcome_resolved}), open new discrepancies (each announced
+ * once through the outbox), keep the ones still found, close the ones no longer found. Runs never
+ * overlap: the lock row serializes them.
  */
 @Service
 public class ReconciliationRun {
@@ -35,12 +38,19 @@ public class ReconciliationRun {
     private final FileStore files;
     private final OutboxWriter outbox;
     private final Clock clock;
+    private final MeterRegistry meters;
 
-    public ReconciliationRun(RunStore store, FileStore files, OutboxWriter outbox, Clock clock) {
+    public ReconciliationRun(
+            RunStore store,
+            FileStore files,
+            OutboxWriter outbox,
+            Clock clock,
+            MeterRegistry meters) {
         this.store = store;
         this.files = files;
         this.outbox = outbox;
         this.clock = clock;
+        this.meters = meters;
     }
 
     @Transactional
@@ -57,6 +67,7 @@ public class ReconciliationRun {
         String correlation = "recon_run_" + run;
 
         store.insertResolutions(result.resolutions(), run, now);
+        int announced = announceResolutions(correlation, now);
 
         Map<String, RunStore.Existing> existing = store.discrepancies();
         Set<String> found = new HashSet<>();
@@ -93,21 +104,55 @@ public class ReconciliationRun {
                         result.resolutions().size(),
                         opened,
                         closed,
-                        openAfter);
+                        openAfter,
+                        announced);
         store.finishRun(run, summary, clock.instant());
         log.info(
-                "Reconciliation run {} ({}, files up to {}): {} matched, {} awaiting, {} resolved,"
-                        + " {} discrepancies open ({} new, {} closed)",
+                "Reconciliation run {} ({}, files up to {}): {} matched, {} awaiting, {} resolved"
+                        + " ({} announced), {} discrepancies open ({} new, {} closed)",
                 run,
                 trigger,
                 summary.upTo(),
                 summary.matched(),
                 summary.awaiting(),
                 summary.resolved(),
+                summary.announced(),
                 summary.openAfter(),
                 summary.opened(),
                 summary.closed());
         return summary;
+    }
+
+    /**
+     * Writes {@code outcome_resolved} for every resolution not announced yet: this run's, and any
+     * an earlier run couldn't announce (its payment's owner wasn't known yet). One that can't be
+     * built from the file is logged, counted and left for a person; it never fails the run.
+     */
+    private int announceResolutions(String correlation, Instant now) {
+        int announced = 0;
+        for (RunStore.PendingResolution r : store.pendingResolutions()) {
+            if (r.owner() == null) {
+                log.warn("Resolution of {} waits: its merchant is unknown", r.requestId());
+                continue;
+            }
+            EventEnvelope event;
+            try {
+                event = ResolutionEvents.resolved(r, correlation, now);
+            } catch (IllegalArgumentException e) {
+                meters.counter("paystream.recon.resolutions.unannounceable").increment();
+                log.error("Resolution of {} can't be announced: {}", r.requestId(), e.getMessage());
+                continue;
+            }
+            outbox.append(event);
+            store.resolutionAnnounced(r.requestId(), now);
+            announced++;
+            log.info(
+                    "Resolved {}: {} (from the file of {})",
+                    r.requestId(),
+                    r.outcome(),
+                    r.businessDate());
+        }
+        return announced;
     }
 
     private void announce(Finding f, String correlation, Instant now) {

@@ -89,6 +89,33 @@ public final class PaymentSaga {
         }
         EventPayload data = reply.data();
         checkSameOperation(s, data);
+        return dispatch(p, s, data, now);
+    }
+
+    /**
+     * The acquirer's file answered (Phase 9 design §2.11, P9-13): {@code answer} is the reply the
+     * resolution stands for, built by {@code Resolutions}. Treated exactly like an inquiry's
+     * answer, with one difference: it answers no command, so it is correlated by <b>request id</b>
+     * instead of causation. It applies only while the saga still waits for the outcome of that
+     * operation (its step is that operation's, or the inquiry about it), running or STUCK; any
+     * other resolution is stale. A late success is handled first, as for replies (F7-m).
+     */
+    public Decision onResolution(Payment p, SagaInstance s, EventPayload answer, Instant now) {
+        Decision late = lateSuccess(p, s, answer, now);
+        if (late != null) {
+            return late;
+        }
+        boolean waiting =
+                (s.status() == SagaStatus.RUNNING || s.status() == SagaStatus.STUCK)
+                        && switch (s.step()) {
+                            case AUTHORIZE, CAPTURE, VOID, INQUIRE -> true;
+                            case WAITING, DONE -> false;
+                        }
+                        && requestIdOf(answer).equals(s.operationKey());
+        return waiting ? dispatch(p, s, answer, now) : Decision.stale();
+    }
+
+    private Decision dispatch(Payment p, SagaInstance s, EventPayload data, Instant now) {
         return switch (s.step()) {
             case AUTHORIZE -> afterAuthorize(p, s, data, now);
             case CAPTURE -> afterCapture(p, s, data, now);
@@ -358,17 +385,7 @@ public final class PaymentSaga {
     }
 
     private static void checkSameOperation(SagaInstance s, EventPayload data) {
-        String requestId =
-                switch (data) {
-                    case AuthorizationApprovedV1 a -> a.acquirerRequestId();
-                    case AuthorizationDeclinedV1 d -> d.acquirerRequestId();
-                    case CaptureSucceededV1 c -> c.acquirerRequestId();
-                    case CaptureFailedV1 f -> f.acquirerRequestId();
-                    case VoidSucceededV1 v -> v.acquirerRequestId();
-                    case OperationFailedV1 f -> f.acquirerRequestId();
-                    case OperationOutcomeUnknownV1 u -> u.acquirerRequestId();
-                    default -> throw violation(s, data);
-                };
+        String requestId = requestIdOf(data);
         if (!requestId.equals(s.operationKey())) {
             throw new SagaViolationException(
                     "Reply about "
@@ -378,6 +395,21 @@ public final class PaymentSaga {
                             + " of saga "
                             + s.getId());
         }
+    }
+
+    private static String requestIdOf(EventPayload data) {
+        return switch (data) {
+            case AuthorizationApprovedV1 a -> a.acquirerRequestId();
+            case AuthorizationDeclinedV1 d -> d.acquirerRequestId();
+            case CaptureSucceededV1 c -> c.acquirerRequestId();
+            case CaptureFailedV1 f -> f.acquirerRequestId();
+            case VoidSucceededV1 v -> v.acquirerRequestId();
+            case OperationFailedV1 f -> f.acquirerRequestId();
+            case OperationOutcomeUnknownV1 u -> u.acquirerRequestId();
+            default ->
+                    throw new SagaViolationException(
+                            data.getClass().getSimpleName() + " is not a saga reply");
+        };
     }
 
     private static SagaViolationException violation(SagaInstance s, EventPayload data) {

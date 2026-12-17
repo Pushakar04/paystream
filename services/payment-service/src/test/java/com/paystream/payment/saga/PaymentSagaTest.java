@@ -146,6 +146,38 @@ class PaymentSagaTest {
                     Via.REQUEST);
         }
 
+        /** Reconciliation's answer, synthesized as a reply (Phase 9d), one second later. */
+        Decision resolve(EventPayload answer) {
+            now = now.plusSeconds(1);
+            Decision d = saga.onResolution(p, s, answer, now);
+            apply(d);
+            return d;
+        }
+
+        /** The authorize unanswered through every inquiry: STUCK. */
+        Run stuckInAuthorize() {
+            reply(unknown(AcquirerOperation.AUTHORIZE));
+            for (int i = 0; i < INQUIRY.size(); i++) {
+                due();
+                reply(unknown(AcquirerOperation.AUTHORIZE));
+            }
+            assertThat(s.status()).isEqualTo(SagaStatus.STUCK);
+            return this;
+        }
+
+        AuthorizationApprovedV1 approvedFromFile() {
+            AuthorizationApprovedV1 a = approved();
+            return new AuthorizationApprovedV1(
+                    a.paymentId(),
+                    a.acquirerRequestId(),
+                    a.amountAuthorized(),
+                    a.currency(),
+                    a.authorizationCode(),
+                    a.acquirerReference(),
+                    a.card(),
+                    Via.INQUIRY);
+        }
+
         /** Authorized and capture requested (AUTOMATIC). */
         Run inCapture() {
             reply(approved());
@@ -830,6 +862,115 @@ class PaymentSagaTest {
             Run r = new Run(CaptureMethod.AUTOMATIC).inCapture();
 
             assertThat(r.reply(r.captured()).verdict()).isEqualTo(Decision.Verdict.APPLIED);
+        }
+    }
+
+    /**
+     * 9d: reconciliation.outcome_resolved, correlated by request id, not causation (design §15).
+     */
+    @Nested
+    class Resolution {
+
+        @Test
+        void aStuckAuthorizeResolvedApprovedContinuesToCapture() {
+            Run r = new Run(CaptureMethod.AUTOMATIC).stuckInAuthorize();
+
+            Decision d = r.resolve(r.approvedFromFile());
+
+            assertThat(d.verdict()).isEqualTo(Decision.Verdict.APPLIED);
+            assertThat(d.changes()).hasSize(2);
+            assertThat(d.changes().get(0)).isInstanceOf(Authorized.class);
+            assertThat(d.changes().get(1)).isInstanceOf(CapturePending.class);
+            assertThat(d.command()).isInstanceOf(SagaCommand.Capture.class);
+            assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.CAPTURE_PENDING);
+            assertThat(r.s.status()).isEqualTo(SagaStatus.RUNNING);
+            assertThat(r.s.stuckReason()).isNull();
+        }
+
+        @Test
+        void aStuckAuthorizeTheBankNeverProcessedIsDeclined() {
+            Run r = new Run(CaptureMethod.AUTOMATIC).stuckInAuthorize();
+
+            Decision d =
+                    r.resolve(
+                            r.failed(
+                                    AcquirerOperation.AUTHORIZE,
+                                    OperationFailureCode.NOT_PROCESSED));
+
+            assertThat(d.changes()).containsExactly(new Declined("acquirer_not_processed"));
+            assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.DECLINED);
+            assertThat(r.s.status()).isEqualTo(SagaStatus.COMPLETED);
+        }
+
+        @Test
+        void aResolutionArrivingBeforeTheInquiryAnswerIsAppliedAndTheAnswerIsThenStale() {
+            Run r = new Run(CaptureMethod.MANUAL);
+            r.reply(r.unknown(AcquirerOperation.AUTHORIZE));
+            r.due(); // an inquiry is out
+
+            r.resolve(r.approvedFromFile());
+            Decision answer = r.replyTo(r.last.eventId(), r.approved());
+
+            assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.AUTHORIZED);
+            assertThat(answer.verdict()).isEqualTo(Decision.Verdict.STALE);
+        }
+
+        @Test
+        void aResolutionOfAnotherOperationIsStale() {
+            Run r = new Run(CaptureMethod.AUTOMATIC).stuckInAuthorize();
+
+            Decision d =
+                    r.resolve(r.failed(AcquirerOperation.VOID, OperationFailureCode.NOT_PROCESSED));
+
+            assertThat(d.verdict()).isEqualTo(Decision.Verdict.STALE);
+            assertThat(r.s.status()).isEqualTo(SagaStatus.STUCK);
+        }
+
+        @Test
+        void aRedeliveredResolutionAfterItWasAppliedIsStale() {
+            Run r = new Run(CaptureMethod.MANUAL).stuckInAuthorize();
+            r.resolve(r.approvedFromFile());
+
+            Decision again = r.resolve(r.approvedFromFile());
+
+            assertThat(again.verdict()).isEqualTo(Decision.Verdict.STALE);
+            assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.AUTHORIZED);
+        }
+
+        @Test
+        void aResolutionAfterTheSagaFinishedIsStale() {
+            Run r = new Run(CaptureMethod.AUTOMATIC).inCapture();
+            r.reply(r.captured());
+
+            Decision d =
+                    r.resolve(
+                            new CaptureSucceededV1(
+                                    r.p.publicId(),
+                                    r.key(AcquirerOperation.CAPTURE),
+                                    125_000,
+                                    "INR",
+                                    "acq_ref_2",
+                                    Via.INQUIRY));
+
+            assertThat(d.verdict()).isEqualTo(Decision.Verdict.STALE);
+        }
+
+        @Test
+        void theBankApprovedWhatWeDeclinedTheHoldIsVoided() {
+            Run r = new Run(CaptureMethod.AUTOMATIC);
+            r.reply(
+                    new AuthorizationDeclinedV1(
+                            r.p.publicId(),
+                            r.key(AcquirerOperation.AUTHORIZE),
+                            "do_not_honor",
+                            Via.REQUEST));
+
+            Decision d = r.resolve(r.approvedFromFile());
+
+            assertThat(d.verdict()).isEqualTo(Decision.Verdict.DISCREPANCY);
+            assertThat(d.discrepancy()).isEqualTo(Decision.Discrepancy.LATE_AUTHORIZATION);
+            assertThat(d.command()).isInstanceOf(SagaCommand.Void.class);
+            assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.DECLINED);
         }
     }
 

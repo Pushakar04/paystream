@@ -33,7 +33,7 @@ class KafkaTopicsConfigTest {
         runner.withPropertyValues("KAFKA_PROVISION_TOPICS=true")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
-                    assertThat(topics(context)).hasSize(3);
+                    assertThat(topics(context)).hasSize(4);
                 });
         Duration took = Duration.ofNanos(System.nanoTime() - start);
         // admin operation-timeout 5s + close-timeout 2s, plus slack for a slow CI machine.
@@ -49,7 +49,10 @@ class KafkaTopicsConfigTest {
         });
     }
 
-    /** Events, the saga's commands (Phase 7) and the reply consumer's dead letters. */
+    /**
+     * Events, the saga's commands (Phase 7), and the dead letters of the reply consumer and of the
+     * resolution consumer (Phase 9d).
+     */
     @Test
     void theServiceProvisionsTheTopicsItProduces() {
         runner.withPropertyValues("KAFKA_PROVISION_TOPICS=true")
@@ -66,7 +69,11 @@ class KafkaTopicsConfigTest {
                                         tuple(
                                                 "paystream.authorization.replies.v1"
                                                         + ".payment-service-saga.dlt",
-                                                Topics.AUTHORIZATION_REPLIES.partitions())));
+                                                Topics.AUTHORIZATION_REPLIES.partitions()),
+                                        tuple(
+                                                "paystream.reconciliation.events.v1"
+                                                        + ".payment-service-resolutions.dlt",
+                                                Topics.RECONCILIATION_EVENTS.partitions())));
     }
 
     @Test
