@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Design approved (P10-1..15, §11). 10a merged (#35, §12); **10b** in review (§13); 10c to do |
-| **Branch** | `phase/10-webhooks` (design), `phase/10a-endpoints`, `phase/10b-delivery` |
+| **Status** | Design approved (P10-1..15, §11). 10a merged (#35, §12), 10b merged (#36, §13); **10c** in review (§14). Both exit criteria met |
+| **Branch** | `phase/10-webhooks` (design), `phase/10a-endpoints`, `phase/10b-delivery`, `phase/10c-log-redelivery` |
 | **Blueprint sections** | §2.1 FR-10 (webhook registration, signed delivery, retries, delivery log, manual redelivery); §2.2 NFR "first delivery attempt p95 < 5 s"; §2.3 (webhooks at-least-once, unordered); §2.4 F8 (endpoint down for hours); §5 (notification-service row); §7.2 (webhook endpoints API); §8.4 (`notification_db`); §12.6 (delivery failure and retry); §14.1 (merchant webhook: 10 s timeout, per-host bulkhead); §15 (webhook signatures, SSRF protection); ADR-011 (retries scheduled in the DB); §19.2 row 10 |
 | **Exit criteria (blueprint §19.2)** | **A failing endpoint follows the retry schedule.** **A signature-verification sample is in the README.** |
 | **Planned PRs** | **10a** notification-service skeleton, endpoint management API, secrets (encrypted, rotation), SSRF check at registration, gateway routes · **10b** event consumer → public events → deliveries; the delivery scheduler (lease, signed POST through an SSRF-safe client, the schedule, DEAD, auto-disable) · **10c** delivery log + manual redelivery, sample receiver + README verification, E2E, learning doc (P10-14) |
@@ -676,4 +676,90 @@ At-least-once delivery and why the receiver must be idempotent · HMAC signature
 - **Full build:** BUILD SUCCESS, 1,485 tests (1,445 at 10a).
 - **Found by the tests:** the `MANUAL` keyword (Flyway failed); the `IF()` for `failing_since` had been lost in a reformat (EndpointApiIT went 500); HttpClient advertised `Accept-Encoding` (now off); `ResultSet.wasNull()` read after the wrong column in a test helper.
 - **Not measured:** the first-attempt p95 (< 5 s, blueprint NFR). The timer exists; numbers come with Phase 11/12 load tests, not before.
+
+## 14. Implementation notes (PR 10c: delivery log, redelivery, the README sample, E2E)
+
+### 14.1 What was built
+
+| Part | Where | Notes |
+|---|---|---|
+| Event | `GET /v1/events/{evt_}` | The public body **exactly as sent** (the bytes every attempt signs), `application/json` |
+| Event's deliveries | `GET /v1/events/{evt_}/deliveries` | One per endpoint (≤ 16 per mode: not paginated) |
+| Endpoint log | `GET /v1/webhook-endpoints/{whe_}/deliveries` | Newest first; `limit` 1–100 (default 20), `starting_after=whd_…`, `status=pending\|in_flight\|succeeded\|dead`; `{"object":"list","data":[…],"has_more":…}` |
+| Delivery | `GET /v1/webhook-deliveries/{whd_}` | The delivery with **every attempt** (`attempt`, `redelivery`, `started_at`, `duration_ms`, `status_code`, `error`) |
+| Redelivery | `POST /v1/webhook-deliveries/{whd_}/redeliver` | 202. 409 `DELIVERY_IN_PROGRESS` (PENDING or IN_FLIGHT), 409 `ENDPOINT_DISABLED`. OWNER/ADMIN/DEVELOPER or an API key |
+| Schema | `V4__redelivery.sql` | `webhook_deliveries.redelivery` (the next attempt is a merchant's redelivery) + `ix_deliveries_endpoint_status` for the filtered log |
+| Rules | `log/DeliveryLogService`, `endpoint/Access` | Access rules shared with the endpoint API (merchant scope, API key = its mode, writes need a write role, 404 for anything not visible) |
+| Store | `infrastructure/DeliveryLogStore` | Read side: one query shape (delivery + endpoint + event + latest attempt), merchant-scoped, deleted endpoints hidden; `DeliveryStore.redeliver` (status-guarded UPDATE) |
+| Sample | `samples/webhook-receiver/WebhookReceiver.java` | JDK only, `java WebhookReceiver.java`: raw-body HMAC, constant-time compare, 5-minute window, either secret during a rotation, dedupe by event id; `/_control` for the E2E only |
+| README | "Receiving webhooks" | Headers, the four verification rules, the sample's `verify` (identical to the file, **enforced by a test**), the test vector, how to run the receiver (bash and PowerShell) |
+| E2E | `scripts/e2e/phase-10.sh` (`make e2e`) | Payments → the sample receiver: verified body = `GET /v1/events`, schedule, DEAD, redelivery, rotation, SSRF at registration, forged and old signatures |
+
+**Delivery wire format:**
+
+```json
+{ "id": "whd_01MA…", "object": "webhook_delivery", "livemode": false,
+  "endpoint_id": "whe_01MA…", "event_id": "evt_01MA…", "event_type": "payment.captured",
+  "status": "dead", "attempt_count": 4, "next_attempt_at": null, "dead_reason": "schedule_exhausted",
+  "last_attempt": { "attempt": 4, "redelivery": false, "started_at": "…", "duration_ms": 3,
+                    "status_code": 503, "error": "http_status" },
+  "created_at": "…", "completed_at": "…",
+  "attempts": [ … ] }                 ← GET /v1/webhook-deliveries/{id} only
+```
+
+### 14.2 Changes from the design (and why)
+
+1. **`GET /v1/webhook-deliveries/{id}` added.** §5.1 had only lists. Showing every attempt needs one place, and the E2E checks the schedule's gaps there. The lists show `last_attempt` only.
+2. **A failed redelivery is DEAD with `dead_reason = redelivery_failed`** (not `schedule_exhausted` again), so the log says what happened. As designed, the schedule does not restart.
+3. **A redelivery whose lease is lost is sent again**, even past the 11th attempt. The scheduled rule ("lease lost on the last attempt → DEAD") is about the schedule; a redelivery is outside it, and the merchant asked for one answer that never came.
+4. **Deleted endpoint → its deliveries are 404** (the endpoint is gone for the merchant, so is its log). A **disabled** endpoint's log stays readable; redelivery answers 409 until it is enabled again.
+5. **`GET /v1/events/{id}` is 404 for an event no endpoint subscribed to**, since those aren't stored (§13.2).
+6. **Error codes** follow the existing upper-case style: `DELIVERY_IN_PROGRESS`, `ENDPOINT_DISABLED` (§5.1 wrote them in lower case).
+7. **A PENDING delivery can't be hurried.** "Redeliver" on one waiting 24 h for its next attempt is 409 `DELIVERY_IN_PROGRESS`, as §2.9 says. A "retry now" button would be a separate, deliberate feature (it would let a merchant bypass the backoff that protects them).
+
+### 14.3 Design points worth knowing
+
+- **Concurrent redeliveries make one attempt:** the UPDATE is guarded by `status IN ('SUCCEEDED','DEAD')`, so of 6 simultaneous POSTs exactly one gets 202 (`DeliveryLogIT`).
+- **The cursor is `(created_at, id)`**, not `created_at` alone: two deliveries created in the same microsecond would otherwise be skipped or repeated across pages. A cursor that isn't a delivery of this endpoint is 400.
+- **The README can't drift from tested code.** `SampleReceiverTest` compiles the sample with the JDK's compiler, checks it against `Signer` and the published vector, and fails if the README's snippet differs from the file's `README:begin/end` block (mutation M9).
+- **The E2E's first delivery took 1.5–2.7 s** from the payment request (which includes the payment saga and the acquirer simulator). That is one local sample each run, **not** evidence for the "p95 < 5 s" NFR. The timer `paystream.webhooks.first_attempt_delay` is there for the load tests (Phase 11/12).
+
+### 14.4 Evidence
+
+- **notification-service unit (112):** 10b's 106 + `SampleReceiverTest` (6): Signer's headers verify; the published vector; another secret, one changed byte, reformatted JSON refused; ±300 s accepted, ±301 s refused, a re-timestamped replay refused; either secret during a rotation, the old one not after; malformed headers; README = sample.
+- **ITs (43):**
+  - `DeliveryLogIT` (7):
+    - a delivery's attempts, `next_attempt_at` and `last_attempt`, the same delivery in the endpoint log and in the event's deliveries;
+    - pagination (5 rows by 2: 2, 2, 1, `has_more` true/true/false, newest first) and `status` filter; 400 for a bad status, limit 0 or 101, a non-`whd_` cursor, a cursor of another merchant's delivery;
+    - the event body = the bytes the stub received; a live key, another merchant, a malformed or unknown id → 404;
+    - redelivery of a SUCCEEDED delivery: same bytes and event id, attempt row `redelivery = true`; a failed redelivery → DEAD `redelivery_failed` with no further attempt an hour later;
+    - 409 `DELIVERY_IN_PROGRESS`, 409 `ENDPOINT_DISABLED`, VIEWER reads but can't redeliver (403), re-enabled → redelivered;
+    - another merchant's or a deleted endpoint's delivery → 404;
+    - 6 concurrent redeliveries → one 202, five 409, one extra POST.
+  - `DeliveryClaimIT` (5, +1): a redelivery's lost lease at attempt 12 → claimed again as 13, logged `lease_expired` with `redelivery = true`.
+  - 10b's `DeliveryIT` (11), `EndpointApiIT` (14), `NotificationGrantsIT` (6) unchanged, all passing.
+- **E2E** `scripts/e2e/phase-10.sh`: **30/30, twice** (make up-lite, merchant-service and gateway from this branch):
+  - SSRF URLs → 422;
+  - a payment's `payment.captured` verified by the README sample, and `GET /v1/events` returns exactly the verified bytes with no internal fields;
+  - 503, 503, 200 with gaps of 1,042/2,075 ms and 1,045/2,084 ms for the 1 s/2 s schedule (never early);
+  - DEAD `schedule_exhausted` after 4 attempts → redelivery 202 → delivered, logged as a redelivery;
+  - rotation: old secret verifies during the overlap, new secret after redeploy; `PT0S` → old secret rejected;
+  - a forged signature and a 10-minute-old timestamp → 400;
+  - 0 dead-lettered events.
+- **Mutations** (each applied, run, caught, reverted):
+
+  | Mutation | Caught by |
+  |---|---|
+  | M1 redeliver a PENDING/IN_FLIGHT delivery | `DeliveryLogIT` in-progress test and the concurrency test |
+  | M2 a failed redelivery follows the schedule | `DeliveryLogIT.aRedeliveryIsOneExtraAttemptThatDoesNotRestartTheSchedule` |
+  | M3 API keys see both modes | `DeliveryLogIT` event and not-found tests |
+  | M4 a deleted endpoint's log stays visible | `DeliveryLogIT.anotherMerchantsOrADeletedEndpointsDeliveryIsNotFound` |
+  | M5 redeliver to a disabled endpoint | `DeliveryLogIT.notWhileInProgressNotToADisabledEndpointAndOnlyWithAWriteRole` |
+  | M6 inclusive cursor (`<=`) | `DeliveryLogIT.theEndpointLogIsNewestFirstPaginatedAndFilterable` |
+  | M7 a lost redelivery lease → DEAD | `DeliveryClaimIT.aRedeliveryWhoseLeaseIsLostIsSentAgainEvenAfterTheLastScheduledAttempt` |
+  | M8 the sample ignores the timestamp window | `SampleReceiverTest` (window test; README test, since the snippet then differs) |
+  | M9 the README snippet edited | `SampleReceiverTest.theReadmeShowsExactlyTheTestedCode` |
+- **Full build:** BUILD SUCCESS, **1,499 tests** (1,485 at 10b).
+- **Exit criteria (blueprint §19.2):** *a failing endpoint follows the retry schedule* — `DeliveryIT` (production table, test clock) and the E2E (compressed table, real time); *a signature-verification sample is in the README* — "Receiving webhooks", tested by `SampleReceiverTest` and used by every E2E delivery.
+- **Learning doc:** [`docs/learning/phase-10-concepts.md`](../learning/phase-10-concepts.md) (14 concepts, 10 self-check questions).
 

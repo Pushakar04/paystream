@@ -119,7 +119,9 @@ public class DeliveryScheduler implements SmartLifecycle {
                     for (LostAttempt lost : store.lockExpiredLeases(now, room)) {
                         store.recordLost(lost, lease);
                         meters.counter("paystream.webhooks.leases_expired").increment();
-                        if (lost.attempt() >= schedule.maxAttempts()) {
+                        // A redelivery whose result was lost is sent again: it is the one attempt
+                        // the merchant asked for, and it never got an answer.
+                        if (!lost.redelivery() && lost.attempt() >= schedule.maxAttempts()) {
                             store.dead(lost.deliveryId(), "schedule_exhausted", now);
                         } else {
                             Claimed again = new Claimed(lost.deliveryId(), lost.attempt() + 1);

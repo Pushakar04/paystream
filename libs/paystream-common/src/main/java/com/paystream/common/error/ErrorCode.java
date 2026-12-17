@@ -38,6 +38,8 @@ public enum ErrorCode {
     EMAIL_ALREADY_REGISTERED(409, "Email already registered"),
     LAST_OWNER(409, "A merchant must keep at least one active owner"),
     ENDPOINT_LIMIT_REACHED(409, "Webhook endpoint limit reached"),
+    DELIVERY_IN_PROGRESS(409, "This webhook delivery is still being sent"),
+    ENDPOINT_DISABLED(409, "The webhook endpoint is disabled"),
     // 422
     IDEMPOTENCY_KEY_REUSED(422, "Idempotency key reused with a different request"),
     AMOUNT_EXCEEDS_CAPTURABLE(422, "Amount exceeds capturable amount"),
