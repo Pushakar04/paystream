@@ -82,6 +82,120 @@ docker compose --project-directory deploy/docker-compose -f deploy/docker-compos
 | http://localhost:9090 | Prometheus |
 | http://localhost:8089 | Kafka UI (start with `--profile tools`) |
 
+## Receiving webhooks
+
+Register an endpoint (`POST /v1/webhook-endpoints`, the `secret` is shown once) and Paystream POSTs each event it subscribes to:
+
+```
+POST /your/webhook/path
+Content-Type: application/json; charset=UTF-8
+User-Agent: Paystream-Webhooks/1.0
+Paystream-Event-Id: evt_01MA...
+Paystream-Event-Type: payment.captured
+Paystream-Signature: t=1734084931,v1=607cc8a1...
+```
+
+**Verify every request before trusting it:**
+1. `v1` = hex HMAC-SHA256 with your secret (as UTF-8) as the key, over `t + "." + raw body`. Use the **raw bytes** you received, not JSON you parsed and re-serialized: one space changes the signature.
+2. Compare in **constant time**.
+3. Refuse a `t` more than 5 minutes from now, so a captured request can't be replayed later.
+4. While a secret rotation overlaps, the header carries two `v1` values (new secret, old secret). Accept a match with either.
+
+Then:
+- **Deduplicate by `Paystream-Event-Id`.** Delivery is at-least-once: the same event can arrive twice.
+- **Answer 2xx within 10 s** and do slow work afterwards.
+
+Anything other than a 2xx is retried for about 3 days: 30 s, 2 m, 10 m, 30 m, 1 h, 3 h, 6 h, 12 h, 24 h, 24 h. Redirects are not followed. An endpoint that has failed for 72 h is disabled. Events can arrive out of order: `data.object_version` tells you which state of the object is newer.
+
+Java (JDK only), from [`samples/webhook-receiver/WebhookReceiver.java`](samples/webhook-receiver/WebhookReceiver.java). `SampleReceiverTest` compiles that file, checks it against our signer and fails if this snippet drifts from it:
+
+```java
+/** A signature older or newer than this is refused: a captured request can't be replayed. */
+static final long TOLERANCE_SECONDS = 300;
+
+/**
+ * True if {@code Paystream-Signature} ({@code t=<unix seconds>,v1=<hex>[,v1=<hex>]}) carries a
+ * valid HMAC-SHA256 of {@code t + "." + rawBody} under one of {@code secrets}, and {@code t} is
+ * within 5 minutes of now. During a rotation Paystream sends two v1 values (new and old secret):
+ * any match is enough.
+ */
+public static boolean verify(
+        String signatureHeader, byte[] rawBody, List<String> secrets, long nowSeconds) {
+    if (signatureHeader == null) {
+        return false;
+    }
+    long t = -1;
+    List<String> signatures = new ArrayList<>();
+    for (String part : signatureHeader.split(",")) {
+        String[] kv = part.trim().split("=", 2);
+        if (kv.length != 2) {
+            return false;
+        }
+        if (kv[0].equals("t")) {
+            try {
+                t = Long.parseLong(kv[1]);
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        } else if (kv[0].equals("v1")) {
+            signatures.add(kv[1]);
+        } // other schemes (v2, ...) are ignored: they may be added later
+    }
+    if (t < 0 || Math.abs(nowSeconds - t) > TOLERANCE_SECONDS) {
+        return false;
+    }
+    for (String secret : secrets) {
+        byte[] expected = hmacHex(secret, t, rawBody).getBytes(StandardCharsets.US_ASCII);
+        for (String candidate : signatures) {
+            // constant time: an attacker can't learn the signature byte by byte from timings
+            if (MessageDigest.isEqual(expected, candidate.getBytes(StandardCharsets.US_ASCII))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/** hex(HMAC-SHA256(key = secret as UTF-8, message = t + "." + rawBody)). */
+static String hmacHex(String secret, long t, byte[] rawBody) {
+    try {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        mac.update((t + ".").getBytes(StandardCharsets.UTF_8));
+        return HexFormat.of().formatHex(mac.doFinal(rawBody));
+    } catch (Exception e) {
+        throw new IllegalStateException(e);
+    }
+}
+```
+
+**Test vector**, to check an implementation in any language:
+
+| | |
+|---|---|
+| secret | `whsec_test_secret_for_the_readme_000000000000` |
+| `t` | `1734084931` |
+| raw body | `{"id":"evt_01JG7A00000000000000000016","object":"event","type":"payment.captured"}` |
+| expected `v1` | `607cc8a1611348c23e2b662c25849aa373838b09bfae04811af478493e59f2e4` |
+
+The sample receiver, runnable as is:
+
+```bash
+WEBHOOK_SECRETS=whsec_your_secret java samples/webhook-receiver/WebhookReceiver.java
+```
+
+On Windows (PowerShell):
+
+```powershell
+$env:WEBHOOK_SECRETS="whsec_your_secret"; java samples/webhook-receiver/WebhookReceiver.java
+```
+
+Register `http://localhost:4242/webhooks` as a **test-mode** endpoint. Plain `http` to localhost is allowed only by the local profile, and only in test mode. Deliveries are visible in:
+- `GET /v1/webhook-endpoints/{id}/deliveries`
+- `GET /v1/webhook-deliveries/{id}`
+
+A delivery can be sent again with `POST /v1/webhook-deliveries/{id}/redeliver`.
+
 ## Repository layout
 
 ```
