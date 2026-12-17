@@ -32,3 +32,6 @@ load-tests/k6/results/raw/
 
 # jqwik property-test failure database (local only)
 .jqwik-database
+
+# acquirer-simulator activity files (Phase 9c)
+var/

@@ -25,6 +25,7 @@ simulator:
   latency-min: ${ACQUIRER_LATENCY_MIN:100ms}    # every call, blueprint NFR assumption (not measured)
   latency-max: ${ACQUIRER_LATENCY_MAX:800ms}
   slow-delay: ${ACQUIRER_SLOW_DELAY:5s}         # the tok_*timeout* tokens: longer than the caller's read timeout
+  files-dir: ${ACQUIRER_FILES_DIR:./var/acquirer-files}   # daily activity files, the bank's memory (Phase 9c)
 
 management:
   endpoints:

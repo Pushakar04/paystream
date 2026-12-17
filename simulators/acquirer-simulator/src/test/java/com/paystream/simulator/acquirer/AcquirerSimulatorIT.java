@@ -43,6 +43,18 @@ class AcquirerSimulatorIT {
     @org.springframework.test.context.DynamicPropertySource
     static void apiKey(org.springframework.test.context.DynamicPropertyRegistry registry) {
         registry.add("simulator.api-key", () -> KEY);
+        registry.add("simulator.files-dir", () -> FILES.toString());
+    }
+
+    /** The activity files of this run (Phase 9c). */
+    private static final java.nio.file.Path FILES = tempDir();
+
+    private static java.nio.file.Path tempDir() {
+        try {
+            return java.nio.file.Files.createTempDirectory("acquirer-files");
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static final Duration READ_TIMEOUT = Duration.ofMillis(500);
@@ -192,6 +204,39 @@ class AcquirerSimulatorIT {
                                         KEY)
                                 .statusCode())
                 .isEqualTo(400);
+    }
+
+    /** Phase 9 §2.7: every recorded operation is in the day's file once the day is closed. */
+    @Test
+    void theDaysActivityFileListsEveryRecordedOperation() throws Exception {
+        send("POST", "/authorize", authorize("pay_f:authorize:1", "tok_visa"), KEY);
+        send("POST", "/capture", capture("pay_f:capture:1", "pay_f:authorize:1", 700), KEY);
+        send("POST", "/authorize", authorize("pay_g:authorize:1", "tok_decline_do_not_honor"), KEY);
+
+        var closed = send("POST", "/_sim/files/close", null, KEY);
+
+        assertThat(closed.statusCode()).isEqualTo(200);
+        String name = json.readTree(closed.body()).path("file").asString();
+        List<String> lines = java.nio.file.Files.readAllLines(FILES.resolve(name));
+        assertThat(lines).hasSize(5);
+        assertThat(lines.get(1)).startsWith("pay_f:authorize:1,authorize,APPROVED,1000,INR,acq_");
+        assertThat(lines.get(2)).startsWith("pay_f:capture:1,capture,SUCCEEDED,700,INR,acq_");
+        assertThat(lines.get(3)).startsWith("pay_g:authorize:1,authorize,DECLINED,,");
+        assertThat(lines.getLast()).isEqualTo("TRAILER,3,1700");
+        assertThat(send("POST", "/_sim/files/close?date=2026-13-01", null, KEY).statusCode())
+                .isEqualTo(400);
+    }
+
+    /** Phase 9 §6.3: with the status endpoint down, an inquiry can't find anything out. */
+    @Test
+    void aStatusOutageMakesInquiriesFail() throws Exception {
+        send("POST", "/authorize", authorize("pay_h:authorize:1", "tok_visa"), KEY);
+
+        send("POST", "/_sim/status-outage?enabled=true", null, KEY);
+        assertThat(send("GET", "/status/pay_h:authorize:1", null, KEY).statusCode()).isEqualTo(503);
+
+        send("POST", "/_sim/status-outage?enabled=false", null, KEY);
+        assertThat(send("GET", "/status/pay_h:authorize:1", null, KEY).statusCode()).isEqualTo(200);
     }
 
     @Test
