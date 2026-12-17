@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Design approved (P10-1..15, §11). **10a** in review (§12); 10b, 10c to do |
-| **Branch** | `phase/10-webhooks` (design), `phase/10a-endpoints` |
+| **Status** | Design approved (P10-1..15, §11). 10a merged (#35, §12); **10b** in review (§13); 10c to do |
+| **Branch** | `phase/10-webhooks` (design), `phase/10a-endpoints`, `phase/10b-delivery` |
 | **Blueprint sections** | §2.1 FR-10 (webhook registration, signed delivery, retries, delivery log, manual redelivery); §2.2 NFR "first delivery attempt p95 < 5 s"; §2.3 (webhooks at-least-once, unordered); §2.4 F8 (endpoint down for hours); §5 (notification-service row); §7.2 (webhook endpoints API); §8.4 (`notification_db`); §12.6 (delivery failure and retry); §14.1 (merchant webhook: 10 s timeout, per-host bulkhead); §15 (webhook signatures, SSRF protection); ADR-011 (retries scheduled in the DB); §19.2 row 10 |
 | **Exit criteria (blueprint §19.2)** | **A failing endpoint follows the retry schedule.** **A signature-verification sample is in the README.** |
 | **Planned PRs** | **10a** notification-service skeleton, endpoint management API, secrets (encrypted, rotation), SSRF check at registration, gateway routes · **10b** event consumer → public events → deliveries; the delivery scheduler (lease, signed POST through an SSRF-safe client, the schedule, DEAD, auto-disable) · **10c** delivery log + manual redelivery, sample receiver + README verification, E2E, learning doc (P10-14) |
@@ -233,7 +233,7 @@ any     ──DELETE──▶ DELETED (row kept: the delivery log refers to it; 
 - **`failing_since`** is set on the first failure after a success and cleared by any 2xx. The scheduler disables the endpoint once `failing_since` is older than 72 h. Log ERROR + counter `paystream.webhooks.endpoints.disabled{reason}`. A real system would also email the merchant; we have no email (§1.1).
 - A **DISABLED** endpoint gets no new deliveries. Its pending deliveries are not sent (they go `DEAD`, reason `endpoint_disabled`) and can be redelivered once it is re-enabled.
 - **Manual redelivery** (`POST /v1/webhook-deliveries/{id}/redeliver`) works on SUCCEEDED or DEAD deliveries of an ENABLED endpoint:
-  - it makes the delivery due now, as one extra attempt (`manual = true` in the log);
+  - it makes the delivery due now, as one extra attempt (`redelivery = true` in the log; the column was planned as `manual`, a MySQL 8.4 keyword, §13.2);
   - it does not restart the schedule: if it fails, the delivery is DEAD again;
   - a delivery that is PENDING or IN_FLIGHT answers 409 `delivery_in_progress`.
 
@@ -356,7 +356,7 @@ CREATE TABLE webhook_deliveries (
 CREATE TABLE webhook_delivery_attempts (
   delivery_id   BINARY(16)   NOT NULL,
   attempt       INT          NOT NULL,
-  manual        BOOLEAN      NOT NULL,
+  redelivery    BOOLEAN      NOT NULL,   -- planned as `manual` (a MySQL 8.4 keyword, §13.2)
   started_at    DATETIME(6)  NOT NULL,
   duration_ms   INT          NOT NULL,
   status_code   SMALLINT     NULL,                     -- NULL: no HTTP response
@@ -608,3 +608,72 @@ At-least-once delivery and why the receiver must be idempotent · HMAC signature
   | M6 re-enable keeps `failing_since` | `EndpointApiIT.reEnablingAFailingEndpointClearsFailingSince` |
 - **Full build:** BUILD SUCCESS, 1,445 tests (1,339 at `phase-09`).
 - **Found by the tests:** `cond ? boolean : Boolean` unboxed a null `livemode` (a user listing both modes) → NPE → 500. Rewritten without the ternary.
+
+## 13. Implementation notes (PR 10b: public events, fan-out, the delivery scheduler)
+
+### 13.1 What was built
+
+| Part | Where | Notes |
+|---|---|---|
+| Public contract | `libs/paystream-event-contracts`: `paystream-events/public/schemas/<type>/v1/r1.json` + `public/samples/…` (10 types, 14 samples), in `schemas.lock` | `{id evt_, object "event", type, created, livemode, data{object, object_version}}`. `data.object` is a payment (`id, object, status, amount, currency` + per-type fields) or a refund (`id re_, payment_id, amount, currency, status`). `PublicWebhookContractsTest`: schemas valid, samples valid, each sample matches its internal sample, **no internal field names** (`producer`, `correlation_id`, `acquirer_request_id`, …) |
+| Mapper | `event/PublicEvents` (pure) | Internal envelope → public body bytes, rendered once. `PublicEventsTest`: for every public sample, mapping the paired **internal** sample gives exactly those bytes (samples written independently, in Python) |
+| Consumer | `messaging/PaymentEventsListener`, `KafkaConfig` | Group `notification-service` on `payment.events`; RECORD ack; transient DB errors retried forever, anything else → `payment.events.notification-service.dlt` (same pattern as the ledger). Internal-only types are skipped (counter) |
+| Fan-out | `event/FanOut` | One transaction: inbox record, event row, one PENDING delivery per **enabled** subscribed endpoint of the same merchant **and mode**; wakes the scheduler after commit |
+| Schema | `V2__inbox.sql` (verbatim `inbox.sql`), `V3__webhook_deliveries.sql` | `webhook_events`, `webhook_deliveries`, `webhook_delivery_attempts` as §4, with CHECKs tying `status` to its columns, + `ix_endpoints_failing` |
+| Scheduler | `delivery/DeliveryScheduler` | Every 500 ms or on wake: auto-disable; then in **one short transaction**: expired leases (`lease_expired` attempt row; reclaimed, or DEAD if it was the last) and due rows `FOR UPDATE SKIP LOCKED` → IN_FLIGHT, `attempts + 1`, lease 30 s. Commits **before** any HTTP call; the POSTs run on virtual threads |
+| Worker | `delivery/DeliveryWorker` | Reads the job (guarded by `attempts`), signs, POSTs with no transaction open, records the result in a short transaction **guarded by `status = IN_FLIGHT AND attempts = n`** (a stale worker writes nothing), updates `failing_since` |
+| Retry | `delivery/RetrySchedule` | The §2.6 table from config, ±10 % jitter; 11 attempts, 70 h 42 m 30 s |
+| Signature | `delivery/Signer` | `Paystream-Signature: t=<unix s>,v1=<hex HMAC-SHA256(secret, t + "." + body)>[,v1=<previous secret>]`. Test vectors computed in Python |
+| HTTP | `delivery/WebhookHttpClient`, `delivery/SafeDnsResolver` | Apache HttpClient 5: **the SSRF check is the client's DNS resolver** (same rule as registration); no redirects, retries, cookies, compression, or JVM proxy; total deadline 10 s; reads ≤ 1 KB. A second client with the local exception exists only when `allow-insecure-local-urls` is on |
+| Per-host limit | `delivery/HostLimiter` | 5 per host, 50 in total; no permit → the claim is given back (`attempts - 1`), no attempt spent |
+| Ids | `IdPrefix.WEBHOOK_DELIVERY` (`whd_`) | Used in logs now, in the API in 10c |
+
+**Metrics:** `paystream.webhooks.events{type}`, `…deliveries.created`, `…attempts{outcome,error}`, `…first_attempt_delay` (timer: the NFR "p95 < 5 s" is measured from here, no claim made yet), `…leases_expired`, `…host_limited`, `…endpoints.disabled{reason}`, `paystream.consumer.dlt`.
+
+### 13.2 Changes from the design (and why)
+
+1. **Two migrations, V2 inbox and V3 deliveries.** The inbox DDL is copied verbatim from the library (the ledger's `InboxMigrationTest` pattern); keeping it its own file keeps that comparison trivial.
+2. **Events no endpoint subscribes to are not stored** (§2.4 stored every public event). Nothing would send them or show them; the inbox still records them, so a redelivered Kafka message is still a no-op. An endpoint created later doesn't get older events anyway (§2.4).
+3. **`received_at` on `webhook_events`** (when we consumed it, vs `created_at`, when it happened): the gap is the consumer lag, useful for the first-attempt NFR.
+4. **Disabled/deleted endpoints: their deliveries go DEAD when they come due**, not in a sweep when the endpoint is disabled. A sweep would lock delivery rows from the endpoint API's transaction (cross-table locks with the scheduler). The result is the same: nothing is sent, `dead_reason` `endpoint_disabled`/`endpoint_deleted`, an attempt row with the same `error_kind`, and `failing_since` untouched (not the merchant's failure).
+5. **`manual` → `redelivery`** in `webhook_delivery_attempts`: `MANUAL` is a keyword in MySQL 8.4 (Flyway failed on it). Found by the first IT run.
+6. **`failing_since` is not part of the endpoint PATCH** (it was a plain column write in 10a). The worker sets it without bumping `version`, so a PATCH that read the row before would write the old `NULL` back: a lost update that would keep a dead endpoint from ever being auto-disabled. Now `failing_since = IF(:reEnable, NULL, failing_since)`.
+7. **`notification_app` gets DELETE on `processed_events` only** (the inbox purge, as the ledger). Every other table is still no-DELETE; `NotificationGrantsIT` checks both.
+8. **Extra CHECKs and an index**: PENDING ↔ `next_attempt_at`, IN_FLIGHT ↔ `lease_until`, DEAD ↔ `dead_reason`, done ↔ `completed_at`, `attempts ≥ 0`; `ix_endpoints_failing (status, failing_since)` for the auto-disable scan.
+
+### 13.3 Design points worth knowing
+
+- **All time comes from the application clock**, passed into SQL as `now` (never `NOW()` in a comparison). That is what lets the exit-criterion IT run the **production** 70.7 h schedule in seconds with a test clock, with jitter 0.
+- **A lost result is not a lost delivery.** A worker that dies mid-POST leaves the row IN_FLIGHT; after the lease (30 s, ≥ HTTP timeout + 5 s, checked at startup) the next pass records attempt *n* as `lease_expired` and sends attempt *n + 1*. The merchant may get the event twice: webhooks are at-least-once (§2.3), and `Paystream-Event-Id` lets them deduplicate.
+- **The guard is `attempts`, not only `status`.** The mutation run showed why the test must write the stale result **while the newer attempt is still IN_FLIGHT**: then only `attempts = n` tells the two claims apart.
+- **`SKIP LOCKED` is for throughput, not correctness.** Without it, two schedulers would still claim disjoint rows (the second waits, then re-reads them as IN_FLIGHT); it just stops one instance from waiting on another's locks.
+- **No proxy for webhooks.** A forward proxy resolves the host itself, so our resolver's check would be checked against nothing. The client ignores the JVM's proxy settings on purpose.
+- **A secret we can't decrypt is our fault**, recorded as `secret_unreadable`, retried on the schedule, and **not** counted toward auto-disabling the merchant's endpoint.
+
+### 13.4 Evidence
+
+- **Contracts lib:** 510 tests (`PublicWebhookContractsTest` 4 new).
+- **notification-service unit (106):** `PublicEventsTest` 4, `RetryScheduleTest` (the production table, 11 attempts, the 70 h 42 m 30 s span, DEAD after 11, jqwik: jitter always within ±10 %), `SignerTest` (Python vectors, two secrets, empty body), `HostLimiterTest`, `PaymentEventsListenerTest` (public → fan-out, internal → skipped, unknown version of a public type → DLT, malformed → DLT), plus 10a's 88.
+- **ITs against MySQL + Kafka (35):**
+  - `DeliveryIT` (11):
+    - a Kafka event reaches exactly the subscribed endpoint (not another type, not live mode, not another merchant), with the stored bytes, `Paystream-Event-Id`/`-Type`, and a signature the test recomputes with its own HMAC;
+    - **exit criterion:** an always-503 endpoint is attempted at t0, then exactly after each wait of the production table, **never one second early**, DEAD `schedule_exhausted` after 11; `failing_since = t0`; still ENABLED at 72 h − 1 s, DISABLED `FAILING` at 72 h;
+    - 500, 500, 200 → SUCCEEDED and `failing_since` cleared; a 301 is a failure and not followed; **DNS rebinding** (public at registration, 127.0.0.1 at send) → `blocked_address`, nothing sent; a 3 s answer → `timeout` at 2 s; during a rotation both secrets sign, after the overlap only the new one; disabled/deleted endpoint → DEAD, nothing sent; one slow host gets 5 at a time, 2 given back with no attempt spent, another host not held up; duplicate event → one delivery; unsubscribed event not stored.
+  - `DeliveryClaimIT` (4): two concurrent claims of 20 rows are disjoint and complete; an expired lease is recorded and re-sent while the lost worker's result **and** its job are refused; a lease lost on attempt 11 → DEAD; a claim given back doesn't spend an attempt.
+  - `EndpointApiIT` (14, +1): a PATCH doesn't undo the worker's `failing_since`.
+  - `NotificationGrantsIT` (6, +2): the only DELETE is on `processed_events`; the delivery CHECKs refuse inconsistent rows.
+- **Mutations** (each applied, run, caught, reverted):
+
+  | Mutation | Caught by |
+  |---|---|
+  | M1 result write guarded by status only (no `attempts = n`) | `DeliveryClaimIT.anExpiredLeaseIsRecordedAndTheDeliveryIsSentAgain` (survived the first version of the test; test fixed) |
+  | M2 the strict client's resolver allows private addresses | `DeliveryIT.aHostThatNowResolvesToAPrivateAddressIsNotContacted` |
+  | M3 every failure moves `failing_since` | `DeliveryIT` schedule test, `oneSuccessStopsTheAutoDisableClock` |
+  | M4 giving a claim back spends the attempt | `DeliveryClaimIT.aClaimGivenBackDoesNotSpendAnAttempt`, `DeliveryIT.oneSlowHostCannotTakeMoreThanItsShare` |
+  | M5 auto-disable ignores the 72 h | `DeliveryIT` schedule test |
+  | M6 the worker ignores the endpoint's status | `DeliveryIT.aDisabledOrDeletedEndpointGetsNothingAndItsDeliveryIsDead` |
+  | M7 a PATCH always clears `failing_since` | `EndpointApiIT.aMerchantEditDoesNotUndoTheWorkersFailingSince` |
+- **Full build:** BUILD SUCCESS, 1,485 tests (1,445 at 10a).
+- **Found by the tests:** the `MANUAL` keyword (Flyway failed); the `IF()` for `failing_since` had been lost in a reformat (EndpointApiIT went 500); HttpClient advertised `Accept-Encoding` (now off); `ResultSet.wasNull()` read after the wrong column in a test helper.
+- **Not measured:** the first-attempt p95 (< 5 s, blueprint NFR). The timer exists; numbers come with Phase 11/12 load tests, not before.
+

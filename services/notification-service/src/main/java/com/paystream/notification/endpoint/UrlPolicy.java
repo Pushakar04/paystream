@@ -46,7 +46,7 @@ public final class UrlPolicy {
         URI uri = parse(url);
         String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
         String host = uri.getHost().toLowerCase(Locale.ROOT);
-        if (allowInsecureLocalUrls && !livemode && LOCAL_HOSTS.contains(host)) {
+        if (localException(host, livemode)) {
             if (!scheme.equals("https") && !scheme.equals("http")) {
                 throw refused("Only http(s) URLs are allowed.");
             }
@@ -65,6 +65,17 @@ public final class UrlPolicy {
             throw refused(NOT_PUBLIC);
         }
         return url;
+    }
+
+    /**
+     * May this host use the local exception (design §2.7)? Only when the switch is on, only for a
+     * test-mode endpoint, only for the three local names. The delivery client asks the same.
+     */
+    public boolean localException(String host, boolean livemode) {
+        return allowInsecureLocalUrls
+                && !livemode
+                && host != null
+                && LOCAL_HOSTS.contains(host.toLowerCase(Locale.ROOT));
     }
 
     private static URI parse(String url) {

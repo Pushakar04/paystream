@@ -113,17 +113,23 @@ public class EndpointStore {
     }
 
     /**
-     * Writes every mutable column if the row is still at {@code e.version()}.
+     * Writes the merchant-editable columns if the row is still at {@code e.version()}.
      *
+     * <p>{@code failing_since} is not one of them: the delivery worker maintains it (10b) without
+     * bumping the version, so a PATCH that wrote back the value it read could undo the worker's
+     * write (a lost update). It is only cleared, on request, when the merchant re-enables.
+     *
+     * @param clearFailingSince re-enabling: start the auto-disable clock afresh
      * @return false when someone else changed the row first
      */
-    public boolean update(Endpoint e) {
+    public boolean update(Endpoint e, boolean clearFailingSince) {
         return jdbc.update(
                         "UPDATE webhook_endpoints SET url = ?, description = ?, enabled_events = ?,"
                             + " status = ?, disabled_reason = ?, secret_ciphertext = ?,"
                             + " secret_key_id = ?, previous_ciphertext = ?, previous_key_id = ?,"
-                            + " previous_expires_at = ?, failing_since = ?, updated_at = ?, version"
-                            + " = version + 1 WHERE id = ? AND merchant_id = ? AND version = ?",
+                            + " previous_expires_at = ?, failing_since = IF(?, NULL,"
+                            + " failing_since), updated_at = ?, version = version + 1 WHERE id = ?"
+                            + " AND merchant_id = ? AND version = ?",
                         e.url(),
                         e.description(),
                         json.writeValueAsString(e.enabledEvents()),
@@ -134,7 +140,7 @@ public class EndpointStore {
                         e.previousCiphertext(),
                         e.previousKeyId(),
                         ts(e.previousExpiresAt()),
-                        ts(e.failingSince()),
+                        clearFailingSince,
                         ts(e.updatedAt()),
                         bytes(e.id()),
                         bytes(e.merchantId()),

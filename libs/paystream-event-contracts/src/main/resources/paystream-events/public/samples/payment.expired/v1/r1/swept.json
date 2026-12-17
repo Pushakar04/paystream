@@ -1,0 +1,17 @@
+{
+  "id": "evt_01JF5B00000000000000000003",
+  "object": "event",
+  "type": "payment.expired",
+  "created": "2026-12-15T10:16:02.517Z",
+  "livemode": false,
+  "data": {
+    "object": {
+      "id": "pay_01JF3ZB0000000000000000003",
+      "object": "payment",
+      "status": "EXPIRED",
+      "amount": 99900,
+      "currency": "USD"
+    },
+    "object_version": 1
+  }
+}

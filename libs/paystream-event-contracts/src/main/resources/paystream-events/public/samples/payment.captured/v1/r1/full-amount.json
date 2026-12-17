@@ -1,0 +1,19 @@
+{
+  "id": "evt_01JG7A00000000000000000016",
+  "object": "event",
+  "type": "payment.captured",
+  "created": "2026-12-14T10:15:32.920Z",
+  "livemode": false,
+  "data": {
+    "object": {
+      "id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R",
+      "object": "payment",
+      "status": "CAPTURED",
+      "amount": 125000,
+      "currency": "INR",
+      "amount_captured": 125000,
+      "captured_at": "2026-12-14T10:15:32.920Z"
+    },
+    "object_version": 4
+  }
+}

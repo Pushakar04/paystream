@@ -322,6 +322,31 @@ class EndpointApiIT extends AbstractNotificationIT {
                 .isTrue();
     }
 
+    /**
+     * The worker sets failing_since without bumping the version. A merchant's PATCH that read the
+     * row before must not write the old (null) value back over it: a lost update would keep a dead
+     * endpoint from ever being auto-disabled.
+     */
+    @Test
+    void aMerchantEditDoesNotUndoTheWorkersFailingSince() {
+        String id = create(testKey, endpoint("https://hooks.example.com/lu", "*")).text("id");
+        UUID uuid = PublicIds.decode(IdPrefix.WEBHOOK_ENDPOINT, id);
+        Endpoint readByThePatch = store.find(merchantUuid(), uuid).orElseThrow();
+
+        jdbc.update(
+                "UPDATE webhook_endpoints SET failing_since = NOW(6) WHERE id = ?",
+                Binary.bytes(uuid)); // the worker, in between
+
+        assertThat(store.update(readByThePatch, false)).isTrue(); // same version: it wins
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT failing_since IS NOT NULL FROM webhook_endpoints WHERE id ="
+                                        + " ?",
+                                Boolean.class,
+                                Binary.bytes(uuid)))
+                .isTrue();
+    }
+
     @Test
     void deleteKeepsTheRowButHidesIt() {
         String id = create(testKey, endpoint("https://hooks.example.com/d", "*")).text("id");
@@ -409,7 +434,7 @@ class EndpointApiIT extends AbstractNotificationIT {
 
         call("PATCH", PATH + "/" + id, testKey, Map.of("description", "first"));
 
-        assertThat(store.update(stale)).isFalse(); // version moved on
+        assertThat(store.update(stale, false)).isFalse(); // version moved on
         assertThat(call("GET", PATH + "/" + id, testKey, null).text("description"))
                 .isEqualTo("first");
     }

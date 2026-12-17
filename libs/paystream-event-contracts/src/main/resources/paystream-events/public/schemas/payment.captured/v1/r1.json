@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:paystream:webhook:payment.captured:v1",
+  "title": "payment.captured v1 (webhook body)",
+  "description": "The money was captured: ship the goods. Public contract: what merchants receive. data.object is partial (what the event knows); GET the object for its full current state. Ignore an event whose object_version is lower than one you already applied; tolerate fields you don't know.",
+  "type": "object",
+  "required": [
+    "id",
+    "object",
+    "type",
+    "created",
+    "livemode",
+    "data"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^evt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "description": "Same id on every retry and redelivery: deduplicate on it"
+    },
+    "object": {
+      "const": "event"
+    },
+    "type": {
+      "const": "payment.captured"
+    },
+    "created": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "description": "UTC, exactly 3 fractional digits"
+    },
+    "livemode": {
+      "type": "boolean"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "object",
+        "object_version"
+      ],
+      "properties": {
+        "object": {
+          "type": "object",
+          "required": [
+            "id",
+            "object",
+            "status",
+            "amount",
+            "currency",
+            "amount_captured",
+            "captured_at"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            },
+            "object": {
+              "const": "payment"
+            },
+            "status": {
+              "type": "string",
+              "description": "Open enum, the same values as GET /v1/payments/{id}: treat a value you don't know as 'in progress', never as final",
+              "pattern": "^[A-Z][A-Z_]{0,31}$"
+            },
+            "amount": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "description": "Minor units (paise, cents; whole yen). Never a decimal"
+            },
+            "currency": {
+              "type": "string",
+              "pattern": "^[A-Z]{3}$",
+              "description": "ISO 4217"
+            },
+            "amount_captured": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "description": "Minor units (paise, cents; whole yen). Never a decimal"
+            },
+            "captured_at": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+              "description": "UTC, exactly 3 fractional digits"
+            }
+          }
+        },
+        "object_version": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The object's version after this change; higher is newer"
+        }
+      }
+    }
+  }
+}

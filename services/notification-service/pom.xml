@@ -15,7 +15,8 @@
     <name>Paystream :: Service :: Notification</name>
     <description>Webhooks: endpoints, signed delivery, retries, delivery log (Phase 10)</description>
 
-    <!-- 10a: the endpoint API. Kafka, the inbox and the HTTP client come with 10b (consumer, delivery). -->
+    <!-- 10a: the endpoint API. 10b: the payment-events consumer (contracts, inbox, Kafka) and the
+         delivery HTTP client (Apache HttpClient 5: the only client with a DNS-resolver hook, design §2.7). -->
     <dependencies>
         <dependency>
             <groupId>com.paystream</groupId>
@@ -47,6 +48,22 @@
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-kafka</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.paystream</groupId>
+            <artifactId>paystream-event-contracts</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.paystream</groupId>
+            <artifactId>paystream-inbox</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.httpcomponents.client5</groupId>
+            <artifactId>httpclient5</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-flyway</artifactId>
         </dependency>
         <dependency>
@@ -72,6 +89,11 @@
         <dependency>
             <groupId>net.jqwik</groupId>
             <artifactId>jqwik</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.networknt</groupId>
+            <artifactId>json-schema-validator</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>

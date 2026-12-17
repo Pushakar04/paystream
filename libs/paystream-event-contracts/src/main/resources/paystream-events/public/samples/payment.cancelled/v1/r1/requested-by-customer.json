@@ -1,0 +1,18 @@
+{
+  "id": "evt_01JF3Z9A6M2K7V9T1B6X5N0C3R",
+  "object": "event",
+  "type": "payment.cancelled",
+  "created": "2026-12-14T10:15:31.402Z",
+  "livemode": false,
+  "data": {
+    "object": {
+      "id": "pay_01JF3Z8Q4M2K7V9T1B6X5N0C3R",
+      "object": "payment",
+      "status": "CANCELLED",
+      "amount": 125000,
+      "currency": "INR",
+      "cancellation_reason": "requested_by_customer"
+    },
+    "object_version": 1
+  }
+}
