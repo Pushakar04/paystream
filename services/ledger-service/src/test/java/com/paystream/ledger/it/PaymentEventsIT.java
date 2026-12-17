@@ -8,15 +8,18 @@ import com.paystream.events.DecodeResult;
 import com.paystream.events.EventEnvelope;
 import com.paystream.events.EventType;
 import com.paystream.events.ledger.LedgerEntryPostedV1;
+import com.paystream.events.ledger.LedgerEntryType;
 import com.paystream.events.payment.CaptureMethod;
 import com.paystream.events.payment.CardBrand;
 import com.paystream.events.payment.PaymentAuthorizedV1;
 import com.paystream.events.payment.PaymentCapturedV1;
 import com.paystream.events.payment.PaymentStatus;
+import com.paystream.events.refund.RefundSucceededV1;
 import com.paystream.ledger.messaging.LedgerTopics;
 import com.paystream.ledger.support.AbstractLedgerIT;
 import com.paystream.test.outbox.OutboxTable;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -139,6 +142,71 @@ class PaymentEventsIT extends AbstractLedgerIT {
 
         awaitOne(LedgerTopics.LEDGER_EVENTS, e -> payment.equals(e.aggregateId()));
         assertThat(entriesFor(payment)).isEqualTo(1);
+    }
+
+    /**
+     * Phase 9 §2.6, §6.1 t4: a refund is booked after its capture (same key, same partition),
+     * announced with its refund id, and reduces the merchant's payable. The fee is kept.
+     */
+    @Test
+    void aRefundIsBookedAfterItsCaptureAndAnnounced() {
+        publish(captured(merchant, payment, 125_000));
+        EventEnvelope refunded = refunded(PublicIds.newId(IdPrefix.REFUND), 40_000, 40_000);
+
+        publish(refunded);
+
+        EventEnvelope posted = awaitOne(LedgerTopics.LEDGER_EVENTS, this::isRefundEntry);
+        LedgerEntryPostedV1 data = (LedgerEntryPostedV1) posted.data();
+        assertThat(data.refundId()).isEqualTo(((RefundSucceededV1) refunded.data()).refundId());
+        assertThat(data.amount()).isEqualTo(40_000);
+        assertThat(data.fee()).isZero();
+        assertThat(posted.causationId()).isEqualTo(refunded.eventId());
+        assertThat(entriesFor(payment)).isEqualTo(2);
+        assertThat(merchantBalance()).isEqualTo(122_500 - 40_000);
+
+        publish(reissued(refunded)); // the same refund announced again: booked once
+        afterBoth();
+        assertThat(entriesFor(payment)).isEqualTo(2);
+    }
+
+    /** F9-m, P9-6: a full refund costs the merchant the fee: its payable goes negative. */
+    @Test
+    void aFullRefundLeavesThePayableNegative() {
+        publish(captured(merchant, payment, 125_000));
+        publish(refunded(PublicIds.newId(IdPrefix.REFUND), 125_000, 125_000));
+
+        awaitOne(LedgerTopics.LEDGER_EVENTS, this::isRefundEntry);
+        assertThat(merchantBalance()).isEqualTo(-2_500);
+    }
+
+    private boolean isRefundEntry(EventEnvelope e) {
+        return payment.equals(e.aggregateId())
+                && ((LedgerEntryPostedV1) e.data()).entryType() == LedgerEntryType.PAYMENT_REFUND;
+    }
+
+    /** {@code refund.succeeded} as payment-service writes it, after the capture (version 6). */
+    private EventEnvelope refunded(String refundId, long amount, long totalRefunded) {
+        Instant now = Instant.now();
+        return EventEnvelope.builder(
+                        new RefundSucceededV1(
+                                refundId,
+                                payment,
+                                amount,
+                                "INR",
+                                payment + ":refund:1",
+                                totalRefunded == 125_000
+                                        ? PaymentStatus.REFUNDED
+                                        : PaymentStatus.PARTIALLY_REFUNDED,
+                                totalRefunded,
+                                now))
+                .aggregateVersion(6)
+                .merchantId(merchant)
+                .livemode(false)
+                .occurredAt(now)
+                .producer("payment-service")
+                .correlationId(PublicIds.newId(IdPrefix.REQUEST))
+                .causationId(PublicIds.newId(IdPrefix.EVENT))
+                .build();
     }
 
     /**

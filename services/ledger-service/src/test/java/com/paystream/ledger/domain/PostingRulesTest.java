@@ -120,4 +120,50 @@ class PostingRulesTest {
                 .isInstanceOf(LedgerViolation.class)
                 .hasMessageContaining("ISO 4217");
     }
+
+    // --- refunds (Phase 9 design §2.6, P9-6) ---------------------------------------------------
+
+    static RefundFact refund(long amount) {
+        return new RefundFact(
+                PublicIds.newId(IdPrefix.REFUND),
+                PublicIds.newId(IdPrefix.PAYMENT),
+                MERCHANT,
+                amount,
+                "INR",
+                false,
+                CAPTURED_AT,
+                PublicIds.newId(IdPrefix.EVENT));
+    }
+
+    @Test
+    void aRefundTakesFromThePayableAndTheReceivableAndKeepsTheFee() {
+        RefundFact fact = refund(40_000);
+
+        JournalEntry e = PostingRules.refund(UuidV7.next(), fact);
+
+        assertThat(e.type()).isEqualTo(EntryType.PAYMENT_REFUND);
+        assertThat(e.lines())
+                .containsExactly(
+                        Line.debit(
+                                AccountKey.merchant(
+                                        AccountType.MERCHANT_PAYABLE, MERCHANT, "INR", false),
+                                40_000),
+                        Line.credit(
+                                AccountKey.platform(AccountType.ACQUIRER_RECEIVABLE, "INR", false),
+                                40_000));
+        assertThat(e.idempotencyKey()).isEqualTo("payment_refund:" + fact.refundId());
+        assertThat(e.referenceId()).isEqualTo(fact.paymentId());
+        assertThat(e.runningBalanceChanges())
+                .containsExactly(
+                        java.util.Map.entry(
+                                AccountKey.merchant(
+                                        AccountType.MERCHANT_PAYABLE, MERCHANT, "INR", false),
+                                -40_000L));
+    }
+
+    @Test
+    void aRefundOfNothingIsRefused() {
+        assertThatThrownBy(() -> PostingRules.refund(UuidV7.next(), refund(0)))
+                .isInstanceOf(LedgerViolation.class);
+    }
 }

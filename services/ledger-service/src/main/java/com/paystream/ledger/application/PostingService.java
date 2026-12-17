@@ -26,11 +26,11 @@ import org.springframework.transaction.annotation.Transactional;
  *   <li>the <b>accounts</b>, opened if needed, in code order, so two postings that open the same
  *       accounts take their key locks in the same order;
  *   <li>the <b>lines</b>;
- *   <li>the <b>running balances</b>, in account-id order (one per entry in Phase 8; refunds and
- *       settlements will move two, blueprint §8.1 lock order).
+ *   <li>the <b>running balances</b>, in account-id order (one per entry: a capture or a refund
+ *       moves only the merchant's; settlements will move two, blueprint §8.1 lock order).
  * </ol>
  *
- * <p>{@code REQUIRED}: called from {@link CaptureBooking} it joins the transaction that also holds
+ * <p>{@code REQUIRED}: called from {@link PaymentBooking} it joins the transaction that also holds
  * the inbox row and the outbox event; called alone (tests) it is its own transaction.
  */
 @Service

@@ -2,7 +2,7 @@ package com.paystream.ledger.messaging;
 
 import com.paystream.events.EventCodec;
 import com.paystream.events.TopicSpec;
-import com.paystream.ledger.application.CaptureBooking;
+import com.paystream.ledger.application.PaymentBooking;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.TopicPartition;
@@ -53,7 +53,7 @@ public class KafkaConfig {
             ConsumerFactory<?, ?> consumers,
             KafkaOperations<?, ?> dltProducer,
             EventCodec codec,
-            CaptureBooking booking,
+            PaymentBooking booking,
             ConsumerProperties properties,
             MeterRegistry meters) {
         ContainerProperties container = new ContainerProperties(LedgerTopics.SOURCE.name());
