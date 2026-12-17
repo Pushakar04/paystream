@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design approved (P9-1..14, §11). **9a in review** (refund API, reservation, `refund.created`; §12) |
+| **Status** | Design approved (P9-1..14, §11). 9a merged (#31, §12). **9b in review** (refunds at the bank: contracts, simulator, authorization-service, refund processor, ledger refund entries; §13) |
 | **Branch** | `phase/09-refunds-recon` |
 | **Blueprint sections** | §2.1 FR-6 (refunds), FR-11 (reconciliation); §2.4 F5 (unknown outcomes); §7.2 (refund endpoints, admin reconciliation); §8.2 (`refunds`, `chk_pay_refunded`); §8.4 (`recon_db`); §9.1/§9.3 (refund events, `reconciliation.events`); §11.1 (refund state machine); §12.4 (timeout → reconciliation), §12.5 (partial refund); §19.2 row 9 |
 | **Exit criteria (blueprint §19.2)** | **Concurrent partial refunds never exceed the captured amount.** **An UNKNOWN outcome is resolved automatically from the acquirer's file.** |
@@ -578,3 +578,67 @@ Reservations vs balances (why pending money must count) · pessimistic vs optimi
 
 - Refunds stay `pending`: nothing sends them to the bank until 9b. `refundSucceeded` / `refundFailed` are tested but have no caller yet.
 - No list endpoint (`GET /v1/payments/{id}/refunds`): not in the blueprint's §7.2 list, and nothing needs it yet.
+
+---
+
+## 13. Implementation notes (PR 9b: refunds at the bank)
+
+### 13.1 What was built
+
+| Part | Where | Notes |
+|---|---|---|
+| Contracts | event-contracts | New: `authorization.refund_payment` v1, `authorization.refund_succeeded` v1, `authorization.refund_failed` v1 (§13.2 item 1), `refund.succeeded` v1, `refund.failed` v1. Revisions: `inquire_status` r2, `operation_failed` r2, `operation_outcome_unknown` r3 (`operation` + `refund`), `ledger.entry_posted` r2 (`PAYMENT_REFUND`, optional `refund_id`). `AcquirerOperation.REFUND`; `schemas.lock` +18 |
+| Schema rule | `SchemaEvolution.wordListGrowth` | A request-id pattern's word list `(a\|b\|c)` may gain words like an enum; removing one is refused ("pattern word removed") (§13.2 item 2) |
+| Simulator | `POST /refund {request_id, capture_request_id, amount, currency}` | Keeps its own **refunded total per capture**: declines `refund_exceeds_captured`, `capture_not_found`, `currency_mismatch`. Tokens `tok_refund_declined` (declined `refund_not_allowed`), `tok_refund_timeout` (refunded, reply too slow → inquiry finds it). Same request id twice = the first answer, never a second refund |
+| authorization-service | `V3__refund_operation.sql`, `AcquirerClient.refund`, `OutcomeClassifier`, `Replies` | One more operation through the attempt table: one request id, at most one POST. Bank success → `refund_succeeded`; bank decline → `refund_failed`; technical failure and unknown stay the generic replies |
+| payment-service schema | `V8__refund_processing.sql` | `refunds.step` (REFUND \| INQUIRE \| STUCK while PENDING, NULL once ended), `current_command_id`, `step_attempt`, `next_action` SEND\|AWAIT, `next_action_at`, `stuck_reason`, `acquirer_reference`, `resolved_via`; `idx_refund_due`; CHECKs tie step to status, action to its time, stuck to its reason |
+| Decision function | `refund/RefundProcess` | Pure, like `PaymentSaga`: `start` (the refund command), `onReply` (outcome / inquire / stuck / stale / late success), `onDue` (the next inquiry, never the refund itself) |
+| Processor | `refund/RefundProcessor` | Create transaction: reservation + refund row + `refund.created` + `authorization.refund_payment`. Reply transaction: inbox → payment `FOR UPDATE` → refund `FOR UPDATE` → decide → `Payment.refundSucceeded/Failed` → `refund.succeeded/failed` |
+| Scheduler | `refund/RefundScheduler` | Claims due refunds `FOR UPDATE SKIP LOCKED`, sends inquiries; gauges `paystream.refunds.overdue`, `paystream.refunds.stuck` |
+| Dispatch | `ReplyListener` | Same topic, group and inbox: refund replies (the two refund types, and the generic ones with `operation = REFUND`) → `RefundProcessor`, the rest → `SagaService` |
+| Ledger | `PostingRules.refund`, `PaymentBooking` (was `CaptureBooking`) | `refund.succeeded` → `PAYMENT_REFUND`: Dr `merchant_payable`, Cr `acquirer_receivable`, key `payment_refund:<re_id>`, fee kept; `ledger.entry_posted` carries `refund_id`. No ledger migration: `entry_type` has no CHECK |
+
+The flow of §6.1, as built:
+
+```
+t0  POST /v1/payments/pay_A/refunds {40000}
+t1  TX: lock pay_A, reserve 40,000, re_1 PENDING step REFUND (AWAIT 30 s),
+        outbox: refund.created + authorization.refund_payment (pay_A:refund:1, capture pay_A:capture:1)
+t2  authorization-service: attempt pay_A:refund:1 → POST /refund → REFUNDED → refund_succeeded (via REQUEST)
+t3  payment-service TX: inbox, lock pay_A, lock re_1, re_1 SUCCEEDED (acq ref, via REQUEST),
+        pending −40,000, refunded +40,000, pay_A PARTIALLY_REFUNDED, outbox: refund.succeeded
+t4  ledger: PAYMENT_REFUND entry, Acme's payable 122,500 → 82,500, ledger.entry_posted (refund_id re_1)
+```
+
+### 13.2 Changes from the design (and why)
+
+1. **A dedicated `authorization.refund_failed` reply after all (reverses §5.2 "dropped").** §5.2 said a bank's refusal could travel as `operation_failed`. But `operation_failed.failure_code` is a closed list of *technical* codes (`not_processed`, `acquirer_rejected_request`, …), while a bank declining a refund has its own reason (`refund_not_allowed`, `refund_exceeds_captured`). Capture already has `capture_failed` for exactly this reason. So: bank said no → `refund_failed` (free-text code, like `capture_failed`); we couldn't ask → `operation_failed`. The merchant's `failure_code` is then the bank's word or Paystream's (`acquirer_not_processed`).
+2. **A flaw in the Phase 7 schemas, fixed by a rule.** The request-id pattern in `inquire_status`, `operation_failed` and `operation_outcome_unknown` was written as `^…:(authorize|capture|void):…$`. That contradicts the *open* `operation` enum next to it: a new operation was readable in the enum but refused by the pattern. The new revisions add `refund`, and `SchemaEvolution` now treats that one word list like an enum: words may be added (compatible), never removed. A mutation that removed `void` was refused by `CompatibilityTest`.
+3. **Reply class names end in `Reply`** (`RefundSucceededReplyV1`, `RefundFailedReplyV1`), because `RefundSucceededV1` is the payment-side event. The wire types are unchanged (`authorization.refund_succeeded`).
+4. **No `refund_id` in the command and replies (refines §5.2).** authorization-service knows operations by request id, not refunds; `pay_A:refund:<n>` already names the refund uniquely (`uk_refund_sequence`). The processor finds the refund from the reply's request id.
+5. **The processor reuses the saga's settings (refines §5.3).** No `paystream.refunds.*` properties: `paystream.saga.overdue-after`, `inquiry-backoff` and `scheduler.*` apply. Same bank, same timeouts; two copies would only drift. A separate setting is one record away if refunds ever need other numbers.
+6. **The refund processor lives in its own `refund/` package (refines §12.2 item 2).** It needs the saga's `NextAction` and `SagaProperties`, but putting it *in* `saga/` would make one package hold two independent processes. The entity stays in `domain/`.
+7. **9a refunds that were never sent are marked STUCK (`created_before_9b`) by V8**, not sent. A refund created days earlier, sent with nobody asking, is a person's decision. Only local databases can have them (9a was never deployed).
+8. **A success the bank reports for a refund we called FAILED** (e.g. "not processed", then the bank processes it anyway) is a discrepancy: counted (`paystream.refunds.discrepancy{kind=late_refund}`), logged at ERROR, nothing booked. The money moved and the merchant was told it didn't: that needs a person, and 9c's reconciliation will see it too.
+
+### 13.3 Evidence
+
+- Simulator: `LedgerTest` refund cases (several refunds up to the captured amount, a repeated request refunded once, unknown capture / other currency declined, refund tokens), `AcquirerSimulatorIT.refundOverHttpAndItsInquiry`.
+- authorization-service: `RefundFlowIT` (4, against the real simulator process): a refund succeeds and echoes the command; the bank refuses (`refund_not_allowed`); the bank's own over-refund rule (80,000 + 50,000 of 125,000 → `refund_exceeds_captured`); a timed-out refund becomes UNKNOWN, the inquiry finds it, a redelivered command is answered from the row: **one POST** in total. `OutcomeClassifierTest.refunded`.
+- payment-service: `RefundProcessTest` (10): start, every outcome, unknown → 3 inquiries with backoff → STUCK, the request id never changes, a STUCK refund still accepts a definitive answer, stale and late replies, foreign request id / wrong amount = violation, routing. `RefundProcessingIT` (7): partial then final refund (PARTIALLY_REFUNDED → REFUNDED, events with the payment's totals), bank decline releases the amount and the next refund is `:refund:2`, "not processed" in Paystream words, unknown → inquiry → found (one `refund_payment` command in the outbox), STUCK after the budget (still `pending` to the merchant, gauge), duplicates and stale replies change nothing, late success = discrepancy. `SagaFlowIT.aRefundReplyIsDispatchedToTheRefundProcessor` through Kafka. The 9a refund ITs pass (only `RefundApiIT`'s class comment changed).
+- ledger-service: `PostingRulesTest` refund cases; `PaymentEventsIT`: refund booked after its capture and announced with `refund_id`, booked once when re-announced, **a full refund leaves the payable at −2,500** (F9-m).
+- **Mutations** (each run, caught, reverted):
+
+  | Mutation | Caught by |
+  |---|---|
+  | M3: `operation_failed` r2 pattern drops `void` | `CompatibilityTest` ("pattern word removed") |
+  | M4: an unknown refund goes straight to STUCK (no inquiry) | `RefundProcessTest` (2 tests) |
+  | M5: the ledger listener doesn't book `refund.succeeded` | `PaymentEventsIT` (2 tests) |
+
+- Full build (`./mvnw clean verify`, all modules): **1,247 tests**, all passing (1,146 after 9a).
+
+### 13.4 Known limitations (by design, for later PRs)
+
+- A STUCK refund waits for a person: the acquirer's file resolves it in 9d (§6.3).
+- No E2E script yet: `scripts/e2e/phase-09.sh` comes with 9d (§8), when the whole phase can be shown end to end.
+- The fee is kept and payables may go negative (P9-6): what to do about a negative balance is a risk-policy decision for a later phase.
