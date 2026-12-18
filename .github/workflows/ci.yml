@@ -51,7 +51,11 @@ jobs:
           exit 1
 
       # GitHub-hosted Ubuntu runners include Docker, so Testcontainers works out of the box.
+      # Not UTC on purpose: the tests must not depend on the machine's zone (a laptop in IST found
+      # one that did). Production containers run in UTC; the code and the JDBC URLs must not care.
       - name: Verify
+        env:
+          TZ: Asia/Kolkata
         run: ./mvnw -B -ntp spotless:check verify
 
       - name: Upload test reports
