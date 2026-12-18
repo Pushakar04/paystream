@@ -18,6 +18,11 @@
 #     ./mvnw -B -DskipTests install
 # Then:  bash scripts/e2e/phase-11.sh      (Linux/macOS, or Git Bash on Windows)
 #
+# On Windows (Git Bash) `kill -TERM` cannot signal a native java.exe: MSYS terminates it outright,
+# like kill -9, and no shutdown hook runs. There the script asks for the same graceful close through
+# the actuator's shutdown endpoint, opened only on the instances this script starts. Linux and macOS
+# get a real SIGTERM, as ECS sends.
+#
 # Locally the gateway has ONE payment-service URL (A), so part 3 checks the window a load balancer
 # needs (requests during the drain are served) rather than a full switch-over to B; in AWS the
 # load balancer moves traffic to B during that window (Phase 13).
@@ -81,6 +86,16 @@ launch() {
 }
 # the same settings on both payment-service instances: shedding after 10 s, checked every second
 PAYMENT_ARGS=(--paystream.shedding.outbox-age=10s --paystream.shedding.check-interval=1s)
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1 ;; *) WINDOWS=0 ;; esac
+if [[ $WINDOWS == 1 ]]; then
+  PAYMENT_ARGS+=(--management.endpoints.web.exposure.include=health,info,prometheus,shutdown
+                 --management.endpoint.shutdown.access=unrestricted)
+fi
+# graceful_stop PID URL -> what a deploy does: SIGTERM, or on Windows the same close via actuator
+graceful_stop() {
+  if [[ $WINDOWS == 1 ]]; then curl -s -m 5 -o /dev/null -X POST "$2/actuator/shutdown"; else kill -TERM "$1"; fi
+}
+shedding_active() { curl -s -m 2 "$1/actuator/prometheus" | grep '^paystream_shedding_active' | awk '{print $2}' | grep -qE '^1(\.0)?$'; }
 start_simulator() {
   ACQUIRER_FILES_DIR="$FILES" ACQUIRER_LATENCY_MIN=10ms ACQUIRER_LATENCY_MAX=50ms \
     launch simulator "$SIM/actuator/health" "$SIM_JAR"; local r=$?; SIM_PID=$LAST_PID; return $r
@@ -169,8 +184,12 @@ else
   echo "  (stopped: $STOPPED_BROKERS)"
   pay AUTOMATIC false; SHED_ID=$PAY_ID
   check '[[ $STATUS == 201 ]]' "create without confirm while Kafka is down: 201" "status $STATUS"
-  wait_until 30 'call POST "/v1/payments/$SHED_ID/confirm" "$KEY" "" "probe-$RUN-$RANDOM"; [[ $STATUS == 503 ]]'
-  check '[[ $STATUS == 503 ]]' "past 10 s the confirm is refused: 503" "status $STATUS"
+  # Wait for the shedder itself, then confirm once: an early confirm (outbox still young) would be
+  # accepted, as it should be, and the payment would then be confirmed already.
+  wait_until 30 'shedding_active "$A_URL"'
+  check 'shedding_active "$A_URL"' "past 10 s payment-service is shedding (paystream_shedding_active 1)"
+  call POST "/v1/payments/$SHED_ID/confirm" "$KEY" "" "confirm-$RUN-shed"
+  check '[[ $STATUS == 503 ]]' "the confirm is refused: 503" "status $STATUS"
   check 'grep -qi "^retry-after: 30" <<<"$HEADERS"' "  with Retry-After: 30"
   call GET "/v1/payments/$SHED_ID" "$KEY"
   check '[[ $STATUS == 200 ]]' "  reads still work"
@@ -178,8 +197,10 @@ else
   START=$(date +%s)
   wait_until 120 '[[ $(pending) == 0 ]]'
   check '[[ $(pending) == 0 ]]' "Kafka started: the outbox drained ($(( $(date +%s) - START )) s)"
-  wait_until 15 'call POST "/v1/payments/$SHED_ID/confirm" "$KEY" "" "confirm-$RUN-shed"; [[ $STATUS == 202 ]]'
-  check '[[ $STATUS == 202 ]]' "the confirm is accepted again: 202" "status $STATUS"
+  wait_until 15 '! shedding_active "$A_URL"'
+  # the same key: the refusal left no idempotency record (P11-8), so this is a new attempt
+  call POST "/v1/payments/$SHED_ID/confirm" "$KEY" "" "confirm-$RUN-shed"
+  check '[[ $STATUS == 202 ]]' "the same confirm (same key) is accepted again: 202" "status $STATUS"
   wait_until 30 '[[ $(state "$SHED_ID") == CAPTURED ]]'
   check '[[ $(state "$SHED_ID") == CAPTURED ]]' "  and the payment is CAPTURED"
 fi
@@ -203,12 +224,13 @@ check '[[ $(lease_owner) == "e2e-a-$RUN" ]]' "A holds the outbox lease" "owner $
 LOAD=$!
 sleep 1
 T0=$(now_ms)
-kill -TERM "$A_PID"
-echo "  (SIGTERM to A at $(date +%T.%3N))"
+graceful_stop "$A_PID" "$A_URL"
+if [[ $WINDOWS == 1 ]]; then echo "  (graceful stop of A via /actuator/shutdown at $(date +%T.%3N))"; else echo "  (SIGTERM to A at $(date +%T.%3N))"; fi
+# -m 1: on Windows a refused connection to localhost takes ~2 s, which would hide the timing
 for _ in $(seq 1 20); do
-  R=$(curl -s -o /dev/null -w '%{http_code}' "$A_URL/actuator/health/readiness"); [[ $R == 503 ]] && break; sleep 0.05
+  R=$(curl -s -m 1 -o /dev/null -w '%{http_code}' "$A_URL/actuator/health/readiness"); [[ $R == 503 ]] && break; sleep 0.05
 done
-check '[[ $R == 503 ]]' "A's readiness is DOWN after $(( $(now_ms) - T0 )) ms (503 on /actuator/health/readiness)" "got $R"
+check '[[ $R == 503 ]]' "A's readiness is DOWN (still answering) after $(( $(now_ms) - T0 )) ms (503 on /actuator/health/readiness)" "got $R"
 HANDOVER=""
 for _ in $(seq 1 60); do
   [[ $(lease_owner) == "e2e-b-$RUN" ]] && { HANDOVER=$(( $(now_ms) - T0 )); break; }; sleep 0.1
