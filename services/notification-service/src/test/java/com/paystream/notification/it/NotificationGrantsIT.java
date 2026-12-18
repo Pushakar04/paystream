@@ -68,7 +68,8 @@ class NotificationGrantsIT {
                 + MYSQL.getHost()
                 + ":"
                 + MYSQL.getMappedPort(3306)
-                + "/notification_db?useSSL=false&allowPublicKeyRetrieval=true";
+                + "/notification_db?useSSL=false&allowPublicKeyRetrieval=true"
+                + "&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true";
     }
 
     static int asApp(String sql) {

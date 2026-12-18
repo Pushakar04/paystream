@@ -89,7 +89,8 @@ class LedgerGrantsIT {
                 + MYSQL.getHost()
                 + ":"
                 + MYSQL.getMappedPort(3306)
-                + "/ledger_db?useSSL=false&allowPublicKeyRetrieval=true";
+                + "/ledger_db?useSSL=false&allowPublicKeyRetrieval=true"
+                + "&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true";
     }
 
     static Connection app() throws SQLException {

@@ -18,6 +18,12 @@ import org.testcontainers.mysql.MySQLContainer;
  * <p>The server flags mirror the Compose configuration, especially {@code READ-COMMITTED} isolation
  * (ADR-0012). Tests running under a different isolation level than production can hide locking
  * bugs.
+ *
+ * <p>The connection reads and writes times in UTC, exactly as every service's {@code
+ * spring.datasource.url} does ({@code
+ * connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true}). Without it the driver converts
+ * with the JVM's zone, so a test that passes in UTC (CI) fails on a laptop in another zone, and
+ * production's own setting is never what the tests exercised.
  */
 @TestConfiguration(proxyBeanMethods = false)
 public class MySqlContainerConfig {
@@ -31,6 +37,8 @@ public class MySqlContainerConfig {
                         "--transaction-isolation=READ-COMMITTED",
                         "--character-set-server=utf8mb4",
                         "--collation-server=utf8mb4_0900_ai_ci",
-                        "--default-time-zone=+00:00");
+                        "--default-time-zone=+00:00")
+                .withUrlParam("connectionTimeZone", "UTC")
+                .withUrlParam("forceConnectionTimeZoneToSession", "true");
     }
 }
