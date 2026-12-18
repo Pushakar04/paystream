@@ -2,11 +2,11 @@ package com.paystream.web;
 
 import com.paystream.common.error.ErrorCode;
 import com.paystream.common.error.PaystreamException;
+import com.paystream.common.error.TemporaryFailures;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -59,22 +59,6 @@ public class ProblemDetailsExceptionHandler extends ResponseEntityExceptionHandl
     static final String TYPE_BASE = "https://docs.paystream.dev/errors/";
     private static final Logger log = LoggerFactory.getLogger(ProblemDetailsExceptionHandler.class);
 
-    /**
-     * Exceptions, by class name, that mean "the database can't do it right now" (P11-7). Names, not
-     * types: this starter does not depend on Spring JDBC, and the gateway has none. A subclass
-     * counts: {@code CannotGetJdbcConnectionException} is a {@code
-     * DataAccessResourceFailureException}, a deadlock or lock wait a {@code
-     * TransientDataAccessException}, Hikari's pool timeout a {@code SQLTransientException}.
-     */
-    static final Set<String> TEMPORARY =
-            Set.of(
-                    "org.springframework.dao.TransientDataAccessException",
-                    "org.springframework.dao.DataAccessResourceFailureException",
-                    "org.springframework.dao.RecoverableDataAccessException",
-                    "org.springframework.transaction.CannotCreateTransactionException",
-                    "java.sql.SQLTransientException",
-                    "java.sql.SQLRecoverableException");
-
     /** The wait a client is asked for when the database is unavailable. */
     static final String DB_RETRY_AFTER_SECONDS = "1";
 
@@ -114,7 +98,7 @@ public class ProblemDetailsExceptionHandler extends ResponseEntityExceptionHandl
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ProblemDetail> handleUnexpected(Exception ex) {
-        Throwable temporary = temporaryCause(ex);
+        Throwable temporary = TemporaryFailures.cause(ex);
         if (temporary != null) {
             // one line, no stack trace: during an outage this happens on every request
             Throwable root = temporary;
@@ -248,21 +232,6 @@ public class ProblemDetailsExceptionHandler extends ResponseEntityExceptionHandl
                             + "')";
         }
         return ex.getMessage();
-    }
-
-    /** The first exception in the cause chain that means "temporarily unavailable", or null. */
-    static Throwable temporaryCause(Throwable ex) {
-        for (Throwable t = ex; t != null; t = t.getCause()) {
-            for (Class<?> c = t.getClass(); c != null; c = c.getSuperclass()) {
-                if (TEMPORARY.contains(c.getName())) {
-                    return t;
-                }
-            }
-            if (t.getCause() == t) {
-                break;
-            }
-        }
-        return null;
     }
 
     private static String fieldPath(DatabindException ex) {

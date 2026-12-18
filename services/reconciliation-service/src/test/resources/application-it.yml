@@ -11,6 +11,8 @@ spring:
     password: test
 
 paystream:
+  shutdown:
+    drain-delay: 0s   # test contexts close at JVM exit; no load balancer to wait for
   kafka:
     provision-topics: true
   recon:

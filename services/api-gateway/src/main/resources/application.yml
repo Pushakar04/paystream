@@ -69,6 +69,10 @@ management:
         http.server.requests: true
 
 paystream:
+  # Graceful shutdown (P11-11): once readiness is DOWN, keep serving this long so the load balancer
+  # stops routing here before the server stops accepting. In AWS: longer than its check interval.
+  shutdown:
+    drain-delay: ${SHUTDOWN_DRAIN_DELAY:5s}
   kafka:
     # Create the topics this service owns (its dead-letter topic) at startup. true locally; false
     # in AWS, where IaC creates them (P5-8).
