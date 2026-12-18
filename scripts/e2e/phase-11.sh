@@ -18,10 +18,11 @@
 #     ./mvnw -B -DskipTests install
 # Then:  bash scripts/e2e/phase-11.sh      (Linux/macOS, or Git Bash on Windows)
 #
-# On Windows (Git Bash) `kill -TERM` cannot signal a native java.exe: MSYS terminates it outright,
-# like kill -9, and no shutdown hook runs. There the script asks for the same graceful close through
-# the actuator's shutdown endpoint, opened only on the instances this script starts. Linux and macOS
-# get a real SIGTERM, as ECS sends.
+# Part 3 needs a real SIGTERM, and Windows can't give one: Git Bash's `kill` terminates a native
+# java.exe outright (like kill -9, no shutdown hook), and the actuator's shutdown endpoint is closed
+# to anonymous callers by the security starter, rightly. So on Windows part 3 is skipped; its
+# behaviour is covered there by ShutdownDrainIT and OutboxRuntimeIT in the build. Run the whole
+# script on Linux or macOS (or WSL with its own JDK) for part 3.
 #
 # Locally the gateway has ONE payment-service URL (A), so part 3 checks the window a load balancer
 # needs (requests during the drain are served) rather than a full switch-over to B; in AWS the
@@ -87,14 +88,7 @@ launch() {
 # the same settings on both payment-service instances: shedding after 10 s, checked every second
 PAYMENT_ARGS=(--paystream.shedding.outbox-age=10s --paystream.shedding.check-interval=1s)
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1 ;; *) WINDOWS=0 ;; esac
-if [[ $WINDOWS == 1 ]]; then
-  PAYMENT_ARGS+=(--management.endpoints.web.exposure.include=health,info,prometheus,shutdown
-                 --management.endpoint.shutdown.access=unrestricted)
-fi
-# graceful_stop PID URL -> what a deploy does: SIGTERM, or on Windows the same close via actuator
-graceful_stop() {
-  if [[ $WINDOWS == 1 ]]; then curl -s -m 5 -o /dev/null -X POST "$2/actuator/shutdown"; else kill -TERM "$1"; fi
-}
+WINDOWS=${E2E_AS_WINDOWS:-$WINDOWS}   # 1: behave as on Windows (to test the skip)
 shedding_active() { curl -s -m 2 "$1/actuator/prometheus" | grep '^paystream_shedding_active' | awk '{print $2}' | grep -qE '^1(\.0)?$'; }
 start_simulator() {
   ACQUIRER_FILES_DIR="$FILES" ACQUIRER_LATENCY_MIN=10ms ACQUIRER_LATENCY_MAX=50ms \
@@ -205,46 +199,51 @@ else
   check '[[ $(state "$SHED_ID") == CAPTURED ]]' "  and the payment is CAPTURED"
 fi
 
-echo "-- 3. a deploy: SIGTERM to A while B runs (P11-11, F11-l, F11-m)"
-SERVER_PORT=$B_PORT launch payment-b "$B_URL/actuator/health" "$PAYMENT_JAR" "${PAYMENT_ARGS[@]}" --paystream.outbox.instance-id="e2e-b-$RUN"
-check '[[ $? == 0 ]]' "payment-service B started on $B_URL"
-wait_until 15 '[[ $(lease_owner) == e2e-a-$RUN ]]'
-check '[[ $(lease_owner) == "e2e-a-$RUN" ]]' "A holds the outbox lease" "owner $(lease_owner)"
-# requests through the gateway (to A) every 200 ms, for a bit less than the drain
-(
-  end=$(( $(now_ms) + 1000 + (DRAIN_S - 1) * 1000 ))
-  i=0
-  while (( $(now_ms) < end )); do
-    curl -s -o /dev/null -w '%{http_code}\n' -X POST "$GW/v1/payments" -H "Authorization: Bearer $KEY" \
-      -H 'Content-Type: application/json' -H "Idempotency-Key: drain-$RUN-$i" \
-      -d '{"amount":5000,"currency":"INR","payment_method":{"type":"card","token":"tok_visa"}}' >>"$DIR/drain"
-    i=$((i + 1)); sleep 0.2
+if [[ $WINDOWS == 1 ]]; then
+  echo "-- 3. a deploy: skipped on Windows (Git Bash can only hard-kill java.exe; see the header)"
+  echo "     covered on Windows by ShutdownDrainIT and OutboxRuntimeIT in the build"
+else
+  echo "-- 3. a deploy: SIGTERM to A while B runs (P11-11, F11-l, F11-m)"
+  SERVER_PORT=$B_PORT launch payment-b "$B_URL/actuator/health" "$PAYMENT_JAR" "${PAYMENT_ARGS[@]}" --paystream.outbox.instance-id="e2e-b-$RUN"
+  check '[[ $? == 0 ]]' "payment-service B started on $B_URL"
+  wait_until 15 '[[ $(lease_owner) == e2e-a-$RUN ]]'
+  check '[[ $(lease_owner) == "e2e-a-$RUN" ]]' "A holds the outbox lease" "owner $(lease_owner)"
+  # requests through the gateway (to A) every 200 ms, for a bit less than the drain
+  (
+    end=$(( $(now_ms) + 1000 + (DRAIN_S - 1) * 1000 ))
+    i=0
+    while (( $(now_ms) < end )); do
+      curl -s -o /dev/null -w '%{http_code}\n' -X POST "$GW/v1/payments" -H "Authorization: Bearer $KEY" \
+        -H 'Content-Type: application/json' -H "Idempotency-Key: drain-$RUN-$i" \
+        -d '{"amount":5000,"currency":"INR","payment_method":{"type":"card","token":"tok_visa"}}' >>"$DIR/drain"
+      i=$((i + 1)); sleep 0.2
+    done
+  ) &
+  LOAD=$!
+  sleep 1
+  T0=$(now_ms)
+  kill -TERM "$A_PID"
+  echo "  (SIGTERM to A at $(date +%T.%3N))"
+  # -m 1: on Windows a refused connection to localhost takes ~2 s, which would hide the timing
+  for _ in $(seq 1 20); do
+    R=$(curl -s -m 1 -o /dev/null -w '%{http_code}' "$A_URL/actuator/health/readiness"); [[ $R == 503 ]] && break; sleep 0.05
   done
-) &
-LOAD=$!
-sleep 1
-T0=$(now_ms)
-graceful_stop "$A_PID" "$A_URL"
-if [[ $WINDOWS == 1 ]]; then echo "  (graceful stop of A via /actuator/shutdown at $(date +%T.%3N))"; else echo "  (SIGTERM to A at $(date +%T.%3N))"; fi
-# -m 1: on Windows a refused connection to localhost takes ~2 s, which would hide the timing
-for _ in $(seq 1 20); do
-  R=$(curl -s -m 1 -o /dev/null -w '%{http_code}' "$A_URL/actuator/health/readiness"); [[ $R == 503 ]] && break; sleep 0.05
-done
-check '[[ $R == 503 ]]' "A's readiness is DOWN (still answering) after $(( $(now_ms) - T0 )) ms (503 on /actuator/health/readiness)" "got $R"
-HANDOVER=""
-for _ in $(seq 1 60); do
-  [[ $(lease_owner) == "e2e-b-$RUN" ]] && { HANDOVER=$(( $(now_ms) - T0 )); break; }; sleep 0.1
-done
-check '[[ -n $HANDOVER && $HANDOVER -le 2000 ]]' "B holds the outbox lease ${HANDOVER:-?} ms after SIGTERM (≤ 2 s, not the 10 s TTL)" "owner $(lease_owner)"
-wait "$LOAD"
-TOTAL=$(wc -l <"$DIR/drain"); OK=$(grep -c '^201$' "$DIR/drain")
-check '[[ $TOTAL -ge 10 && $OK == "$TOTAL" ]]' "$TOTAL requests through the gateway during the drain: all 201" "$(sort "$DIR/drain" | uniq -c | tr '\n' ' ')"
-wait_until 30 '! kill -0 "$A_PID" 2>/dev/null'
-check '! kill -0 "$A_PID" 2>/dev/null' "A exited $(( ($(now_ms) - T0) / 1000 )) s after SIGTERM (drain $DRAIN_S s + graceful stop)"
-check 'grep -q "Readiness is DOWN; still serving for PT${DRAIN_S}S" "$DIR/payment-a.log"' "  A's log: the drain step ran"
-check 'grep -q "Outbox relay stopped" "$DIR/payment-a.log"' "  A's log: the relay stopped (lease released)"
-wait_until 20 '[[ $(pending) == 0 ]]'
-check '[[ $(pending) == 0 ]]' "every event of the payments made during the drain is published (by B)"
+  check '[[ $R == 503 ]]' "A's readiness is DOWN (still answering) after $(( $(now_ms) - T0 )) ms (503 on /actuator/health/readiness)" "got $R"
+  HANDOVER=""
+  for _ in $(seq 1 60); do
+    [[ $(lease_owner) == "e2e-b-$RUN" ]] && { HANDOVER=$(( $(now_ms) - T0 )); break; }; sleep 0.1
+  done
+  check '[[ -n $HANDOVER && $HANDOVER -le 2000 ]]' "B holds the outbox lease ${HANDOVER:-?} ms after SIGTERM (≤ 2 s, not the 10 s TTL)" "owner $(lease_owner)"
+  wait "$LOAD"
+  TOTAL=$(wc -l <"$DIR/drain"); OK=$(grep -c '^201$' "$DIR/drain")
+  check '[[ $TOTAL -ge 10 && $OK == "$TOTAL" ]]' "$TOTAL requests through the gateway during the drain: all 201" "$(sort "$DIR/drain" | uniq -c | tr '\n' ' ')"
+  wait_until 30 '! kill -0 "$A_PID" 2>/dev/null'
+  check '! kill -0 "$A_PID" 2>/dev/null' "A exited $(( ($(now_ms) - T0) / 1000 )) s after SIGTERM (drain $DRAIN_S s + graceful stop)"
+  check 'grep -q "Readiness is DOWN; still serving for PT${DRAIN_S}S" "$DIR/payment-a.log"' "  A's log: the drain step ran"
+  check 'grep -q "Outbox relay stopped" "$DIR/payment-a.log"' "  A's log: the relay stopped (lease released)"
+  wait_until 20 '[[ $(pending) == 0 ]]'
+  check '[[ $(pending) == 0 ]]' "every event of the payments made during the drain is published (by B)"
+fi
 
 echo
 if [[ $FAILED == 0 ]]; then echo "Phase 11 E2E: all checks passed"; else echo "Phase 11 E2E: FAILURES above"; fi
