@@ -4,6 +4,10 @@
 server:
   port: ${SERVER_PORT:8080}
   shutdown: graceful
+  # Phase 13 (§2.10): EdgeLimitsWebFilter refuses headers over 16 KB with a problem+json 431.
+  # Netty's own limit sits above that, so the filter sees the request; past 64 KB Netty refuses it
+  # before any code runs.
+  max-http-request-header-size: 64KB
 
 spring:
   application:

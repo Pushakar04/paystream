@@ -1,0 +1,60 @@
+# Weekly known-vulnerability scan of main (Phase 13 §2.7, P13-9). The list of advisories changes
+# while the code doesn't: a dependency that was clean on merge day can be vulnerable next week.
+# Same script as the PR check in ci.yml. Also runnable by hand (Actions → supply-chain → Run).
+name: supply-chain
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"   # Mondays 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  osv:
+    name: SBOMs + OSV-Scanner on main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Package without tests (this job only reads the dependency graph)
+        run: |
+          for attempt in 1 2 3 4; do
+            if ./mvnw -B -ntp -q package -DskipTests -Dspotless.check.skip=true; then exit 0; fi
+            sleep $((attempt * 10))
+          done
+          exit 1
+
+      - name: Install OSV-Scanner (pinned, checksum verified)
+        run: |
+          version=2.8.0
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -sSfL -o "$RUNNER_TEMP/bin/osv-scanner" \
+            "https://github.com/google/osv-scanner/releases/download/v${version}/osv-scanner_linux_amd64"
+          echo "8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494  $RUNNER_TEMP/bin/osv-scanner" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/osv-scanner"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: SBOMs and known-vulnerability scan
+        run: scripts/ci/osv-scan.sh
+
+      - name: Upload SBOMs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom-cyclonedx-main
+          path: |
+            services/*/target/bom.json
+            simulators/*/target/bom.json
+          if-no-files-found: ignore
+          retention-days: 90

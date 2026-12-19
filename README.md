@@ -225,6 +225,9 @@ The ops endpoints on the management ports (`/actuator/reconciliation` on 8186, `
 - Every call except the open GETs is logged on the `paystream.audit` logger (operator, action such as `projections.rebuild`, outcome, status, client address; never the token) and counted in `paystream_ops_actions_total{action,outcome}`.
 - The `local` profile runs only against this machine: if any database, Redis, Kafka, JWKS, downstream or acquirer address isn't `localhost`/`127.x`/`::1`, the service refuses to start and names the property (Phase 13b). Its LOCAL-ONLY secrets can't reach a real host.
 - JSON logs (every profile except `local`) mask secrets as a safety net: `ps_test_…_[redacted]`, `rt_[redacted]`, `j[redacted]@example.com`. Seeing `[redacted]` in a log means some code logged a secret: report it.
+- The gateway answers every request with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`, and refuses bodies over 1 MB (`413 PAYLOAD_TOO_LARGE`) and headers over 16 KB (`431 REQUEST_HEADERS_TOO_LARGE`) (Phase 13c).
+- `audit_events` in merchant_db and notification_db is append-only for the services' DB users. On a MySQL volume created before Phase 13c, run `make db-grants` once (or the `05-merchant-grants.sql` and `03-notification-grants.sql` lines of the `db-grants` target).
+- CI builds a CycloneDX SBOM per service and checks it for known vulnerabilities (`scripts/ci/osv-scan.sh`, also weekly on `main`). To accept a finding, add it to `osv-scanner.toml` with a reason and an expiry date.
 - Optional: `MANAGEMENT_SERVER_ADDRESS=127.0.0.1` keeps a management port off your network. It is not the default, because the Compose Prometheus scrapes the services through `host.docker.internal` (phase-13 §12.2).
 
 ## Repository layout

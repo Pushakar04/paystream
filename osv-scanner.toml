@@ -1,0 +1,12 @@
+# OSV-Scanner configuration (Phase 13 §2.7, P13-9). Read by scripts/ci/osv-scan.sh.
+#
+# A finding fails the build. The only way past one, other than upgrading, is an entry here, and
+# every entry needs BOTH a reason and an expiry date (the script refuses the file otherwise).
+# The expiry forces a second look: after that date the finding fails the build again.
+#
+# Example (keep the shape; there are no accepted findings today):
+#
+# [[IgnoredVulns]]
+# id = "GHSA-xxxx-xxxx-xxxx"
+# ignoreUntil = 2027-03-31
+# reason = "Only reachable through X, which Paystream never calls; no fixed version yet (checked 2027-01-05)."

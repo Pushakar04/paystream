@@ -11,6 +11,9 @@ on:
 permissions:
   contents: read
 
+# Every third-party action is pinned to a full commit SHA, the version in a comment (Phase 13 §2.7):
+# a tag can be moved to new code, a commit can't. Dependabot (github-actions) proposes the updates.
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -21,9 +24,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: "21"
@@ -33,7 +36,7 @@ jobs:
       # covers ~/.m2/repository, so cache the wrapper separately: one download per Maven version,
       # not one per run.
       - name: Cache Maven wrapper distribution
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.m2/wrapper
           key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
@@ -73,9 +76,34 @@ jobs:
       - name: Scan the service jars for secrets
         run: scripts/ci/scan-jars.sh
 
+      # Phase 13 (P13-9, F13-l): an SBOM per deployable, checked for known vulnerabilities. Fails on
+      # any finding not accepted in osv-scanner.toml (with a reason and an expiry). The weekly run
+      # on main (supply-chain.yml) catches advisories published after the code last changed.
+      - name: Install OSV-Scanner (pinned, checksum verified)
+        run: |
+          version=2.8.0
+          curl -sSfL -o "$RUNNER_TEMP/bin/osv-scanner" \
+            "https://github.com/google/osv-scanner/releases/download/v${version}/osv-scanner_linux_amd64"
+          echo "8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494  $RUNNER_TEMP/bin/osv-scanner" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/osv-scanner"
+
+      - name: SBOMs and known-vulnerability scan
+        run: scripts/ci/osv-scan.sh
+
+      - name: Upload SBOMs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom-cyclonedx
+          path: |
+            services/*/target/bom.json
+            simulators/*/target/bom.json
+          if-no-files-found: ignore
+          retention-days: 30
+
       - name: Upload test reports
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: test-reports
           path: "**/target/*-reports/"
@@ -86,7 +114,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: docker compose config
         working-directory: deploy/docker-compose
         run: |
@@ -99,9 +127,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

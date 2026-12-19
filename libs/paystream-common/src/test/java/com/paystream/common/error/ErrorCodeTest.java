@@ -15,6 +15,8 @@ class ErrorCodeTest {
     void mapsFrameworkStatuses() {
         assertThat(ErrorCode.fromHttpStatus(404)).isEqualTo(ErrorCode.RESOURCE_NOT_FOUND);
         assertThat(ErrorCode.fromHttpStatus(405)).isEqualTo(ErrorCode.METHOD_NOT_ALLOWED);
+        assertThat(ErrorCode.fromHttpStatus(413)).isEqualTo(ErrorCode.PAYLOAD_TOO_LARGE);
+        assertThat(ErrorCode.fromHttpStatus(431)).isEqualTo(ErrorCode.REQUEST_HEADERS_TOO_LARGE);
         assertThat(ErrorCode.fromHttpStatus(418)).isEqualTo(ErrorCode.BAD_REQUEST);
         assertThat(ErrorCode.fromHttpStatus(502)).isEqualTo(ErrorCode.INTERNAL_ERROR);
     }

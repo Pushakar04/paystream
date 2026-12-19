@@ -111,6 +111,11 @@ public final class StubMerchantService {
         response.put("method", ex.getRequestMethod());
         response.put("path", ex.getRequestURI().getPath());
         response.put("headers", headers);
+        response.put("body_bytes", ex.getRequestBody().readAllBytes().length);
+        if (headers.containsKey("x-stub-cache-control")) {
+            // a service answering with a weaker caching policy than the edge allows
+            ex.getResponseHeaders().set("Cache-Control", headers.get("x-stub-cache-control"));
+        }
         respond(ex, 200, JSON.writeValueAsString(response));
     }
 

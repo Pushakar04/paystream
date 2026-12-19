@@ -22,8 +22,8 @@ Threats and gaps (G1–G8) are explained in `threat-model.md`; decisions (P13-x)
 | C10 | Management ports bound to loopback locally (G1) | ⚪ | Not the default: the Compose Prometheus scrapes the host through `host.docker.internal` (phase-13 §12.3). Optional `MANAGEMENT_SERVER_ADDRESS=127.0.0.1`; C9 is the control. Revisit in Phase 16 (services in containers) |
 | **Audit** | | | |
 | C11 | Merchant security actions audited in the same transaction | ✅ | Phase 2; `AuthIT`, `ApiKeyIT` |
-| C12 | **Audit log append-only for the app user** (G5) | ⬜ 13c | P13-10 |
-| C13 | **Webhook endpoint changes audited** (G6) | ⬜ 13c | P13-10 |
+| C12 | Audit log append-only for the app user (G5) | ✅ | 13c: `05-merchant-grants.sql`, `MerchantGrantsIT` (also fails when a new table has no grant decision); notification's too: `NotificationGrantsIT`; live MySQL: `phase-13.sh` |
+| C13 | Webhook endpoint changes audited (G6) | ✅ | 13c: notification `audit_events` (V5), same transaction, actor from the passport; `EndpointAuditIT` (incl. rollback), `DeliveryLogIT` (redelivery) |
 | C14 | Operator actions recorded: who, what, outcome (G2) | ✅ | 13a: `OperatorSecurityIT` (`paystream.audit` events, refused calls at WARN, no token in output), `OperatorAuditTest`; metric in reporting `OperatorAccessIT` |
 | **Data protection** | | | |
 | C15 | No card numbers or CVVs anywhere (tokens only) | ✅ | blueprint §15.3; no PAN field exists in any schema or contract |
@@ -31,7 +31,7 @@ Threats and gaps (G1–G8) are explained in `threat-model.md`; decisions (P13-x)
 | C17 | Webhook secrets encrypted at rest (AES-256-GCM, key outside the DB) | ✅ | `SecretCipherTest` |
 | C18 | Secrets and emails masked in logs as a safety net (G4) | ✅ | 13b: `SecretRedactorTest`, `SecretRedactorProperties`, `RedactingJsonMembersCustomizerTest`; canary `LogCanaryIT` (merchant, notification). JSON logs only; the plain-text `local` console isn't masked |
 | C19 | Error responses never carry internals | ✅ | `PaystreamWebAutoConfigurationTest` |
-| C20 | **API responses not cacheable, not sniffable; header and body size limits** (G7) | ⬜ 13c | P13-11 |
+| C20 | API responses not cacheable, not sniffable; header and body size limits (G7) | ✅ | 13c: gateway `EdgeLimitsWebFilter`; `EdgeLimitsGatewayIT` (headers on 2xx/4xx, a service can't weaken `Cache-Control`, 413 incl. chunked, 431). HSTS: Phase 17 (ALB) |
 | C21 | TLS at the edge and to managed data stores; encryption at rest | ➡ | Phase 17 (ALB + ACM, RDS/ElastiCache/MSK settings) |
 | **Data stores and messaging** | | | |
 | C22 | One DB user per service, least privilege; ledger and archive append-only | ✅ | ADR-0014; `LedgerGrantsIT`, `NotificationGrantsIT`, `ReportingGrantsIT` |
@@ -44,8 +44,8 @@ Threats and gaps (G1–G8) are explained in `threat-model.md`; decisions (P13-x)
 | C27 | No secrets in build artifacts (jars); images | ✅ jars / ➡ Phase 16 images | 13b: CI `build` → `scripts/ci/scan-jars.sh` (self-check on planted tokens first); images don't exist until Phase 16 |
 | C28 | LOCAL-ONLY defaults can't reach a real environment (G3) | ✅ | 13b: `LocalProfileGuard` + `LocalProfileGuardTest` in common and in every service |
 | C29 | Secrets inventory: every secret, where it lives, how it rotates | ✅ | 13b: `docs/security/secrets.md`. Found: the webhook encryption key can't rotate yet (Phase 17) |
-| C30 | **Dependency vulnerability scan + SBOM** (G8) | ⬜ 13c | P13-9 |
-| C31 | **GitHub Actions pinned by commit SHA** | ⬜ 13c | P13-9 |
+| C30 | Dependency vulnerability scan + SBOM (G8) | ✅ | 13c: CycloneDX per deployable + OSV-Scanner on every CI run and weekly on main (`scripts/ci/osv-scan.sh`, self-check on a planted log4j-core 2.14.1; expiring ignores in `osv-scanner.toml`). First scan: 48 findings in lz4-java and snappy-java, fixed by pins |
+| C31 | GitHub Actions pinned by commit SHA | ✅ | 13c: every `uses:` in `ci.yml` and `supply-chain.yml`; tools (gitleaks, OSV-Scanner) by version + SHA-256 |
 | C32 | Containers non-root, minimal base image, image scan | ➡ | Phase 16 |
 | **Process** | | | |
 | C33 | STRIDE threat model, reviewed when a boundary changes | ✅ | `threat-model.md` (this phase) |

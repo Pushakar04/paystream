@@ -622,7 +622,9 @@ Idempotency-Replayed: false
 | 409 | `CAPTURE_NOT_ALLOWED` | Capture of an `AUTOMATIC` payment (Phase 7 §5.1) |
 | 422 | `AMOUNT_EXCEEDS_CAPTURABLE` / `REFUND_EXCEEDS_AVAILABLE` | Business rule |
 | 422 | `PAYMENT_EXPIRED` | Confirm after `expires_at` |
+| 413 | `PAYLOAD_TOO_LARGE` | Body over 1 MB, refused at the gateway (Phase 13 §2.10) |
 | 429 | `RATE_LIMITED` | Token bucket exhausted |
+| 431 | `REQUEST_HEADERS_TOO_LARGE` | Request headers over 16 KB, refused at the gateway (Phase 13 §2.10) |
 | 500 | `INTERNAL_ERROR` | Unexpected; never leaks stack traces |
 | 503 | `SERVICE_UNAVAILABLE` | Dependency down / load shedding (`Retry-After`) |
 

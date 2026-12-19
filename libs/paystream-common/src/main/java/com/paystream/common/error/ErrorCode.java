@@ -48,8 +48,9 @@ public enum ErrorCode {
     API_KEY_LIMIT_REACHED(422, "Active API key limit reached"),
     URL_NOT_ALLOWED(422, "This URL can't receive webhooks"),
     UNKNOWN_EVENT_TYPE(422, "Unknown event type"),
-    // 429
+    // 429 / 431
     RATE_LIMITED(429, "Too many requests"),
+    REQUEST_HEADERS_TOO_LARGE(431, "Request headers too large"),
     // 5xx
     INTERNAL_ERROR(500, "Internal error"),
     SERVICE_UNAVAILABLE(503, "Service unavailable");
@@ -91,6 +92,7 @@ public enum ErrorCode {
             case 413 -> PAYLOAD_TOO_LARGE;
             case 415 -> UNSUPPORTED_MEDIA_TYPE;
             case 429 -> RATE_LIMITED;
+            case 431 -> REQUEST_HEADERS_TOO_LARGE;
             case 503 -> SERVICE_UNAVAILABLE;
             default -> status >= 500 ? INTERNAL_ERROR : BAD_REQUEST;
         };

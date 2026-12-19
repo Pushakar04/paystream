@@ -2,6 +2,10 @@ package com.paystream.notification.log;
 
 import com.paystream.common.error.ErrorCode;
 import com.paystream.common.error.PaystreamException;
+import com.paystream.common.id.IdPrefix;
+import com.paystream.common.id.PublicIds;
+import com.paystream.notification.audit.AuditLog;
+import com.paystream.notification.audit.AuditLog.Action;
 import com.paystream.notification.delivery.DeliveryWake;
 import com.paystream.notification.endpoint.Access;
 import com.paystream.notification.endpoint.EndpointService;
@@ -16,6 +20,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -43,6 +48,7 @@ public class DeliveryLogService {
     private final EndpointService endpoints;
     private final DeliveryWake wake;
     private final MeterRegistry meters;
+    private final AuditLog audit;
     private final Clock clock;
 
     public DeliveryLogService(
@@ -51,12 +57,14 @@ public class DeliveryLogService {
             EndpointService endpoints,
             DeliveryWake wake,
             MeterRegistry meters,
+            AuditLog audit,
             Clock clock) {
         this.log = log;
         this.deliveries = deliveries;
         this.endpoints = endpoints;
         this.wake = wake;
         this.meters = meters;
+        this.audit = audit;
         this.clock = clock;
     }
 
@@ -138,6 +146,12 @@ public class DeliveryLogService {
                     ErrorCode.DELIVERY_IN_PROGRESS,
                     "This delivery is still being sent; redeliver it once it has finished.");
         }
+        audit.record(
+                caller,
+                e.livemode(),
+                Action.DELIVERY_REDELIVERED,
+                deliveryId,
+                Map.of("endpoint_id", PublicIds.encode(IdPrefix.WEBHOOK_ENDPOINT, e.endpointId())));
         meters.counter("paystream.webhooks.redeliveries").increment();
         TransactionSynchronizationManager.registerSynchronization(
                 new TransactionSynchronization() {

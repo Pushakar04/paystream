@@ -97,11 +97,11 @@ Legend: ✅ in place, with its evidence · 🟡 partial · ❌ gap (→ decision
 | S | Stolen access token after logout | Logout revokes the refresh-token family; the access token stays valid ≤ 15 min | ⚪ (P13-8) |
 | T | Request changed in transit | TLS (ALB in AWS); locally plain HTTP | ➡ Phase 17 (TLS); request signing: P13-7 |
 | T | Client forges identity headers (`X-Merchant-Id`) | Gateway strips them; services trust only the signed passport | ✅ `EdgeGatewayIT.spoofableHeadersAreStripped` |
-| R | Merchant denies an action | Request ids on every response; audit events for key and user actions | 🟡 (webhook changes not audited: G6) |
+| R | Merchant denies an action | Request ids on every response; audit events for key and user actions; webhook endpoint changes audited (13c) | ✅ `AuthIT`, `ApiKeyIT`, `EndpointAuditIT` |
 | I | Error bodies leak internals | Problem+JSON with a code and a safe message; stack traces only in logs | ✅ `PaystreamWebAutoConfigurationTest` |
-| I | Responses cached by an intermediary; content sniffed | No `Cache-Control: no-store`, no `X-Content-Type-Options` today | ❌ G7 |
+| I | Responses cached by an intermediary; content sniffed | **13c:** the gateway sets `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` on every response | ✅ `EdgeLimitsGatewayIT` |
 | D | Request floods | Per-route token buckets in Redis, local fallback, per-backend breakers (Phase 11) | ✅ `GatewayFaultIT` |
-| D | Huge headers or bodies | Server defaults only; not decided or tested | ❌ G7 |
+| D | Huge headers or bodies | **13c:** headers ≤ 16 KB (431), bodies ≤ 1 MB (413, also for chunked bodies), checked before authentication | ✅ `EdgeLimitsGatewayIT` |
 | E | Reaching internal paths (`/internal/**`, `/actuator/**`) through the gateway | Only declared routes exist; everything else 404 | ✅ `EdgeGatewayIT.internalAndUnknownPathsAreNotRouted` |
 
 ### 3.2 Services behind the gateway (TB1 → TB2)
@@ -129,7 +129,7 @@ Legend: ✅ in place, with its evidence · 🟡 partial · ❌ gap (→ decision
 |---|---|---|---|
 | T | A service changes another service's data | One schema and user per service, no cross-grants (ADR-0014) | ✅ `LedgerGrantsIT`, `NotificationGrantsIT`, `ReportingGrantsIT` |
 | T | The ledger or the reporting archive is edited | No UPDATE/DELETE grants for the app users | ✅ `LedgerGrantsIT`, `ReportingGrantsIT` |
-| T / R | The merchant **audit log** is edited or deleted by the app | The app user still has UPDATE/DELETE on `audit_events` (V5 comment: "comes with Phase 13") | ❌ G5 |
+| T / R | The merchant **audit log** is edited or deleted by the app | **13c:** SELECT and INSERT only on `audit_events` (merchant and notification) | ✅ `MerchantGrantsIT`, `NotificationGrantsIT` |
 | I | Webhook signing secrets read from the database | AES-256-GCM with a key outside the database (Phase 10) | ✅ `SecretCipherTest` |
 | I | Data at rest / in transit to MySQL, Redis | Local: none. AWS: RDS/ElastiCache encryption and TLS | ➡ Phase 17 |
 | S / T | Any process on the network produces to Kafka (e.g. a fake `payment.captured` that the ledger books) | **None locally.** Consumers trust every record on their topics | ➡ Phase 17 (MSK with IAM or SASL/SCRAM + per-service ACLs: each service may write only its own topics). ⚪ until then (private network) |
@@ -149,8 +149,8 @@ Legend: ✅ in place, with its evidence · 🟡 partial · ❌ gap (→ decision
 | I | Secrets committed to Git | gitleaks in CI on every push and PR; `.env` git-ignored; `application.yml` has placeholders only | ✅ CI `secrets` job |
 | I | LOCAL-ONLY defaults used in a real environment | They live in `application-local.yml`, packaged into every jar. **13b:** with `local` active, startup fails unless every infrastructure address is loopback | ✅ `LocalProfileGuardTest` (every service) |
 | I | Secrets inside build artifacts (jars; images from Phase 16) | **13b:** CI scans every service jar (own classes, resources, paystream libs) with the repo's gitleaks rules; images in Phase 16 | ✅ jars (`scan-jars.sh`) |
-| T | A dependency with a known vulnerability | Dependabot version updates only; no vulnerability scan; no SBOM | ❌ G8 |
-| T | A compromised GitHub Action | Actions pinned to major tags (`@v4`), `permissions: contents: read` | 🟡 pin by SHA: P13-9 |
+| T | A dependency with a known vulnerability | **13c:** CycloneDX SBOMs + OSV-Scanner on every CI run and weekly; expiring ignores. Finds only *known* vulnerabilities | ✅ `scripts/ci/osv-scan.sh` |
+| T | A compromised GitHub Action | Actions pinned to commit SHAs (13c), `permissions: contents: read`; downloaded tools checksum-verified | ✅ |
 
 ---
 
@@ -162,10 +162,10 @@ Legend: ✅ in place, with its evidence · 🟡 partial · ❌ gap (→ decision
 | G2 | Operator actions leave no trace | Medium | P13-4 ✅ 13a |
 | G3 | LOCAL-ONLY defaults usable outside a laptop; artifacts not scanned | Medium | P13-6 ✅ 13b |
 | G4 | No safety net if a secret or an email reaches a log | Medium | P13-5 ✅ 13b (JSON logs) |
-| G5 | Merchant audit log editable by the app | Medium | P13-10 |
-| G6 | Webhook endpoint changes not audited (Phase 10 P10-12 deferral) | Low | P13-10 |
-| G7 | No API security headers; request size limits not set | Low | P13-11 |
-| G8 | No dependency vulnerability scan, no SBOM | Medium | P13-9 |
+| G5 | Merchant audit log editable by the app | Medium | P13-10 ✅ 13c |
+| G6 | Webhook endpoint changes not audited (Phase 10 P10-12 deferral) | Low | P13-10 ✅ 13c |
+| G7 | No API security headers; request size limits not set | Low | P13-11 ✅ 13c |
+| G8 | No dependency vulnerability scan, no SBOM | Medium | P13-9 ✅ 13c (first scan: 48 known vulnerabilities, fixed) |
 
 ## 5. Accepted risks (reviewed again in Phase 17)
 

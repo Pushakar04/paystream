@@ -148,6 +148,24 @@
                 <artifactId>java-uuid-generator</artifactId>
                 <version>${java-uuid-generator.version}</version>
             </dependency>
+
+            <!-- Phase 13 (§2.7): known vulnerabilities found by OSV-Scanner in the first SBOM scan.
+                 Both come in through kafka-clients (message compression). Pinned to the first
+                 fixed patch release of the same line. Remove each pin once kafka-clients itself
+                 brings a fixed version: the scan can't tell that a pin is no longer needed, so
+                 look on every Kafka upgrade. -->
+            <dependency>
+                <!-- GHSA-mcr4-qmvw-px4g, GHSA-gm45-99xc-r7wv, GHSA-343h-94h5-c4wr: fixed in 1.11.4 -->
+                <groupId>at.yawk.lz4</groupId>
+                <artifactId>lz4-java</artifactId>
+                <version>1.11.4</version>
+            </dependency>
+            <dependency>
+                <!-- GHSA-gwq9-9ffj-mvrv, GHSA-q233-g92q-qxp6, GHSA-xqrx-qh46-34m7: fixed in 1.1.10.9 -->
+                <groupId>org.xerial.snappy</groupId>
+                <artifactId>snappy-java</artifactId>
+                <version>1.1.10.9</version>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 
@@ -165,6 +183,24 @@
                             </goals>
                         </execution>
                     </executions>
+                </plugin>
+                <!-- Phase 13 (§2.7, P13-9): a CycloneDX SBOM per deployable, built in CI with
+                     `cyclonedx:makeBom` and scanned by OSV-Scanner (scripts/ci/osv-scan.sh).
+                     Runtime scope only: what ships, not what tests use. -->
+                <plugin>
+                    <groupId>org.cyclonedx</groupId>
+                    <artifactId>cyclonedx-maven-plugin</artifactId>
+                    <version>2.9.3</version>
+                    <configuration>
+                        <projectType>application</projectType>
+                        <outputFormat>json</outputFormat>
+                        <outputName>bom</outputName>
+                        <includeCompileScope>true</includeCompileScope>
+                        <includeRuntimeScope>true</includeRuntimeScope>
+                        <includeProvidedScope>false</includeProvidedScope>
+                        <includeSystemScope>false</includeSystemScope>
+                        <includeTestScope>false</includeTestScope>
+                    </configuration>
                 </plugin>
             </plugins>
         </pluginManagement>
