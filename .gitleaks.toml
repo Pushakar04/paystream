@@ -11,6 +11,14 @@ description = "Paystream API key"
 regex = '''\bps_(?:test|live)_[0-9A-HJKMNP-TV-Z]{12}_[A-Za-z0-9_-]{43}[0-9A-HJKMNP-TV-Z]{6}\b'''
 keywords = ["ps_test_", "ps_live_"]
 
+# Operator tokens for the actuator ops endpoints (Phase 13, P13-1). Format: pso_<name>_<43 base64url>.
+# Services hold only "<name>:<sha256>", so a token in a commit is always a mistake.
+[[rules]]
+id = "paystream-operator-token"
+description = "Paystream operator token"
+regex = '''\bpso_[a-z][a-z0-9-]{1,31}_[A-Za-z0-9_-]{43}(?:[^A-Za-z0-9_-]|$)'''
+keywords = ["pso_"]
+
 [allowlist]
 description = "Local development placeholders and documentation examples"
 # Local-only passwords/peppers that protect nothing but a laptop or a test container.
@@ -30,4 +38,7 @@ regexes = [
     # pattern here would hide real secrets that happen to look similar.
     '''^7QX2M9KD4HZT$''',
     '''^M4N8P2R6T0VW$''',
+    # The LOCAL-ONLY operator token in the E2E scripts and README (Phase 13): its hash is the
+    # default in application-local.yml only. Exact value.
+    '''pso_local_LOCAL-ONLY_operator_token_never_use_outside''',
 ]

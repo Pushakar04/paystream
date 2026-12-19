@@ -42,6 +42,7 @@ PAYMENT_URL="${PAYMENT_URL:-http://localhost:8082}"
 AUTH_HEALTH="${AUTHORIZATION_HEALTH_URL:-http://localhost:8183/actuator/health}"
 LEDGER_MGMT="${LEDGER_MANAGEMENT_URL:-http://localhost:8184}"
 RECON_MGMT="${RECON_MANAGEMENT_URL:-http://localhost:8186}"
+OPS_TOKEN="${PAYSTREAM_OPS_TOKEN:-pso_local_LOCAL-ONLY_operator_token_never_use_outside}"   # LOCAL-ONLY operator token (matches application-local.yml)
 SIM="${ACQUIRER_URL:-http://localhost:8090}"
 SIM_KEY="${ACQUIRER_API_KEY:-local-acquirer-key-change-me}"   # the simulator's local-only key
 FILES="${ACQUIRER_FILES_DIR:-$ROOT/var/acquirer-files}"
@@ -116,7 +117,7 @@ open_list() {
 open_day() { ls "$FILES" 2>/dev/null | sed -n 's/^activity-\(.*\)\.csv\.part$/\1/p' | sort | tail -1; }
 close_day() { curl -s -o "$DIR/close" -w '%{http_code}' -H "X-Api-Key: $SIM_KEY" -X POST "$SIM/_sim/files/close?date=$1"; }
 outage() { curl -s -H "X-Api-Key: $SIM_KEY" -X POST "$SIM/_sim/status-outage?enabled=$1"; }
-rescan() { curl -s -X POST "$RECON_MGMT/actuator/reconciliation" -H 'Content-Type: application/json' -d '{}'; }
+rescan() { curl -s -X POST "$RECON_MGMT/actuator/reconciliation" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' -d '{}'; }
 
 echo "Phase 9 E2E against $GW (activity files in $FILES)"
 for jar in "$SIM_JAR" "$AUTH_JAR" "$PAYMENT_JAR" "$LEDGER_JAR" "$RECON_JAR"; do

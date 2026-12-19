@@ -8,6 +8,10 @@ spring:
     password: ${DB_MIGRATOR_PASSWORD:local-migrator-pw-change-me}
 
 paystream:
+  ops:
+    # LOCAL-ONLY operator "local", token pso_local_LOCAL-ONLY_operator_token_never_use_outside
+    # (README). The local profile never reaches a real environment (phase-13 §2.5).
+    operators: ${PAYSTREAM_OPERATORS:local:7158f8f2ca2e4e10c882c0f4ee3c2feb9e8fe3afb6b3d9e2f33651896b91b4e2}
   recon:
     # The simulator's default ACQUIRER_FILES_DIR, both started from the repository root.
     files-dir: ${RECON_FILES_DIR:./var/acquirer-files}

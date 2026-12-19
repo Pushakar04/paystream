@@ -25,6 +25,11 @@
             <artifactId>paystream-web-starter</artifactId>
         </dependency>
         <dependency>
+            <!-- Phase 13a: operator tokens on the management port; no passport (no API) -->
+            <groupId>com.paystream</groupId>
+            <artifactId>paystream-security-starter</artifactId>
+        </dependency>
+        <dependency>
             <groupId>com.paystream</groupId>
             <artifactId>paystream-event-contracts</artifactId>
         </dependency>

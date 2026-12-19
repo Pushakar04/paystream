@@ -66,6 +66,14 @@ spring:
       modify-topic-configs: false
 
 paystream:
+  security:
+    passport:
+      enabled: false   # no API of its own: the application port refuses everything (phase-13 §12)
+  ops:
+    # Operators allowed on the management endpoints (phase-13 §2.2): "name:<sha256 hex of the
+    # token>" pairs, comma separated, from a secret. Empty: no operator access (fail closed).
+    # New token: scripts/ops/new-operator-token.sh <name>
+    operators: ${PAYSTREAM_OPERATORS:}
   # Graceful shutdown (P11-11): once readiness is DOWN, keep serving this long so the load balancer
   # stops routing here before the server stops accepting. In AWS: longer than its check interval.
   shutdown:

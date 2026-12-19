@@ -7,15 +7,28 @@ import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import com.nimbusds.jose.proc.JWSVerificationKeySelector;
 import com.nimbusds.jose.proc.SecurityContext;
 import com.nimbusds.jwt.proc.DefaultJWTProcessor;
+import com.paystream.security.ops.OperatorAudit;
+import com.paystream.security.ops.OperatorProperties;
+import com.paystream.security.ops.OperatorTokenFilter;
+import com.paystream.security.ops.OperatorTokens;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.text.ParseException;
 import java.util.List;
 import java.util.Objects;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.security.autoconfigure.actuate.web.servlet.EndpointRequest;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -30,6 +43,10 @@ import org.springframework.security.oauth2.jwt.JwtIssuerValidator;
 import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
+import org.springframework.security.web.context.SecurityContextHolderFilter;
+import org.springframework.security.web.util.matcher.AndRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -54,18 +71,108 @@ import tools.jackson.databind.ObjectMapper;
 @EnableConfigurationProperties(PassportProperties.class)
 public class PassportSecurityAutoConfiguration {
 
-    static final String[] ALWAYS_PUBLIC_GETS = {
-        "/actuator/health",
-        "/actuator/health/**",
-        "/actuator/info",
-        "/actuator/prometheus" // scraped on the private network; never routed by the gateway
-    };
-
     /** Authorities of callers that may use non-public endpoints. ANONYMOUS is not one of them. */
     static final String[] IDENTIFIED_CALLERS = {"CALLER_USER", "CALLER_API_KEY", "CALLER_SERVICE"};
 
+    /**
+     * Management endpoints (either port): health, info and prometheus open for GET, every other
+     * endpoint for operators only (phase-13 §2.2, P13-2). Runs before the passport chain, which
+     * never sees an actuator request: a passport, even a merchant OWNER's, is not an operator.
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.boot.actuate.endpoint.annotation.Endpoint")
+    @EnableConfigurationProperties(OperatorProperties.class)
+    static class OperatorSecurity {
+
+        private static final Logger log = LoggerFactory.getLogger(OperatorSecurity.class);
+
+        @Bean
+        OperatorTokens operatorTokens(OperatorProperties properties) {
+            OperatorTokens tokens = OperatorTokens.parse(properties.operators());
+            if (tokens.isEmpty()) {
+                log.info(
+                        "No operators configured (paystream.ops.operators): every management"
+                                + " endpoint except health, info and prometheus answers 401");
+            } else {
+                log.info("{} operator(s) may use the management endpoints", tokens.size());
+            }
+            return tokens;
+        }
+
+        @Bean
+        @Order(1)
+        SecurityFilterChain operatorSecurityFilterChain(
+                HttpSecurity http,
+                OperatorTokens tokens,
+                ObjectMapper objectMapper,
+                ObjectProvider<MeterRegistry> meters,
+                Environment environment) {
+            RequestMatcher open =
+                    new AndRequestMatcher(
+                            EndpointRequest.to("health", "info", "prometheus"),
+                            request -> "GET".equals(request.getMethod()));
+            String basePath =
+                    environment.getProperty("management.endpoints.web.base-path", "/actuator");
+            var entryPoint = SecurityProblemResponses.entryPoint(objectMapper);
+            var accessDenied = SecurityProblemResponses.accessDeniedHandler(objectMapper);
+            http.securityMatcher(EndpointRequest.toAnyEndpoint())
+                    .csrf(AbstractHttpConfigurer::disable)
+                    .httpBasic(AbstractHttpConfigurer::disable)
+                    .formLogin(AbstractHttpConfigurer::disable)
+                    .logout(AbstractHttpConfigurer::disable)
+                    .requestCache(AbstractHttpConfigurer::disable)
+                    .anonymous(AbstractHttpConfigurer::disable)
+                    .sessionManagement(
+                            s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                    .authorizeHttpRequests(auth ->
+                            auth.requestMatchers(open)
+                                    .permitAll()
+                                    .anyRequest()
+                                    .hasAuthority(OperatorTokenFilter.AUTHORITY))
+                    .addFilterBefore(new OperatorTokenFilter(tokens), AuthorizationFilter.class)
+                    .addFilterBefore(
+                            new OperatorAudit(open, basePath, meters.getIfAvailable()),
+                            SecurityContextHolderFilter.class)
+                    .exceptionHandling(e ->
+                            e.authenticationEntryPoint(entryPoint)
+                                    .accessDeniedHandler(accessDenied));
+            return http.build();
+        }
+    }
+
+    /**
+     * A service without an API of its own ({@code paystream.security.passport.enabled=false}, e.g.
+     * reconciliation-service): no passport keys to configure, and its application port refuses
+     * every request with a 403 problem response. Actuator stays with the operator chain.
+     */
     @Bean
-    @ConditionalOnMissingBean(SecurityFilterChain.class)
+    @Order(2)
+    @ConditionalOnProperty(name = "paystream.security.passport.enabled", havingValue = "false")
+    SecurityFilterChain noApiSecurityFilterChain(HttpSecurity http, ObjectMapper objectMapper) {
+        http.csrf(AbstractHttpConfigurer::disable)
+                .httpBasic(AbstractHttpConfigurer::disable)
+                .formLogin(AbstractHttpConfigurer::disable)
+                .logout(AbstractHttpConfigurer::disable)
+                .requestCache(AbstractHttpConfigurer::disable)
+                .anonymous(AbstractHttpConfigurer::disable)
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(auth -> auth.anyRequest().denyAll())
+                .exceptionHandling(e ->
+                        e.authenticationEntryPoint(
+                                        SecurityProblemResponses.entryPoint(objectMapper))
+                                .accessDeniedHandler(
+                                        SecurityProblemResponses.accessDeniedHandler(
+                                                objectMapper)));
+        return http.build();
+    }
+
+    @Bean
+    @Order(2)
+    @ConditionalOnMissingBean(name = "passportSecurityFilterChain")
+    @ConditionalOnProperty(
+            name = "paystream.security.passport.enabled",
+            havingValue = "true",
+            matchIfMissing = true)
     SecurityFilterChain passportSecurityFilterChain(
             HttpSecurity http,
             JwtDecoder passportDecoder,
@@ -89,9 +196,8 @@ public class PassportSecurityAutoConfiguration {
                         auth.requestMatchers(HttpMethod.GET, open.gets().toArray(String[]::new))
                                 .permitAll();
                     }
-                    auth.requestMatchers(HttpMethod.GET, ALWAYS_PUBLIC_GETS)
-                            .permitAll()
-                            .requestMatchers("/error")
+                    // Actuator requests never get here: the operator chain (order 1) takes them.
+                    auth.requestMatchers("/error")
                             .permitAll()
                             .requestMatchers("/internal/**")
                             .hasAuthority("CALLER_SERVICE")
@@ -113,6 +219,10 @@ public class PassportSecurityAutoConfiguration {
     /** Verifies gateway passports: ES256 only, right issuer and audience, not expired. */
     @Bean
     @ConditionalOnMissingBean(JwtDecoder.class)
+    @ConditionalOnProperty(
+            name = "paystream.security.passport.enabled",
+            havingValue = "true",
+            matchIfMissing = true)
     JwtDecoder passportDecoder(PassportProperties p) {
         boolean hasUri = p.jwkSetUri() != null && !p.jwkSetUri().isBlank();
         boolean hasKey = p.publicJwk() != null && !p.publicJwk().isBlank();
