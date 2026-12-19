@@ -1,0 +1,7 @@
+# Phase 13 (P13-5): mask secrets in every JSON log event.
+org.springframework.boot.logging.structured.StructuredLoggingJsonMembersCustomizer=\
+com.paystream.common.log.RedactingJsonMembersCustomizer
+
+# Phase 13 (P13-6): the local profile refuses non-loopback infrastructure.
+org.springframework.boot.EnvironmentPostProcessor=\
+com.paystream.common.config.LocalProfileGuard

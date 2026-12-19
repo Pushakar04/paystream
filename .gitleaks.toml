@@ -41,4 +41,7 @@ regexes = [
     # The LOCAL-ONLY operator token in the E2E scripts and README (Phase 13): its hash is the
     # default in application-local.yml only. Exact value.
     '''pso_local_LOCAL-ONLY_operator_token_never_use_outside''',
+    # Operator-token-shaped TEST-ONLY values in unit tests (Phase 13b): the secret part starts with
+    # the marker. A minted token is 43 random characters and never carries it.
+    '''^pso_[a-z][a-z0-9-]{1,31}_TEST-ONLY_''',
 ]
