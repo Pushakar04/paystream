@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design **in review**: decisions P12-1..12 (§11) wait for approval. No code yet |
+| **Status** | Design **approved** (P12-1..12, §11; P12-5 revised with 12a, §2.7). **12a** in review (§12) |
 | **Branch** | `phase/12-cqrs-reporting` (design) |
 | **Blueprint sections** | FR-7, FR-9, §2 consistency table ("reports/history: eventual, seconds"), §5 service table (reporting-service), §7 reporting_db, §8 topics, §9.3 replay & recovery, §13.4 read replicas, §14.3 "Reporting down", §19.2 row 12, ADR-006, D-1 |
 | **Exit criteria (blueprint §19.2)** | **A projection rebuild produces identical results; a lag metric is exposed.** |
@@ -111,7 +111,7 @@ Unknown event types are archived and ignored by the projector (forward compatibi
 
 ### 2.3 The read model: one row per payment, merged safely
 
-`payment_read_model` holds what the list shows: id, status, amounts, currency, method, card brand/last4, references, timestamps, fee, net.
+`payment_read_model` holds what the list shows: id, status, amounts, currency, method, card brand/last4, failure code, timestamps, fee, net.
 
 Ordering facts we rely on (from earlier phases):
 - `payment.events` is keyed by `payment_id`, and payment-service's relay has one leader (Phase 6), so the events of one payment arrive **in the order they were committed**, on one partition, to one consumer thread.
@@ -119,23 +119,24 @@ Ordering facts we rely on (from earlier phases):
 
 What can still break the order:
 - a record sent to the DLT and replayed later (Phase 7);
-- `refund.*` events: their aggregate is the **refund**, so their `aggregate_version` counts refund changes, not payment changes;
+- ~~`refund.*` events: their aggregate is the refund~~ **Corrected in 12a:** refund events use aggregate `payment` and carry the payment's own version (phase-09 §5.2: each one changes the payment row). One sequence orders every payment and refund event, so the plain version guard is enough for the status;
 - `ledger.entry_posted` is on **another topic**: no ordering against payment events at all.
 
 So each field gets a merge rule that gives the same row **whatever the order** (P12-4):
 
 | Fields | Source | Rule |
 |---|---|---|
-| status, `status_version` | payment events | apply if `aggregate_version > status_version` (the blueprint's `last_event_version` guard), **except** that `CAPTURED` never replaces `PARTIALLY_REFUNDED` or `REFUNDED` |
-| `created_at`, `capture_method`, `payment_method_type`, references, description | `payment.created` | fill if empty (a stub row may exist when a later event arrived first) |
+| status, `status_version` | payment events and `refund.succeeded.payment_status` | apply if `aggregate_version > status_version` (the blueprint's `last_event_version` guard) |
+| `created_at`, `capture_method`, `payment_method_type` | `payment.created` | fill if empty (a stub row may exist when a later event arrived first) |
 | `amount_authorized`, `amount_captured`, `card_*`, `authorized_at`, `captured_at`, … | their events | take the event's value (each field is written by one event type only) |
 | `amount_refunded` | `refund.succeeded.amount_refunded` (the payment's running total after this refund) | `GREATEST(current, event)`: refunds only ever grow |
-| status after a refund | `refund.succeeded.payment_status` | apply when `amount_refunded` grew (a refund exists only after a capture, and nothing but refunds follows a capture) |
+| `failure_code`, `failure_version` | `payment.declined`, `payment.failed`, `payment.capture_failed` | the same guard with its own version: not every status event carries a code (12a) |
 | `fee_amount`, `net_amount` | `ledger.entry_posted` | added per journal entry; each event applied once (`event_log` dedupe) |
 
-- **Paystream example.** t0: `payment.captured` (version 6) fails on a reporting DB blip and goes to the DLT. The row still says `CAPTURE_PENDING`, version 5. t1: `refund.succeeded` arrives with `amount_refunded` 2000 → `amount_refunded` grows 0 → 2000, so the status becomes `PARTIALLY_REFUNDED`. t2: the DLT record is replayed. A plain version guard says "6 > 5, apply" and would set the status back to `CAPTURED`: wrong. With the rule: the captured fields are filled and `status_version` becomes 6, but `CAPTURED` doesn't replace `PARTIALLY_REFUNDED`.
-- **The concept.** After a capture the statuses form a ladder, `CAPTURED < PARTIALLY_REFUNDED < REFUNDED`, decided by `amount_refunded`, not by arrival order. 12a tests every permutation and duplication of a payment's events (jqwik) and asserts one final row.
-- **Ohh, so this is that.** A version guard is a "last writer wins, by version". It only works when one sequence orders everything. When two sequences meet (payment and refund), you need a merge rule that doesn't care about order: a **CRDT-style** max or a lattice.
+- **Paystream example.** t0: `payment.captured` (version 4) fails on a reporting DB blip and goes to the DLT. The row still says `CAPTURE_PENDING`, version 3. t1: `refund.created` (v5) and `refund.succeeded` (v6) arrive: the status becomes `PARTIALLY_REFUNDED`, version 6. t2: the DLT record is replayed: 4 ≤ 6, so the status stays; the captured amount and time are filled in, because only `payment.captured` writes them.
+- **The concept.** A version guard is "last writer wins, by version". It is enough here because payment-service gives **every** payment and refund event the next version of one sequence. The fields that two topics write (fee and net, from the ledger) are sums, and sums don't care about order.
+- **Ohh, so this is that.** One sequence → a version guard. Two independent sources → a merge that doesn't care about order (a sum, a max).
+- **Design note (12a).** The design assumed refund events had their own sequence and proposed a status "ladder" for that case. Reading payment-service's `PaymentEvents` showed the assumption was wrong, so the simpler rule was built. 12a's property test (`ProjectorOrderPropertyTest`) proves the result: for generated histories, every order of the events gives the same row.
 
 ### 2.4 Challenge: "rebuild from the earliest offset" only reaches back 7 days (P12-2)
 
@@ -203,6 +204,12 @@ Derived at query time:
 Amounts are never added across currencies: the summary has one series per currency.
 
 ### 2.7 Challenge: the events don't carry what history needs (P12-5)
+
+> **Revised in 12a: P12-5 is withdrawn.** This section's recommendation contradicts **P5-6**, which Phase 5 approved: *"Not in events, on purpose: `description`, `metadata`, `merchant_reference`, `customer_reference` … free text a merchant controls, or personal data. A Kafka topic is a log … impossible to edit. A deletion request can't reach it."* P12-2 makes it worse, because the archive keeps every event **for as long as the database does**: free text in an event would sit in `event_log` forever, where reporting_app can't even delete it (by design, §4). I missed this conflict when writing the design.
+>
+> **What 12a does instead:** `payment.created` is unchanged, the read model has no references or description, and 12b's list has no `merchant_reference` filter. A merchant finds a payment by its id (`GET /v1/payments/{id}`), or by date, status and currency in the list. If searching by order id is needed later, it belongs on payment-service, which owns that data and can erase it: for example an indexed `GET /v1/payments/by-reference/{ref}`. That decision is listed in §12.3 and left open. Adding the fields to events later is still a compatible change, if a privacy review ever allows it.
+>
+> The original analysis is kept below for the record.
 
 A merchant searches by **their own order id** (`merchant_reference`) and reads the **description** in the list. `payment.created` v1 has neither (it has amount, currency, method, capture method, expiry). The read model can't show what it never received.
 
@@ -281,7 +288,9 @@ Why replay in `seq` order is deterministic:
 
 ---
 
-## 4. Database design (`reporting_db`, migrations V1–V3 in 12a)
+## 4. Database design (`reporting_db`)
+
+> **As built (12a):** `V1__event_log.sql` and `V2__projections.sql` in `services/reporting-service/src/main/resources/db/migration`. Differences from the sketch below: no reference or description columns and no `idx_prm_ref` (§2.7); `event_log` also has `event_version`; the read model adds `failure_version` (§2.3); `last_event_at` (business time) replaces `updated_at`, so that no column depends on the wall clock and a rebuild gives the same rows; `status_version` is `NULL` on a stub instead of 0, because 0 is `payment.created`'s real version.
 
 ```sql
 -- V2: the archive and inbox. seq gives the replay order.
@@ -348,15 +357,15 @@ CREATE TABLE merchant_stats_15m (
 
 ### 5.1 API (12b; through the gateway, passport auth, merchant from the passport)
 
-`GET /v1/payments?status=&currency=&created_gte=&created_lt=&merchant_reference=&limit=20&cursor=`
+`GET /v1/payments?status=&currency=&created_gte=&created_lt=&limit=20&cursor=` (no `merchant_reference` filter: P12-5 withdrawn, §2.7)
 
 ```json
 {
   "object": "list",
   "data": [ { "id": "pay_…", "status": "CAPTURED", "amount": 5000, "currency": "INR",
               "amount_captured": 5000, "amount_refunded": 0, "fee": 100, "net": 4900,
-              "card_brand": "visa", "card_last4": "4242", "merchant_reference": "order-1234",
-              "description": "…", "created_at": "…", "captured_at": "…" } ],
+              "card_brand": "visa", "card_last4": "4242", "failure_code": null,
+              "created_at": "…", "captured_at": "…" } ],
   "has_more": true,
   "next_cursor": "eyJ…"
 }
@@ -384,7 +393,7 @@ CREATE TABLE merchant_stats_15m (
 
 ### 5.2 Events
 
-- `payment.created` v1 **r2**: adds optional `merchant_reference`, `description`, `customer_reference` (§2.7). payment-service fills them from the payment. A contract test proves r1 consumers still accept r2 and r2 consumers accept r1.
+- ~~`payment.created` v1 r2~~: withdrawn in 12a (P5-6, §2.7). **No contract changes in Phase 12.**
 - No new topics; reporting publishes nothing.
 
 ### 5.3 Metrics and configuration
@@ -447,7 +456,7 @@ Integration (Testcontainers MySQL + Kafka):
 | F12-b | `payment.captured` sent to the DLT, a refund applied, the DLT record replayed | final status `PARTIALLY_REFUNDED`, captured fields filled | 12a |
 | F12-c | `ledger.entry_posted` before `payment.created` | stub row, then complete; fee correct | 12a |
 | F12-d | `reporting_db` down during consumption (Toxiproxy) | retried, nothing lost, nothing doubled (as F11-n) | 12a |
-| F12-e | an r1 `payment.created` (no references) | row with null references | 12a |
+| F12-e | ~~an r1 `payment.created` (no references)~~ (P12-5 withdrawn) → a consumed type in a version this build doesn't know, and an undecodable message | both dead-lettered, nothing archived or applied | 12a |
 | F12-f | list: 250 payments, pages of 20, payments inserted while paging | no duplicates, no gaps in the original set; `EXPLAIN` shows the index, no filesort | 12b |
 | F12-g | summary for an IST merchant across midnight IST | a payment at 18:40 UTC counts on the next local day | 12b |
 | F12-h | reporting-service stopped | gateway 503 for `/v1/payments` (list); `GET /v1/payments/{id}` and `POST` work | 12b |
@@ -490,7 +499,7 @@ CQRS (and what it is not: event sourcing, ADR-007) · read replica vs projection
 | P12-2 | **Event archive (`event_log`) in reporting_db is the rebuild source**; doubles as the inbox; Kafka replay still works within 7 days (§2.4) | infinite topic retention; rebuild from source-service exports |
 | P12-3 | **15-minute UTC buckets, days computed per IANA time zone at query time**; ≤ 93 days (§2.5) | UTC days (blueprint `merchant_daily_stats`); one zone per merchant at write time |
 | P12-4 | **Exactly-once apply via archive insert in the same transaction; per-field merge rules** (version guard for payment status, `GREATEST` for refunded amount, refund statuses never regress, sums for stats), proven by a permutation property test (§2.3, §2.6) | version guard only (wrong when refund and payment sequences meet) |
-| P12-5 | **`payment.created` r2 with optional `merchant_reference`, `description`, `customer_reference`**; `metadata` never in events (§2.7) | sync lookups from reporting; metadata in events |
+| P12-5 | ~~`payment.created` r2 with optional `merchant_reference`, `description`, `customer_reference`~~ **Withdrawn in 12a**: it conflicts with P5-6 (no free text or personal data in events), and the permanent archive would keep it forever (§2.7) | sync lookups from reporting; metadata in events |
 | P12-6 | **Gateway: `GET /v1/payments` (collection) → reporting; `GET /v1/payments/{id}` stays on payment-service**; list documented as eventual (§2.8) | everything on payment-service; item reads from the projection |
 | P12-7 | **Lag = Kafka records lag + event-age histogram + last-applied gauge** (§2.9) | records lag only |
 | P12-8 | **Rebuild/verify on the management port: shadow tables, checksum compare, `RENAME TABLE` swap** (§2.10) | truncate and replay in place (history wrong/empty during rebuild); Kafka offset reset only (7-day limit) |
@@ -499,9 +508,83 @@ CQRS (and what it is not: event sourcing, ADR-007) · read replica vs projection
 | P12-11 | **Metrics in business time, per currency; success rate = authorized ÷ (authorized + declined + failed); net = captured − refunded − fees** (§2.6) | arrival-time buckets (replay moves numbers); a mixed-currency total |
 | P12-12 | **Keyset pagination on `(created_at DESC, payment_id DESC)` with a filter-bound opaque cursor; limit ≤ 100** (§5.1) | OFFSET (slow and skips/duplicates rows as payments arrive) |
 
-### 11.1 Corrections to the blueprint (with 12a)
+### 11.1 Corrections to the blueprint (made with 12a)
 
 - §5 / §7: `merchant_daily_stats` → `merchant_stats_15m` (P12-3); reporting_db also holds `event_log` (P12-2).
 - §5 / §8 topic table: reporting consumes payment and ledger events only, not reconciliation and merchant events (P12-10).
 - §9.3 "rebuilt by resetting the consumer-group offset to the earliest offset": true only within the 7-day retention; the archive is the long-term rebuild source (P12-2).
 - §5 API table: `GET /v1/reports/summary` gains `timezone` (P12-3).
+
+---
+
+## 12. Implementation notes (PR 12a: the projector)
+
+### 12.1 As built, and where it differs from the design
+
+| # | Design | As built | Why |
+|---|---|---|---|
+| 1 | P12-5: `payment.created` r2 with references and description | **Withdrawn**: no contract change, no reference columns, no `merchant_reference` filter in 12b | It contradicts P5-6 (approved in Phase 5), and the permanent archive (P12-2) would keep free text forever where nobody can delete it. §2.7 |
+| 2 | §2.3: refund events have their own sequence; a status "ladder" so `CAPTURED` can't replace a refund status | One version guard for every status, from payment and refund events alike | Refund events carry the **payment's** version (phase-09 §5.2, `PaymentEvents`). The design's assumption was wrong; the simpler rule is enough and the property test proves it |
+| 3 | Failure code not in the merge table | `failure_code` with its own `failure_version` guard | A manual capture can be refused twice with different codes (capture_failed → AUTHORIZED → capture again); not every status event carries a code, so the status version can't order them |
+| 4 | Migrations V1–V3 with a baseline | `V1__event_log.sql`, `V2__projections.sql` | No baseline needed: the module is new |
+| 5 | Unknown event types "archived and ignored" (§2.2) | Unknown **types** are skipped (counted, not archived); an unknown **version** of a consumed type and a malformed message go to reporting's DLT | `DecodeResult.Unknown` gives only the type and version, not the envelope fields `event_log` needs. A type that later matters to reporting is a limit: its events older than 7 days can't be replayed into the archive |
+| 6 | `updated_at` column | `last_event_at` = the latest `occurred_at` applied | No column may depend on the wall clock, or a rebuild can't give identical rows (12c) |
+
+### 12.2 What happens to one event
+
+```mermaid
+sequenceDiagram
+    participant K as Kafka (payment / ledger events)
+    participant L as ReportingListener
+    participant T as EventApplier (1 transaction)
+    participant DB as reporting_db
+    K->>L: record (envelope bytes)
+    L->>L: decode; type consumed? else skip / DLT
+    L->>T: apply(archived, envelope)
+    T->>DB: INSERT event_log (duplicate event_id → return false, nothing else)
+    T->>DB: INSERT stub ... ON DUPLICATE KEY UPDATE (row X-locked)
+    T->>DB: SELECT ... FOR UPDATE → PaymentRow
+    T->>T: Projector.apply(row, event) — pure
+    T->>DB: UPDATE payment_read_model
+    T->>DB: INSERT merchant_stats_15m ... ON DUPLICATE KEY UPDATE counts + n.counts
+    T-->>L: commit → applied / duplicate
+    L->>L: metrics: event age, last applied
+```
+
+Database trouble anywhere in the transaction rolls it back and the record is retried without limit (Phase 11c's `TemporaryFailures`); anything else is dead-lettered at once to `<topic>.reporting-service.dlt`.
+
+### 12.3 Open question (for 12b)
+
+Search by the merchant's own order id is no longer in Phase 12 (§2.7). If it's wanted, the natural home is payment-service: it owns `merchant_reference`, can index it, and can erase it. Not built in 12a or 12b unless you ask for it.
+
+### 12.4 Tests
+
+| Test | What it proves |
+|---|---|
+| `ProjectorTest` (13) | Every event type's mapping; fee and net from ledger entries (net may go below zero after a full refund); the DLT replay case (§2.3); a ledger stub completed later; failure code by its own version; quarter-hour buckets; an unknown status or ledger entry type is rejected for the DLT |
+| `ProjectorOrderPropertyTest` (jqwik, 500 + 200 tries) | **Order independence**: for generated histories (declined, failed after unknown, cancelled, capture failed, expired, captured with up to 4 refunds and a failed refund), every shuffle gives the same row as the true order; totals add up |
+| `ErrorHandlerTest` (2) | Bad record → DLT once; database trouble (including a reset whose rollback fails) → retried without limit |
+| `ProjectionIT` (8, Kafka + MySQL) | A whole payment archived and projected, every column round-trips; **F12-a** 3 deliveries → applied once; **F12-b** capture replayed after a refund; **F12-c** ledger first; 40 payments with interleaved payment/ledger topics = the pure projector, stats = the sum of every event's contribution; **F12-e** unknown version and malformed → DLT; **F12-l** records lag, event-age histogram and last-applied gauge on the scrape page; 40 concurrent transactions on one payment lose no update |
+| `ReportingFaultIT` (**F12-d**, `@Tag("fault")`) | MySQL connection reset mid-transaction (Toxiproxy): everything applied exactly once, nothing dead-lettered. Added to `scripts/fault/phase-11.sh` |
+| `ReportingGrantsIT` (4) | With the real init scripts: `reporting_app` can append to and read `event_log` but not update, delete, truncate or alter it; it updates the read models |
+
+Mutation testing (each change made by hand, the suite run, the change reverted):
+
+| # | Mutation | Result |
+|---|---|---|
+| M1 | status guard `<=` → `<` (an event with the same version overwrites) | **survived: equivalent**. Two different events of a payment never share a version (phase-06: flush before each outbox append; phase-07: "one outbox event each, own `aggregate_version`"); a redelivered copy has the same status |
+| M2 | no status version guard | caught: property test |
+| M3 | refunded amount: last wins instead of max | caught: property test |
+| M4 | refund entry net added instead of subtracted | caught: property test (totals) |
+| M5 | failure code: last wins | survived at first → caught after adding `aRetriedManualCaptureKeepsTheNewestRefusalsCodeWhateverTheOrder` |
+| M6 | `last_event_at`: last wins | caught: property test |
+| M7 | capture fee overwritten instead of added | survived at first → caught after adding `feesAddUpPerLedgerEntryWhateverTheOrder` |
+| M8 | hourly buckets instead of 15 minutes | caught: `ProjectorTest` |
+| M9 | a duplicate event id treated as new | caught: F12-a |
+| M10 | archive result ignored (apply anyway) | caught: F12-a |
+| M11 | stats: overwrite instead of add | caught: `aPaymentsWholeLifeIsArchivedAndProjected` |
+| M12 | `FOR UPDATE` removed | **survived: equivalent**. The upsert before it already X-locks the row (InnoDB locks a duplicate key on `INSERT … ON DUPLICATE KEY UPDATE`); `INSERT IGNORE` instead still takes a shared lock until commit, so the threads deadlock and retry (M12b, also survived) |
+| M12c | no lock at all (plain select; insert only when missing) | caught: `concurrentEventsForOnePaymentLoseNoUpdate` (fee 48 instead of 120) |
+| M13 | stub upsert overwrites an existing row | caught: F12-b, F12-c |
+
+Full build: see §12.5.

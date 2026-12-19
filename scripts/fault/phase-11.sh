@@ -14,7 +14,7 @@ set -euo pipefail   # pipefail: a failing Maven run fails the script through the
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
-MODULES="libs/paystream-outbox,libs/paystream-web-starter,services/api-gateway,services/authorization-service,services/ledger-service,services/payment-service"
+MODULES="libs/paystream-outbox,libs/paystream-web-starter,services/api-gateway,services/authorization-service,services/ledger-service,services/payment-service,services/reporting-service"
 
 echo "Phase 11 fault suite (modules: $MODULES)"
 LOG="$(mktemp)"

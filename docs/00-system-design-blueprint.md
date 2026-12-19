@@ -447,7 +447,7 @@ We deliberately **do not** add: a service mesh, a separate "user service", a sep
 | **ledger-service** | accounts, journal_entries, ledger_lines, account_balances | Balances, entries (read) | LedgerEntryPosted, LedgerPostingFailed | PaymentCaptured, RefundSucceeded, settlement events | Double-entry, immutability, idempotent posting, invariant checker |
 | **notification-service** | webhook_endpoints, webhook_events, webhook_deliveries | Endpoint CRUD, delivery log, redeliver | — (metrics only) | Payment/refund events | HMAC signing, DB-scheduled retries with exponential backoff + jitter, per-endpoint circuit breaking |
 | **reconciliation-service** | recon_runs, settlement_records, discrepancies, local projection of attempts | Run/inspect recon (admin) | ReconciliationResolved (outcome for UNKNOWN), DiscrepancyDetected | Payment + authorization events | Three-way match (Paystream ↔ ledger ↔ acquirer), idempotent file ingestion |
-| **reporting-service** | payment_read_model, merchant_daily_stats | History search, summaries | — | All domain events | CQRS projection, idempotent upserts, replay-to-rebuild |
+| **reporting-service** | payment_read_model, merchant_stats_15m, event_log (archive + inbox) | History search, summaries | — | Payment and ledger events (Phase 12, P12-10) | CQRS projection, exactly-once apply via the archive, rebuild from the archive (Phase 12, P12-2) |
 | **acquirer-simulator** *(external)* | Its own fake bank state | `/authorize`, `/capture`, `/void`, `/refund`, `/status/{requestId}` | Settlement files | — | Configurable latency, decline, timeout, "processed but timed out", 5xx, chaos modes |
 
 **Shared libraries (not services):** `event-contracts` (event schemas + envelope), `outbox-starter` (outbox table + relay), `inbox-starter` (idempotent consumer), `idempotency-starter`, `observability-starter`, `test-support` (Testcontainers base classes). Shared code is limited to **technical** concerns. **No shared domain entities** across services, because that becomes a distributed monolith.
@@ -536,7 +536,7 @@ Full OpenAPI 3.1 specs are produced per phase. This section fixes the **conventi
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/v1/balances` | Merchant payable balance per currency (ledger-service) |
-| GET | `/v1/reports/summary?from&to&granularity=day` | Volumes, success rate, refunds, fees (reporting-service) |
+| GET | `/v1/reports/summary?from&to&granularity=day&timezone` | Volumes, success rate, refunds, fees (reporting-service) |
 
 **Admin (`/admin/v1`, ADMIN role, private network only, every call audited)**
 
@@ -868,7 +868,7 @@ erDiagram
 | authorization_db | `authorization_attempts`, outbox, inbox | `acquirer_request_id` UNIQUE (our idempotency key **towards** the acquirer); `(status, created_at)` index to find UNKNOWN/PENDING |
 | notification_db | `webhook_endpoints`, `webhook_events`, `webhook_deliveries`, inbox | `webhook_deliveries (event_id, endpoint_id)` UNIQUE; `(status, next_attempt_at)` index for the retry scheduler; secrets AES-GCM encrypted |
 | recon_db | `recon_runs`, `settlement_records`, `attempt_projection`, `discrepancies`, outbox, inbox | `recon_runs.file_sha256` UNIQUE (the same file is never ingested twice); `settlement_records.acquirer_request_id` index |
-| reporting_db | `payment_read_model`, `merchant_daily_stats`, inbox | `(merchant_id, created_at DESC, id)` for cursor pagination; `(merchant_id, status, created_at)`; upserts guarded by `last_event_version` |
+| reporting_db | `payment_read_model`, `merchant_stats_15m` (15-minute UTC buckets, days per time zone at query time: Phase 12, P12-3), `event_log` (archive + inbox, append-only) | `(merchant_id, livemode, created_at DESC, payment_id DESC)` for cursor pagination; `(merchant_id, livemode, status, created_at DESC, payment_id DESC)`; status guarded by `aggregate_version` |
 
 ---
 
@@ -882,8 +882,8 @@ erDiagram
 | `paystream.authorization.commands.v1` | `payment_id` | 12 / 48 | payment-service (orchestrator) | authorization-service | 3 d |
 | `paystream.authorization.replies.v1` | `payment_id` | 12 / 48 | authorization-service | payment-service, reconciliation | 7 d |
 | `paystream.ledger.events.v1` | `payment_id` | 6 / 24 | ledger-service | payment-service (saga completion), reporting | 7 d |
-| `paystream.reconciliation.events.v1` | `payment_id` | 3 / 12 | reconciliation-service | payment-service, reporting | 7 d |
-| `paystream.merchant.events.v1` | `merchant_id` | 3 / 12 | merchant-service | api-gateway, reporting | 7 d (delete, **not** compacted: Phase 5 §2.7) |
+| `paystream.reconciliation.events.v1` | `payment_id` | 3 / 12 | reconciliation-service | payment-service | 7 d |
+| `paystream.merchant.events.v1` | `merchant_id` | 3 / 12 | merchant-service | api-gateway | 7 d (delete, **not** compacted: Phase 5 §2.7) |
 | `<topic>.<group>.retry-{n}` | same | same as source | Spring Kafka retry | same group | 1 d |
 | `<topic>.<group>.dlt` | same | same as source | Spring Kafka | ops tooling | 30 d |
 
@@ -958,7 +958,7 @@ Commands carry a `command_id`. The authorization-service derives `acquirer_reque
 
 **Trade-off:** non-blocking retry topics keep a partition flowing, but message N+1 can then overtake message N for the same key. That is fine for webhooks and version-guarded projections, and **not** fine for the ledger. Blocking retries keep order but a poison message stalls its partition, which is why retries are bounded and a DLT exists.
 
-**Replay & recovery:** DLT messages keep original headers plus `x-exception-*` headers. The admin replay endpoint republishes selected DLT records to the original topic. Because every consumer is idempotent, **replay is always safe**. Projections (reporting) can be fully rebuilt by resetting the consumer-group offset to the earliest offset into an empty table.
+**Replay & recovery:** DLT messages keep original headers plus `x-exception-*` headers. The admin replay endpoint republishes selected DLT records to the original topic. Because every consumer is idempotent, **replay is always safe**. Projections (reporting) can be fully rebuilt by resetting the consumer-group offset to the earliest offset into an empty table, **but only while every event is younger than the topics' 7-day retention**. reporting-service therefore archives every event it applies (`event_log`) and rebuilds from its own archive (Phase 12, P12-2).
 
 **Consumer lag monitoring:** `kafka_consumergroup_lag` (via kafka-exporter) per group/partition; alerts when lag exceeds 30 s of throughput for 5 min. Lag is also the **autoscaling signal** for consumers (KEDA on Kubernetes, or a CloudWatch custom metric on ECS).
 
