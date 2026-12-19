@@ -1,0 +1,3 @@
+# Phase 13 (P13-5): mask secrets in every JSON log event.
+org.springframework.boot.logging.structured.StructuredLoggingJsonMembersCustomizer=\
+com.paystream.common.log.RedactingJsonMembersCustomizer
