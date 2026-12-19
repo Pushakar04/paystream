@@ -93,6 +93,7 @@ class SecretRedactorTest {
                 "request req_01MA7NQMK1EJEAHZAWRBE6B60V took 12 ms",
                 "amount 125000 INR, refunded 2500",
                 "event age 1734567890123 ms since epoch",
+                "occurred_at_ms 1734567890127 (Luhn-valid, but a timestamp)",
                 "offset 4111 partition 3",
                 "uuid 0193b6f2-7c4d-7a1b-9e3f-41234567890a",
                 "basic validation failed: amount must be positive",

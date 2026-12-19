@@ -111,7 +111,7 @@ Legend: ✅ in place, with its evidence · 🟡 partial · ❌ gap (→ decision
 | S | Calling a service directly with no or forged passport | ES256 signature, issuer, audience, 60 s lifetime; `anyRequest` needs an identified caller | ✅ `PassportSecurityAutoConfigurationIT`, `PassportSecurityIT` |
 | E | Merchant A reads B's resources | Every query scoped by the passport's merchant; cross-tenant → 404 | ✅ per-service ITs (Phase 3, 9, 10, 12) |
 | E | API key does a dashboard-only action, or a VIEWER writes | `requireUser`, role → permission map, checked in the application layer | ✅ Phase 2/10 ITs |
-| I | Secrets in logs (keys, tokens, emails, webhook secrets) | Code never logs them (reviewed in this phase: no log line takes one). Nothing catches a future mistake or a library's message | 🟡 G4 |
+| I | Secrets in logs (keys, tokens, emails, webhook secrets) | Code never logs them (reviewed in this phase). **13b:** canary ITs fail if a flow logs one, masked or not; `SecretRedactor` masks every text value of every JSON log line as a safety net | ✅ `LogCanaryIT`, `SecretRedactorTest` |
 | I | Personal data in events (kept forever by the reporting archive) | P5-6: no free text or personal data in events; contract test on field names | ✅ `NoPersonalDataTest` |
 
 ### 3.3 Management ports and operator actions (Operator → TB2)
@@ -140,15 +140,15 @@ Legend: ✅ in place, with its evidence · 🟡 partial · ❌ gap (→ decision
 |---|---|---|---|
 | S | Someone forges a Paystream webhook to a merchant | HMAC-SHA256 signature with timestamp; README shows verification | ✅ `SignerTest`, `DeliveryIT` |
 | E | SSRF: a webhook URL pointing at metadata or internal hosts | HTTPS only, private/link-local/metadata IPs refused at registration and at send time, no redirects | ✅ `UrlPolicyTest`, `EndpointApiIT` |
-| I | The acquirer key leaks | Env var; never logged | 🟡 G4 (no safety net in logs) |
+| I | The acquirer key leaks | Env var; never logged; `X-Api-Key: …` masked in JSON logs (13b) | ✅ `SecretRedactorTest` |
 
 ### 3.6 Secrets, build and supply chain
 
 | STRIDE | Threat | Control | Status |
 |---|---|---|---|
 | I | Secrets committed to Git | gitleaks in CI on every push and PR; `.env` git-ignored; `application.yml` has placeholders only | ✅ CI `secrets` job |
-| I | LOCAL-ONLY defaults used in a real environment | They live in `application-local.yml`, which is packaged into every jar. Nothing stops `SPRING_PROFILES_ACTIVE=local` against a real database | ❌ G3 |
-| I | Secrets inside build artifacts (jars; images from Phase 16) | Not checked | ❌ G3 |
+| I | LOCAL-ONLY defaults used in a real environment | They live in `application-local.yml`, packaged into every jar. **13b:** with `local` active, startup fails unless every infrastructure address is loopback | ✅ `LocalProfileGuardTest` (every service) |
+| I | Secrets inside build artifacts (jars; images from Phase 16) | **13b:** CI scans every service jar (own classes, resources, paystream libs) with the repo's gitleaks rules; images in Phase 16 | ✅ jars (`scan-jars.sh`) |
 | T | A dependency with a known vulnerability | Dependabot version updates only; no vulnerability scan; no SBOM | ❌ G8 |
 | T | A compromised GitHub Action | Actions pinned to major tags (`@v4`), `permissions: contents: read` | 🟡 pin by SHA: P13-9 |
 
@@ -160,8 +160,8 @@ Legend: ✅ in place, with its evidence · 🟡 partial · ❌ gap (→ decision
 |---|---|---|---|
 | G1 | Management ports: unauthenticated writes, all interfaces | **High** for reconciliation (anyone on the network could trigger a run). For reporting the measured state was different: 401 for everyone, so the ops endpoint was unusable (phase-13 §12.1) | P13-2 ✅ 13a; P13-3 not built (§12.3) |
 | G2 | Operator actions leave no trace | Medium | P13-4 ✅ 13a |
-| G3 | LOCAL-ONLY defaults usable outside a laptop; artifacts not scanned | Medium | P13-6 |
-| G4 | No safety net if a secret or an email reaches a log | Medium | P13-5 |
+| G3 | LOCAL-ONLY defaults usable outside a laptop; artifacts not scanned | Medium | P13-6 ✅ 13b |
+| G4 | No safety net if a secret or an email reaches a log | Medium | P13-5 ✅ 13b (JSON logs) |
 | G5 | Merchant audit log editable by the app | Medium | P13-10 |
 | G6 | Webhook endpoint changes not audited (Phase 10 P10-12 deferral) | Low | P13-10 |
 | G7 | No API security headers; request size limits not set | Low | P13-11 |

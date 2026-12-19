@@ -17,7 +17,7 @@ A distributed payment processing platform built as an engineering portfolio proj
 | [Phase docs](docs/phases/) | What each phase built, why, how it was tested |
 | [ADRs](docs/adr/) | Architecture decision records |
 | [Git workflow](docs/git-workflow.md) | Branching, commits, what (not) to push |
-| [Security](docs/security/) | Threat model (STRIDE) and the security checklist |
+| [Security](docs/security/) | Threat model (STRIDE), the security checklist, and the secrets inventory (`secrets.md`) |
 | [Learning notes](docs/learning/) | The concepts behind each phase, explained from first principles, with interview answers |
 
 ## Quick start (local)
@@ -223,6 +223,8 @@ The ops endpoints on the management ports (`/actuator/reconciliation` on 8186, `
 
   It prints `token: pso_alice_…` (give it to Alice once; never commit it, the secret scan fails on it) and `entry: alice:<sha256>`. Set `PAYSTREAM_OPERATORS` to the comma-separated entries. Removing an entry revokes that operator at the next restart. Without `PAYSTREAM_OPERATORS` no one has operator access.
 - Every call except the open GETs is logged on the `paystream.audit` logger (operator, action such as `projections.rebuild`, outcome, status, client address; never the token) and counted in `paystream_ops_actions_total{action,outcome}`.
+- The `local` profile runs only against this machine: if any database, Redis, Kafka, JWKS, downstream or acquirer address isn't `localhost`/`127.x`/`::1`, the service refuses to start and names the property (Phase 13b). Its LOCAL-ONLY secrets can't reach a real host.
+- JSON logs (every profile except `local`) mask secrets as a safety net: `ps_test_…_[redacted]`, `rt_[redacted]`, `j[redacted]@example.com`. Seeing `[redacted]` in a log means some code logged a secret: report it.
 - Optional: `MANAGEMENT_SERVER_ADDRESS=127.0.0.1` keeps a management port off your network. It is not the default, because the Compose Prometheus scrapes the services through `host.docker.internal` (phase-13 §12.2).
 
 ## Repository layout

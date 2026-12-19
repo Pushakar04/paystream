@@ -29,7 +29,7 @@ Threats and gaps (G1–G8) are explained in `threat-model.md`; decisions (P13-x)
 | C15 | No card numbers or CVVs anywhere (tokens only) | ✅ | blueprint §15.3; no PAN field exists in any schema or contract |
 | C16 | No personal data in events | ✅ | `NoPersonalDataTest` |
 | C17 | Webhook secrets encrypted at rest (AES-256-GCM, key outside the DB) | ✅ | `SecretCipherTest` |
-| C18 | **Secrets and emails masked in logs as a safety net** (G4) | ⬜ 13b | P13-5 |
+| C18 | Secrets and emails masked in logs as a safety net (G4) | ✅ | 13b: `SecretRedactorTest`, `SecretRedactorProperties`, `RedactingJsonMembersCustomizerTest`; canary `LogCanaryIT` (merchant, notification). JSON logs only; the plain-text `local` console isn't masked |
 | C19 | Error responses never carry internals | ✅ | `PaystreamWebAutoConfigurationTest` |
 | C20 | **API responses not cacheable, not sniffable; header and body size limits** (G7) | ⬜ 13c | P13-11 |
 | C21 | TLS at the edge and to managed data stores; encryption at rest | ➡ | Phase 17 (ALB + ACM, RDS/ElastiCache/MSK settings) |
@@ -40,10 +40,10 @@ Threats and gaps (G1–G8) are explained in `threat-model.md`; decisions (P13-x)
 | C24 | Webhooks signed, with timestamp; SSRF guard at registration and send | ✅ | `SignerTest`, `UrlPolicyTest`, `EndpointApiIT` |
 | C25 | Request signing for merchants | ⚪ | Not offered (P13-7) |
 | **Secrets and supply chain** | | | |
-| C26 | No secrets in Git (history scanned on every push/PR) | ✅ | CI `secrets` job (gitleaks, custom API-key rule) |
-| C27 | **No secrets in build artifacts (jars)**; images | ⬜ 13b / ➡ Phase 16 | P13-6; images don't exist until Phase 16 |
-| C28 | **LOCAL-ONLY defaults can't reach a real environment** (G3) | ⬜ 13b | P13-6 |
-| C29 | **Secrets inventory: every secret, where it lives, how it rotates** | ⬜ 13b | P13-6 |
+| C26 | No secrets in Git (history scanned on every push/PR) | ✅ | CI `secrets` job (gitleaks, custom API-key and operator-token rules) |
+| C27 | No secrets in build artifacts (jars); images | ✅ jars / ➡ Phase 16 images | 13b: CI `build` → `scripts/ci/scan-jars.sh` (self-check on planted tokens first); images don't exist until Phase 16 |
+| C28 | LOCAL-ONLY defaults can't reach a real environment (G3) | ✅ | 13b: `LocalProfileGuard` + `LocalProfileGuardTest` in common and in every service |
+| C29 | Secrets inventory: every secret, where it lives, how it rotates | ✅ | 13b: `docs/security/secrets.md`. Found: the webhook encryption key can't rotate yet (Phase 17) |
 | C30 | **Dependency vulnerability scan + SBOM** (G8) | ⬜ 13c | P13-9 |
 | C31 | **GitHub Actions pinned by commit SHA** | ⬜ 13c | P13-9 |
 | C32 | Containers non-root, minimal base image, image scan | ➡ | Phase 16 |

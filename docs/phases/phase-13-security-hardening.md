@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Design **approved** (P13-1..12, §11); **13a** implemented (§12): operator tokens and audit on the management ports. 13b, 13c to do |
-| **Branch** | `phase/13-security-hardening` (design), `phase/13a-operator-access` |
+| **Status** | Design **approved** (P13-1..12, §11); **13a** merged (§12): operator tokens and audit on the management ports. **13b** implemented (§13): log redaction + canaries, local-profile guard, secrets inventory, jar scan. 13c to do |
+| **Branch** | `phase/13-security-hardening` (design), `phase/13a-operator-access`, `phase/13b-masking-secrets` |
 | **Blueprint sections** | §15 Security architecture (15.1 trust boundaries, 15.2 controls), §2.4 failure scenarios, FR-12 (admin/ops), §19.2 row 13 |
 | **Exit criteria (blueprint §19.2)** | **Security checklist complete; no secrets in repo/images.** |
 | **Deliverables** | `docs/security/threat-model.md` (STRIDE), `docs/security/checklist.md` (the exit criterion), code for the gaps they found |
@@ -510,3 +510,101 @@ Mutations (each applied alone, the named tests run; 10 of 10 caught, 3 of them o
 - Roles between operators: every listed operator may call every ops endpoint of that service (P13-2, unchanged).
 - Token rotation without restart: removing an entry needs a restart (P13-2, unchanged).
 - The other gaps: 13b (log masking, local-profile guard, secrets inventory, jar scan), 13c.
+
+---
+
+## 13. Implementation notes (PR 13b: log masking and secrets)
+
+### 13.1 What was built
+
+| Piece | Where | Notes |
+|---|---|---|
+| `SecretRedactor` | `paystream-common` `log/` | Pure function, no Spring. Rules in §13.2. Idempotent. Each rule runs only when its marker (`ps_`, `eyJ`, `@`, …) is in the text, so most log lines pay one `contains` per rule |
+| `RedactingJsonMembersCustomizer` | `paystream-common` `log/` + `META-INF/spring.factories` | A `StructuredLoggingJsonMembersCustomizer` with a value processor. Boot 4.2 loads customizers from `spring.factories`, so **every service gets it with no configuration**. Redacts every text value: message, stack trace, MDC, string key-values |
+| `LocalProfileGuard` | `paystream-common` `config/` + `spring.factories` | `EnvironmentPostProcessor`, lowest precedence (sees the final values, env vars included). With `local` active, each configured address must be `localhost`, `127.0.0.0/8` or `::1`, else startup fails naming every offending property. Never echoes a URL's credentials |
+| `LocalProfileCheck` | `paystream-test-support` | Starts a service with its real `application-local.yml` and stops it right after the guard. Used by a `LocalProfileGuardTest` in **every service** |
+| `scripts/ci/scan-jars.sh` | CI `build` job, after `verify` | Unpacks each service jar and its nested `paystream-*` libraries, turns `.class` files into their strings, runs gitleaks with the repository's rules. Third-party libraries are out of scope. **Self-check first** (§13.4) |
+| gitleaks in CI | `.github/workflows/ci.yml` | 8.28.0 from the GitHub release, SHA-256 checked against the published checksum |
+| `docs/security/secrets.md` | | The inventory (§2.5): every secret, reader, env var, local and Phase 17 source, rotation |
+
+### 13.2 Redaction rules as built
+
+| What | Logged as | Notes |
+|---|---|---|
+| API key | `ps_test_01HXABCDEFGH_[redacted]` | Prefix kept (public; support asks for it). Loose on the secret part: a truncated key is still masked |
+| Operator token | `pso_alice_[redacted]` | |
+| Refresh token, webhook secret | `rt_[redacted]`, `whsec_[redacted]` | |
+| JWT | `eyJ[redacted]` | |
+| `Bearer …` (8+ chars), `Basic …` (base64-looking) | `Bearer [redacted]` | Length and shape conditions so prose ("basic validation failed", "the bearer of") is left alone. A value an earlier rule already masked is kept (`Bearer pso_alice_[redacted]`) |
+| `password=…`, `"secret":"…"`, `X-Api-Key: …`, `client_secret`, … | `password=[redacted]` | **Added** (not in the §2.4 table): passwords have no shape, only a name next to them. `null` and Kafka's `[hidden]` are left alone |
+| Email | `j[redacted]@example.com` | |
+| Luhn-valid 13–19 digits starting 2–6 | `[redacted]1111` | **IIN 2–6 only**: epoch milliseconds start with 1 and one in ten passes Luhn (a test pins `1734567890127`) |
+
+### 13.3 Deviations and findings
+
+| Design | Built | Why |
+|---|---|---|
+| Mask `***` (§2.4 table) | **`[redacted]`** | The notification canary failed on Kafka's startup banner, a line of asterisks. `***` can't be told apart from ordinary text. `[redacted]` can, so the canary's "no mask anywhere" check works, and redactions can be counted later (an alert in Phase 18) |
+| Value processor on "every string" | On text values only (`CharSequence`) | Boot also runs value processors on internal values: the unnamed member that writes the MDC pairs gets the log event itself. Turning it into a string produced **invalid JSON** (`"level_value":30000""`). Found by the merchant canary; it now asserts that every line parses. Limit: a non-text key-value object is written unredacted, so don't pass secret-carrying objects as key-values |
+| "Every log event" | Every **JSON** log event | The `local` profile logs plain text to the console. Only laptops use it; masking it too would need a second mechanism (a Logback converter) for no real reader. Documented in the checklist |
+| Guard: DB, Redis, Kafka, JWKS | Plus `spring.flyway.url`, `spring.data.redis.url`, the gateway's five downstream URLs, the acquirer URL | LOCAL-ONLY credentials are also sent there (the acquirer key; passports signed with the local key) |
+| Canary flows | As designed, plus: wrong password, refresh-token reuse (family revoked), logout, a tampered API key, an unreadable body carrying a secret | Every error path that touches a secret |
+| — | **Finding:** the webhook-secrets AES key **can't be rotated** | Each ciphertext stores its key id, but `SecretCipher` loads one key, so a new key makes every stored endpoint secret unreadable. Recorded in `secrets.md`; needs a second loaded key and a re-encryption job (Phase 17) |
+| — | **Finding:** Kafka's own config dump prints `ssl.key.password = null` | The first version of the `password=` rule masked `null`. Harmless, but noise is how safety nets get turned off; now excluded and tested |
+
+- **Paystream example.** At t0 a future change logs `"refresh failed for " + request`, and the request's `toString()` includes `rt_9fK…`. At t1 the JSON line says `refresh failed for {refresh_token=rt_[redacted]}`. At t2 the canary IT fails anyway ("no mask may appear"), so the bug is fixed before merge.
+- **In simple words.** The redactor is a seatbelt; the canary is a crash test that fails if the seatbelt was ever needed.
+- **The concept.** Defence in depth for confidentiality: *prevent* (don't log secrets), *detect* (canary tests in CI), *contain* (mask what slips through in production logs).
+- **Ohh, so this is that.** A log line is data leaving your process to a system with different access rules (log storage, dashboards, vendors). Masking is DLP (data loss prevention) at the source.
+
+### 13.4 The jar scan: making "no leaks found" mean something
+
+Two traps, both found by trying:
+
+1. **gitleaks skips binary files**, and a `.class` is binary. A token in a Java constant was invisible. Fix: replace each class with its printable strings (`strings -a -n 8`).
+2. In a class file, a string constant is preceded by its length. For a 56-character token the length byte is `8`, a printable character glued to the token (`8pso_compiled_…`), so the rule's `\b` never matches. Fix: write each string twice, as found and without its first character. This also helps the built-in rules.
+
+So the script **proves itself on every run**. It mints two tokens, plants one in a resource and one in a compiled class of a throwaway jar, and requires the scan to fail on each, separately. Only then does it scan the real jars. Removing either fix makes the self-check fail (exit 2); see the mutation table. One-off evidence: a copy of the real merchant jar with a planted `leak.properties` → `LEAK merchant-planted.jar`, exit 1.
+
+### 13.5 Tests
+
+| Test | Covers |
+|---|---|
+| `SecretRedactorTest` (35 cases) | F13-f: every rule masks its secret and keeps what it should; 16 ordinary texts survive (public ids, request ids, amounts, timestamps, UUIDs, prose, Kafka's `null`/`[hidden]`); every `IdPrefix` id survives |
+| `SecretRedactorProperties` (3 properties, jqwik) | Idempotent on arbitrary and on secret-laden text; a generated secret (any of six kinds) is masked whatever surrounds it |
+| `RedactingJsonMembersCustomizerTest` | Reaches top-level values, MDC pairs, nested maps and lists; numbers untouched |
+| `LocalProfileGuardTest` (common, 26 cases) | F13-g: laptop config passes; 9 kinds of remote address refused, naming the property and never the URL's credentials; other profiles not checked; `local` plus another profile checked; unresolvable and unset skipped; every problem listed; loopback edge cases (`localhost.evil.com`, `127.0.0.1.nip.io`, `0.0.0.0`) |
+| `LocalProfileGuardTest` × 8 services (21 tests) | Each service's real `application-local.yml` passes; a remote DB / Redis / Kafka / JWKS / downstream / acquirer address is refused |
+| merchant `LogCanaryIT` (2) | F13-e: register, login, wrong password, refresh, reuse, logout, API key create/verify/rotate/tampered/revoke, unreadable body: no secret and no mask in the logs, every line valid JSON. A secret logged on purpose (message, argument, exception) is masked in the real JSON line |
+| notification `LogCanaryIT` (1) | F13-e: endpoint create, rotate ×2, unreadable body, delete: no `whsec_` secret and no mask |
+| `scan-jars.sh` self-check | F13-h, on every CI run |
+
+Mutations: 18 applied, **18 caught**; one (R6) only after a test was added.
+
+| # | Mutation | Caught by |
+|---|---|---|
+| R1 | API-key prefix dropped | `SecretRedactorTest.apiKeyKeepsItsPublicPrefix` |
+| R2 | Bearer value of any length | `publicIdsAndOrdinaryTextSurvive` ("the bearer of this message") |
+| R3 | Basic without the base64 check | `publicIdsAndOrdinaryTextSurvive` ("basic validation failed") |
+| R4 | Email not masked | `eachRuleMasksItsSecret`, `RedactingJsonMembersCustomizerTest` |
+| R5 | Luhn check skipped | `publicIdsAndOrdinaryTextSurvive` (an invalid card number) |
+| R6 | Any first digit (not 2–6) | `publicIdsAndOrdinaryTextSurvive`: **survived** at first; Luhn-valid timestamp `1734567890127` added |
+| R7 | `null` masked | `publicIdsAndOrdinaryTextSurvive` (Kafka config line) |
+| R8 | Bearer re-masks an already masked value | `eachRuleMasksItsSecret` |
+| G1 | `127.` prefix accepted | `LocalProfileGuardTest.notLoopback` (`127.0.0.1.nip.io`) |
+| G2 | `localhost` prefix accepted | `notLoopback` (`localhost.evil.com`) |
+| G3 | Every profile checked | `otherProfilesAreNotChecked` |
+| G4 | URL credentials kept in the host | `aNonLoopbackHostStopsStartupNamingTheProperty` (message must not contain `pw@`) |
+| G5 | Only the first Kafka host checked | `everyProblemIsListed`, `aNonLoopbackHost…` |
+| X1 | Customizer stringifies non-text values (the bug found in §13.3) | merchant `LogCanaryIT.assertEveryLineIsJson` |
+| X2 | Customizer not registered | merchant `LogCanaryIT.aSecretLoggedByMistakeIsMaskedInTheJsonLog` |
+| X3 | Guard not registered | merchant `LocalProfileGuardTest` |
+| J1 | Jar scan without the class → strings step | self-check: "a token planted in a class was not found" (exit 2) |
+| J2 | Jar scan without the first-character copy | self-check, 5 runs out of 5 |
+
+### 13.6 Not done in 13b
+
+- Masking the plain-text `local` console (§13.3).
+- Webhook-secrets key rotation (finding, Phase 17).
+- Third-party libraries inside the jars aren't scanned for secrets; 13c's dependency scan (OSV) covers their known vulnerabilities, not secrets.
+- 13c: SBOM + OSV, Actions pinned by SHA, append-only merchant audit, webhook-change audit, gateway headers and limits, E2E `phase-13.sh`, learning doc.
