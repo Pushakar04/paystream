@@ -29,9 +29,13 @@ cp deploy/docker-compose/.env.example deploy/docker-compose/.env
 ```bash
 make up          # infra with 3 Kafka brokers; or `make up-lite` for 1 broker
 ```
-**MySQL volume created before Phase 8 (or Phase 10, 12)?** The ledger's append-only grants, notification-service's no-DELETE grants and reporting-service's append-only archive are set when the volume is first created. Apply them once to an existing volume (idempotent):
+**MySQL volume created before Phase 8 (or Phase 10, 12, 12c)?** The ledger's append-only grants, notification-service's no-DELETE grants, reporting-service's append-only archive and its rebuild grants (12c) are set when the volume is first created. Apply them once to an existing volume (idempotent):
 ```bash
 make db-grants
+```
+Without `make` (PowerShell), for the reporting grants (the same for `02-ledger-grants.sql` and `03-notification-grants.sql`):
+```powershell
+Get-Content -Raw deploy/docker-compose/mysql/init/04-reporting-grants.sql | docker compose --project-directory deploy/docker-compose -f deploy/docker-compose/compose.yml exec -T mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD"'
 ```
 ```bash
 make build       # format check + all tests (Testcontainers needs Docker)
@@ -78,7 +82,7 @@ docker compose --project-directory deploy/docker-compose -f deploy/docker-compos
 | http://localhost:8082/actuator/health | payment-service health |
 | http://localhost:8184/actuator/health | ledger-service health (`make run-ledger`). Books captures from Kafka; `GET /v1/balances` goes through the gateway (start ledger-service before checking balances) |
 | http://localhost:8185/actuator/health | notification-service health (`make run-notification`). Webhook endpoints: `/v1/webhook-endpoints` through the gateway. The local profile allows `http://localhost` URLs for **test-mode** endpoints only. Since 10b it consumes `payment.events` (needs Kafka, `make up`) and POSTs signed webhooks: see [Receiving webhooks](#receiving-webhooks) |
-| http://localhost:8187/actuator/health | reporting-service health (`make run-reporting`, Phase 12). Builds the history and summary read models from `payment.events` and `ledger.events`; the read API arrives with 12b |
+| http://localhost:8187/actuator/health | reporting-service health (`make run-reporting`, Phase 12). Builds the history and summary read models from `payment.events` and `ledger.events`; through the gateway it serves `GET /v1/payments` (the list) and `GET /v1/reports/summary` (12b). Operators: `GET`/`POST http://localhost:8187/actuator/projections` with `{"action":"verify"}` or `{"action":"rebuild"}` (12c; management port only, never through the gateway; run it only once every reporting instance runs 12c) |
 | http://localhost:3000 | Grafana (admin / `GRAFANA_ADMIN_PASSWORD` from `.env`) → *Paystream / Service Overview* |
 | http://localhost:9090 | Prometheus |
 | http://localhost:8089 | Kafka UI (start with `--profile tools`) |

@@ -81,6 +81,14 @@ paystream:
       concurrency: 3
       retry-initial: 200ms         # transient DB errors only (P7-8): 200 ms ... 5 s, unbounded
       retry-max: 5s
+    list:
+      max-limit: 100               # GET /v1/payments page size cap (default page 20)
+    summary:
+      max-days: 93                 # GET /v1/reports/summary: at most this many local days
+  security:
+    passport:                      # the gateway's passports (GET /v1/payments, /v1/reports/**)
+      jwk-set-uri: ${PASSPORT_JWKS_URI:}
+      public-jwk: ${PASSPORT_PUBLIC_JWK:}
 
 # Actuator on its own port (8187), like every service.
 management:
@@ -89,7 +97,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,prometheus
+        include: health,info,prometheus,projections
   endpoint:
     health:
       probes:

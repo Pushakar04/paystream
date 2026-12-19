@@ -199,6 +199,48 @@ class ApiKeyGatewayIT extends AbstractGatewayIT {
         assertThat(get("/v1/balances/x", key).status()).isEqualTo(404);
     }
 
+    /**
+     * Phase 12: the payment list and reports go to reporting-service (the read model); one payment
+     * and every write stay on payment-service. The reporting URL uses another host name for the
+     * same stub, so the forwarded Host header says which backend a request reached.
+     */
+    @Test
+    void listsAndReportsAreRoutedToReportingAndEverythingElseToPayments() throws Exception {
+        String merchant = PublicIds.newId(IdPrefix.MERCHANT);
+        String key = newKey(PublicIds.newId(IdPrefix.API_KEY), merchant, null);
+        String reportingHost = reportingUrl().substring("http://".length());
+
+        Response list = get("/v1/payments?limit=5", key);
+        assertThat(list.status()).isEqualTo(200);
+        assertThat(list.body().path("path").asString()).isEqualTo("/v1/payments");
+        assertThat(list.forwarded("Host")).isEqualTo(reportingHost);
+        SignedJWT passport = SignedJWT.parse(list.forwarded("Authorization").substring(7));
+        assertThat(passport.getJWTClaimsSet().getStringClaim("mer")).isEqualTo(merchant);
+
+        Response summary = get("/v1/reports/summary", key);
+        assertThat(summary.forwarded("Host")).isEqualTo(reportingHost);
+
+        assertThat(get("/v1/payments/pay_x", key).forwarded("Host")).isNotEqualTo(reportingHost);
+        Response create =
+                send(
+                        "POST",
+                        "/v1/payments",
+                        Map.of("Authorization", "Bearer " + key, "Idempotency-Key", "k-12"));
+        assertThat(create.body().path("path").asString()).isEqualTo("/v1/payments");
+        assertThat(create.forwarded("Host")).isNotEqualTo(reportingHost);
+
+        assertThat(get("/v1/payments", null).status()).isEqualTo(401);
+        assertThat(get("/v1/reports/summary", null).status()).isEqualTo(401);
+        // Reports are read-only.
+        assertThat(
+                        send(
+                                        "POST",
+                                        "/v1/reports/summary",
+                                        Map.of("Authorization", "Bearer " + key))
+                                .status())
+                .isEqualTo(404);
+    }
+
     /** Phase 10: webhook management and the delivery log go to notification-service. */
     @Test
     void webhookPathsAreRoutedWithAPassport() throws Exception {

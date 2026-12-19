@@ -62,6 +62,7 @@ class ApiKeyEvictionTest {
                         URI.create("http://payment.invalid"),
                         URI.create("http://ledger.invalid"),
                         URI.create("http://notification.invalid"),
+                        URI.create("http://reporting.invalid"),
                         new GatewayProperties.Passport(
                                 "paystream-gateway",
                                 "paystream-services",

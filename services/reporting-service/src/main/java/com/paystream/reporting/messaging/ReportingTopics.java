@@ -24,8 +24,13 @@ public final class ReportingTopics {
      * the read models until it is replayed.
      */
     public static TopicSpec dlt(TopicSpec source) {
+        return dlt(source, GROUP);
+    }
+
+    /** The dead-letter topic of {@code source} for consumer group {@code group}. */
+    public static TopicSpec dlt(TopicSpec source, String group) {
         return new TopicSpec(
-                source.name() + "." + GROUP + ".dlt",
+                source.name() + "." + group + ".dlt",
                 source.partitions(),
                 Duration.ofDays(30),
                 TopicSpec.CleanupPolicy.DELETE,

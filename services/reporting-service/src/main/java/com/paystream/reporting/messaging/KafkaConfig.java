@@ -61,7 +61,7 @@ public class KafkaConfig {
                         ReportingTopics.SOURCES.stream()
                                 .map(TopicSpec::name)
                                 .toArray(String[]::new));
-        container.setGroupId(ReportingTopics.GROUP);
+        container.setGroupId(properties.consumer().groupId());
         container.setAckMode(AckMode.RECORD);
         container.setMessageListener(new ReportingListener(codec, applier, metrics));
         ConcurrentMessageListenerContainer<String, byte[]> listener =
@@ -75,13 +75,13 @@ public class KafkaConfig {
             KafkaOperations<?, ?> dltProducer,
             ReportingProperties.Consumer properties,
             MeterRegistry meters) {
+        String group = properties.groupId();
         DeadLetterPublishingRecoverer deadLetters =
                 new DeadLetterPublishingRecoverer(
                         dltProducer,
                         (record, e) ->
                                 new TopicPartition(
-                                        record.topic() + "." + ReportingTopics.GROUP + ".dlt",
-                                        record.partition()));
+                                        record.topic() + "." + group + ".dlt", record.partition()));
         ExponentialBackOff backOff =
                 new ExponentialBackOff(properties.retryInitial().toMillis(), 2.0);
         backOff.setMaxInterval(properties.retryMax().toMillis()); // no max elapsed time
@@ -89,8 +89,7 @@ public class KafkaConfig {
                 new DefaultErrorHandler(
                         (record, e) -> {
                             deadLetters.accept(record, e); // throws if the DLT write fails
-                            meters.counter("paystream.consumer.dlt", "group", ReportingTopics.GROUP)
-                                    .increment();
+                            meters.counter("paystream.consumer.dlt", "group", group).increment();
                         },
                         backOff);
         // Database trouble anywhere in the cause chain (lock wait, deadlock, optimistic lock, no
@@ -105,10 +104,12 @@ public class KafkaConfig {
 
     @Bean
     @ConditionalOnBooleanProperty("paystream.kafka.provision-topics")
-    KafkaAdmin.NewTopics reportingTopics(TopicProperties properties) {
+    KafkaAdmin.NewTopics reportingTopics(
+            TopicProperties properties, ReportingProperties reporting) {
+        String group = reporting.consumer().groupId();
         List<NewTopic> topics = new ArrayList<>();
         ReportingTopics.SOURCES.forEach(
-                s -> topics.add(newTopic(ReportingTopics.dlt(s), properties)));
+                s -> topics.add(newTopic(ReportingTopics.dlt(s, group), properties)));
         return new KafkaAdmin.NewTopics(topics.toArray(NewTopic[]::new));
     }
 

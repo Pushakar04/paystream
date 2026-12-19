@@ -7,13 +7,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 /** The live read models and the transactional applier in front of them. */
 @Configuration(proxyBeanMethods = false)
-class ProjectionConfig {
+public class ProjectionConfig {
 
-    static final String LIVE_ROWS = "payment_read_model";
-    static final String LIVE_STATS = "merchant_stats_15m";
+    public static final String LIVE_ROWS = "payment_read_model";
+    public static final String LIVE_STATS = "merchant_stats_15m";
 
     @Bean
-    EventApplier eventApplier(EventArchive archive, JdbcTemplate jdbc) {
-        return new EventApplier(archive, new ProjectionStore(jdbc, LIVE_ROWS, LIVE_STATS));
+    EventApplier eventApplier(ProjectionLock lock, EventArchive archive, JdbcTemplate jdbc) {
+        return new EventApplier(lock, archive, new ProjectionStore(jdbc, LIVE_ROWS, LIVE_STATS));
     }
 }

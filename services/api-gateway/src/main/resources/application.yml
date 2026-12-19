@@ -85,6 +85,7 @@ paystream:
     payment-service-url: ${PAYMENT_SERVICE_URL}
     ledger-service-url: ${LEDGER_SERVICE_URL}
     notification-service-url: ${NOTIFICATION_SERVICE_URL}
+    reporting-service-url: ${REPORTING_SERVICE_URL}
     passport:
       issuer: paystream-gateway
       audience: paystream-services
@@ -132,6 +133,10 @@ paystream:
       balances:                 # GET /v1/balances, per merchant; also starting values (Phase 15)
         capacity: 20
         refill-tokens: 10
+        refill-period: 1s
+      reporting:                # GET /v1/payments (list), /v1/reports/** (Phase 12); per merchant.
+        capacity: 20            # Each call is a DB query over a range, so a smaller bucket than
+        refill-tokens: 10       # payments; starting values, Phase 15 measures them.
         refill-period: 1s
       webhooks:                 # endpoint management and delivery log (Phase 10); starting values
         capacity: 20

@@ -32,6 +32,7 @@ public class RoutesConfig {
         String payment = properties.paymentServiceUrl().toString();
         String ledger = properties.ledgerServiceUrl().toString();
         String notification = properties.notificationServiceUrl().toString();
+        String reporting = properties.reportingServiceUrl().toString();
         return builder.routes()
                 .route(
                         "merchant-register",
@@ -64,6 +65,18 @@ public class RoutesConfig {
                                         .metadata(ACCESS, PROTECTED)
                                         .metadata(RATE_LIMIT, "dashboard")
                                         .uri(merchant))
+                .route(
+                        // Phase 12 (CQRS): the payment LIST and reports are read from the read
+                        // model. Declared before "payments" so it wins for GET /v1/payments; one
+                        // payment (GET /v1/payments/{id}) and every write stay on payment-service.
+                        "reporting",
+                        r ->
+                                r.path("/v1/payments", "/v1/reports/**")
+                                        .and()
+                                        .method(HttpMethod.GET)
+                                        .metadata(ACCESS, PROTECTED)
+                                        .metadata(RATE_LIMIT, "reporting")
+                                        .uri(reporting))
                 .route(
                         "payments",
                         r ->

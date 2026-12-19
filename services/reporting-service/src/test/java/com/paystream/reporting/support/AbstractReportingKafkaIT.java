@@ -11,6 +11,11 @@ import com.paystream.reporting.messaging.ReportingTopics;
 import com.paystream.reporting.projection.PaymentRow;
 import com.paystream.reporting.projection.ProjectionStore;
 import com.paystream.test.containers.KafkaContainerConfig;
+import com.paystream.test.passport.TestPassports;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,29 +40,42 @@ import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.core.KafkaAdmin;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.kafka.KafkaContainer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * The whole service against Kafka and MySQL, the consumer running as in production. MySQL comes
  * from the subclass: {@link AbstractReportingIT} (the usual container) or a fault test (through
  * Toxiproxy). Tests play payment-service and ledger-service: they publish events on the real
  * topics, keyed by payment, and read the archive and the read models. Every test starts from empty
- * tables.
+ * tables. HTTP runs on a random port with gateway passports from {@link TestPassports}.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import({KafkaContainerConfig.class, AbstractReportingKafkaIT.SourceTopics.class})
 @ActiveProfiles("it")
 public abstract class AbstractReportingKafkaIT {
 
     protected static final EventCodec CODEC = new EventCodec();
+    private static final HttpClient HTTP = HttpClient.newHttpClient();
+    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     @Autowired protected KafkaContainer kafka;
     @Autowired protected JdbcTemplate jdbc;
+    @LocalServerPort protected int port;
+
+    @DynamicPropertySource
+    static void passportKey(DynamicPropertyRegistry registry) {
+        registry.add("paystream.security.passport.public-jwk", TestPassports::publicJwkJson);
+    }
 
     private static KafkaProducer<String, byte[]> producer;
 
@@ -194,5 +212,27 @@ public abstract class AbstractReportingKafkaIT {
                             new ByteArraySerializer());
         }
         return producer;
+    }
+
+    /** GET with a passport (or none); the body parsed when there is one. */
+    protected Response get(String path, String passport) {
+        HttpRequest.Builder b =
+                HttpRequest.newBuilder(URI.create("http://localhost:" + port + path));
+        if (passport != null) {
+            b.header("Authorization", "Bearer " + passport);
+        }
+        try {
+            HttpResponse<String> r = HTTP.send(b.build(), HttpResponse.BodyHandlers.ofString());
+            return new Response(
+                    r.statusCode(), r.body().isBlank() ? null : JSON.readTree(r.body()));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public record Response(int status, JsonNode body) {
+        public String code() {
+            return body == null ? null : body.path("code").asString(null);
+        }
     }
 }

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design **approved** (P12-1..12, §11; P12-5 revised with 12a, §2.7). **12a** in review (§12) |
+| **Status** | Design **approved** (P12-1..12, §11; P12-5 revised with 12a, §2.7). **12a** merged (§12). **12b** in review (§13). **12c** in review (§14) |
 | **Branch** | `phase/12-cqrs-reporting` (design) |
 | **Blueprint sections** | FR-7, FR-9, §2 consistency table ("reports/history: eventual, seconds"), §5 service table (reporting-service), §7 reporting_db, §8 topics, §9.3 replay & recovery, §13.4 read replicas, §14.3 "Reporting down", §19.2 row 12, ADR-006, D-1 |
 | **Exit criteria (blueprint §19.2)** | **A projection rebuild produces identical results; a lag metric is exposed.** |
@@ -248,6 +248,8 @@ Alert rules (lag > 60 s for 5 min with records waiting) are Phase 18.
 
 An operator calls, on the **management port** (like reconciliation's ops endpoint, Phase 9c: never routed by the gateway; operator authentication is Phase 13):
 
+As built, 12c refines steps 1 and the tail (a lock row instead of `pause()`, gap-aware replay, the swap on a second connection): §14.1.
+
 - `POST /actuator/projections {"action":"verify"}`
   1. pauses the consumer (Spring Kafka `pause()`), waits for in-flight records, records `S = max(event_log.seq)`;
   2. rebuilds into **shadow tables** (`payment_read_model_rebuild`, `merchant_stats_15m_rebuild`) by replaying `event_log` rows `seq ≤ S` in `seq` order through the same projector;
@@ -357,6 +359,8 @@ CREATE TABLE merchant_stats_15m (
 
 ### 5.1 API (12b; through the gateway, passport auth, merchant from the passport)
 
+> **As built in 12b (§13.1):** paging uses `starting_after=<pay_ id>` + `has_more`, the convention of the API's other lists (webhook delivery log, audit log), instead of the opaque `cursor`/`next_cursor` below; so there is no `invalid_cursor` code (a `starting_after` the caller can't list is 400 `VALIDATION_FAILED`). Error codes are upper case (`VALIDATION_FAILED`), as everywhere in the API. Each payment also carries `object`, `livemode`, `capture_method`, `payment_method_type`, `amount_authorized`, `authorized_at`; the summary carries `livemode`.
+
 `GET /v1/payments?status=&currency=&created_gte=&created_lt=&limit=20&cursor=` (no `merchant_reference` filter: P12-5 withdrawn, §2.7)
 
 ```json
@@ -417,24 +421,24 @@ CREATE TABLE merchant_stats_15m (
 
 ### 6.2 Rebuild (12c)
 
-Operator: `verify` → "0 differences, 41,280 events, 2.3 s" → `rebuild` (if the projector changed, e.g. a new column) → swap → `verify` again.
+Operator: `verify` → `status: ok` with the number of events and the time taken → `rebuild` (if the projector changed, e.g. a new column) → swap → `verify` again.
 
 ---
 
 ## 7. Code structure
 
 ```
-services/reporting-service/
+services/reporting-service/          (as built; the plan's names in §12.1/§13.1)
   src/main/java/com/paystream/reporting/
-    ReportingApplication.java
-    messaging/      ReportingConsumer, KafkaConfig (error handler as Phase 11c)
-    archive/        EventArchive (insert-or-skip, read by seq)
-    projection/     Projector (pure: event → changes), PaymentRowMerge, StatsBucket, ProjectionStore (JDBC)
-    query/          PaymentHistoryQuery, Cursor, SummaryQuery, LocalDayRanges   (business logic here, not in controllers)
-    api/            PaymentHistoryController, ReportController (thin), DTOs
-    ops/            ProjectionsEndpoint (verify, rebuild; management port)
-  src/main/resources/db/migration/V1__baseline.sql, V2__event_log.sql, V3__projections.sql
-deploy/: Compose service, MySQL user/grants, gateway routes
+    ReportingServiceApplication.java, ReportingProperties.java
+    messaging/      ReportingListener, KafkaConfig (error handler as Phase 11c), ReportingTopics, ProjectionMetrics
+    archive/        EventArchive (insert-or-skip), ArchivedEvent
+    projection/     Projector (pure: event → changes), EventApplier, ProjectionStore (JDBC), ProjectionLock (12c), PaymentRow, StatsDelta
+    query/          PaymentHistory, PaymentListStore, SummaryReport, StatsStore, LocalDays, ReadAccess   (business logic here, not in controllers)
+    api/            PaymentListController, ReportController (thin), Dtos, Params
+    ops/            ProjectionsEndpoint, ProjectionMaintenance, Replayer, TableChecksum (12c; management port)
+  src/main/resources/db/migration/V1__event_log.sql, V2__projections.sql, V3__projection_lock.sql
+deploy/: Compose service, MySQL user/grants (04-reporting-grants.sql), gateway routes
 ```
 
 ---
@@ -592,3 +596,177 @@ Mutation testing (each change made by hand, the suite run, the change reverted):
 - Full build `TZ=Asia/Kolkata ./mvnw -o -B clean verify` (the CI time-zone guard): **BUILD SUCCESS, 1,607 tests, 0 failures, 0 skipped** (9 min 49 s). Before 12a: 1,576.
 - reporting-service alone: 15 unit/property tests + 12 ITs.
 - Not done in 12a: an E2E on Compose (12c, with rebuild/verify), the read API (12b), load numbers (Phase 15).
+
+---
+
+## 13. Implementation notes (PR 12b: the read API)
+
+### 13.1 As built, and where it differs from the design
+
+| # | Design | As built | Why |
+|---|---|---|---|
+| 1 | P12-12: an opaque `cursor` / `next_cursor` (base64 of position + filter hash), 400 `invalid_cursor` | **Accepted in review.** `starting_after=<pay_ id>` + `has_more`, response `{"object":"list","data":[…],"has_more":…}` | The API already pages this way (webhook delivery log, audit log); two paging styles in one API is a cost for every client. Keyset is unchanged: the server looks up the `starting_after` row's `created_at` and continues from `(created_at, payment_id)`. A payment the caller can't list (other merchant, other mode, unknown, a stub) is 400 `VALIDATION_FAILED`, the same answer as "never existed" |
+| 2 | Rely on the indexes | **`FORCE INDEX`**: `idx_prm_list` without a status filter, `idx_prm_status` with one | The `EXPLAIN` test caught MySQL 8.4 choosing `idx_prm_status` **plus a filesort** for the unfiltered list: both indexes match `(merchant_id, livemode)` equally, and only one has `created_at` next. Statistics change with data, so the query names the index; the test fails if the plan ever sorts (mutation N6) |
+| 3 | Not said | Stubs (only a ledger event so far, `created_at` NULL) are not listed | A row without `payment.created` has no amount, currency or creation time to sort by; it appears seconds later when that event is projected (§2.8) |
+| 4 | Not said | Mode: an API key reads its own mode (`livemode` may repeat it; otherwise 403 `MODE_MISMATCH`); a dashboard user picks with `livemode`, **test by default** | Same rule as reading one payment on payment-service, so the list never shows what the item endpoint would refuse. Anonymous and service passports: 403 |
+| 5 | "unknown zone → 400" | Also 400 for a zone whose UTC offset isn't a whole number of quarter hours at a day boundary in the range | Buckets are 15 UTC minutes; such a day would split a bucket and the numbers would be slightly wrong. Every zone in use today passes (Asia/Kathmandu +05:45 included); e.g. Africa/Monrovia before 1972 (−00:44:30) doesn't. Dates are limited to 1970-01-01..9998-12-31 |
+| 6 | `authorizations_failed` | = declined + failed (both are "no" for the customer); the success rate is rounded to 4 places | As §2.6; `null` when a day had no outcome |
+| 7 | Gateway: list → reporting | Route `reporting`: `GET /v1/payments` (exact path) and `GET /v1/reports/**`, declared before `payments`; own rate-limit bucket (20, 10/s, starting values) and own breaker | `GET /v1/payments/{id}`, `POST /v1/payments` and everything else stay on payment-service; `POST /v1/reports/...` is 404 |
+
+### 13.2 One list request
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant GW as api-gateway
+    participant R as reporting-service
+    participant DB as reporting_db
+    C->>GW: GET /v1/payments?status=CAPTURED&limit=20&starting_after=pay_X
+    GW->>GW: API key → passport (merchant, mode); route "reporting"; breaker, rate limit
+    GW->>R: same request + passport
+    R->>R: PaymentListController → PaymentHistory: access, mode, validate
+    R->>DB: SELECT created_at WHERE payment_id = X AND merchant AND mode (the cursor)
+    R->>DB: SELECT … FORCE INDEX (idx_prm_status) WHERE merchant, mode, status AND (created_at, payment_id) < (?, ?) ORDER BY created_at DESC, payment_id DESC LIMIT 21
+    DB-->>R: ≤ 21 rows, read in index order
+    R-->>C: 20 rows, has_more = (21 came back)
+```
+
+The summary: `SummaryReport` turns `from`/`to` in the zone into a UTC range `[start(from), start(to + 1))`, reads the 15-minute buckets of that range (primary key), and adds each bucket into the local day it starts in, per currency, listing every day.
+
+### 13.3 Tests
+
+| Test | What it proves |
+|---|---|
+| `LocalDaysTest` (4) | IST day = 18:30 UTC → 18:30 UTC; the 18:15 bucket belongs to the earlier day; DST days of 23 and 25 h; quarter-hour alignment (Kathmandu yes, +05:37 and pre-1972 Monrovia no) |
+| `SummaryReportTest` (4) | Buckets → days per currency, declined + failed, rate and its rounding (110/118 = 0.9322), `null` rate, net, every day listed; refusals before any query |
+| `PaymentListIT` (4) | **F12-f**: 250 payments (5 per second, so ties), pages of 20 while payments arrive both newer than all and in the middle: no duplicates, no gaps, newest first. **`EXPLAIN`** for 4 filter combinations: the right index, no filesort. Filters, the response fields, test/live separation, user default mode, other merchant's and stub cursors refused. Access and 10 kinds of bad input |
+| `SummaryIT` (2) | **F12-g**: 18:20 UTC counts on 1 Dec IST, 18:40 UTC on 2 Dec; the same data in UTC is one day; USD a separate series; empty day zeros with `null` rate; other merchant / live mode see nothing. Bad ranges and zones, 93 days allowed and 94 refused |
+| `ApiKeyGatewayIT` (+1) | List and reports reach reporting (told apart by the forwarded `Host`), one payment and `POST` reach payment-service, 401 without a key, `POST /v1/reports/…` 404 |
+| `GatewayFaultIT` (+1, **F12-h**) | Reporting down (Toxiproxy): list 5xx then 503 fast once its breaker opens, summary 503; `GET /v1/payments/{id}` and `POST /v1/payments` still 200, the payments breaker stays closed |
+
+Mutation testing:
+
+| # | Mutation | Caught by |
+|---|---|---|
+| N1 | keyset `<` → `<=` (the last row repeats) | `filtersNarrow…` |
+| N2 | no tie-break on `payment_id` | F12-f (gaps among equal `created_at`) |
+| N3 | fetch `limit` instead of `limit + 1` (`has_more` always false) | F12-f |
+| N4 | stubs listed | `filtersNarrow…` |
+| N5 | cursor lookup ignores merchant and mode | `filtersNarrow…` |
+| N6 | optimizer picks the index | `EXPLAIN` test |
+| N7 | rate 0 instead of `null` on an empty day | `SummaryReportTest` |
+| N8 | net ignores fees | `SummaryReportTest` |
+| N9 | failed = declined only | `SummaryReportTest` |
+| N10 | days in UTC instead of the zone | `SummaryReportTest` |
+| N11 | `to` exclusive | F12-g |
+| N12 | no quarter-hour check | `badRangesAndZonesAreRefused` |
+| N13 | 94 days allowed | `badRangesAndZonesAreRefused` |
+| N14 | API key mode taken from `livemode` | `whoMayList…` |
+| N15 | user defaults to live | `filtersNarrow…` |
+| N16 | no upper limit on `limit` | `whoMayList…` |
+| N17 | gateway sends `POST /v1/payments` to reporting | `ApiKeyGatewayIT` |
+
+### 13.4 Evidence and limits
+
+- Full build `TZ=Asia/Kolkata ./mvnw -o -B clean verify`: **BUILD SUCCESS, 1,623 tests, 0 failures, 0 skipped** (10 min 24 s). Before 12b: 1,607 (+8 unit, +6 reporting ITs, +2 gateway ITs).
+- The `currency` filter is checked row by row after the index (it isn't an index column). A merchant listing a rare currency over a long history reads more rows per page; if that matters, a `(merchant_id, livemode, currency, created_at, payment_id)` index is the fix, measured in Phase 15.
+- No load numbers: Phase 15 measures list and summary latency; nothing here claims a throughput.
+- Not done in 12b: rebuild/verify and the Compose E2E (12c).
+
+
+---
+
+## 14. Implementation notes (PR 12c: rebuild and verify)
+
+### 14.1 Design refinements made before coding
+
+Checked against MySQL 8.4 in a scratch container before writing code.
+
+| # | §2.10 says | 12c does | Why |
+|---|---|---|---|
+| 1 | "pause the consumer (Spring Kafka `pause()`)" | Every consumer transaction first takes a **shared lock** on the one row of `projection_lock` (`SELECT … FOR SHARE`). Verify and the rebuild's tail take it **exclusively** (`FOR UPDATE`), on a connection of their own | `pause()` stops only the instance that received the call. With two reporting instances, the other keeps writing the live tables, so verify reports false differences and a swap loses its events. A database lock stops every instance, and when the exclusive lock is granted, no consumer transaction is in flight anywhere |
+| 2 | "record `S = max(seq)`, replay `seq ≤ S`" | The bulk replay notes every `seq` it did **not** see below the highest it read (gaps). The tail, under the lock, replays those gaps that now exist, plus everything after | `seq` is `AUTO_INCREMENT`: a transaction can take 100 and commit after 101 is visible. "Replay ≤ S, then > S" would lose 100 for good. Same bug class as the 11c outbox relay. Under the lock nothing is in flight, so every gap is either a value burnt by a duplicate (never filled) or now visible |
+| 3 | `RENAME TABLE` "atomic" | The lock is held on connection A while connection B replays the tail and runs one `RENAME TABLE live→old, rebuild→live` for both tables, then `DROP old`; then A commits | DDL commits its own transaction implicitly, so the lock can't live on the connection doing the rename. Consumers waiting on the lock row hold no metadata lock on the live tables, so the rename isn't blocked by them (tested) |
+| 4 | — | One maintenance run at a time across instances: `GET_LOCK('paystream_reporting_projection_maintenance', 0)`; a second request gets "busy" | Two rebuilds would share the `_rebuild` table names |
+| 5 | "ordered checksum of every column" | SHA-256 over every row in primary-key order, every column from `information_schema` (so a future column is included automatically); differences found in SQL with NULL-safe `<=>` per column, first 100 per table | The same function compares the live tables with the shadow (verify) and two databases with each other (F12-j) |
+| 6 | Kafka replay test "new consumer group" | `paystream.reporting.consumer.group-id` (default `reporting-service`); the DLT names follow the group (`<topic>.<group>.dlt`) | A second deployment reading from the earliest offset needs its own group and its own dead-letter topics |
+
+### 14.2 As built, and what the design didn't say
+
+| # | Topic | As built | Why / consequence |
+|---|---|---|---|
+| 1 | Endpoint | `GET /actuator/projections` (archive size, last `seq`, first `received_at`, row counts) and `POST /actuator/projections {"action":"verify"\|"rebuild"}` on the **management port 8187**; anything else 400. Not exposed through the gateway (404 there) | As reconciliation's ops endpoint (9c). Operator authentication is Phase 13 |
+| 2 | Result | `{action, status, events, tail_events, last_seq, live[], rebuilt[], differences[], duration_ms, locked_ms}`; `status` = `ok`, `differences`, `swapped` or `busy` | `locked_ms` is how long consumers were held back, the number to watch |
+| 3 | Verify holds the lock for the whole replay | Verify takes the exclusive lock **before** its replay and keeps it until the comparison is done | A consistent cut: live and shadow are compared at the same `seq`. The cost: consumers wait for the whole verify. A rebuild holds it only for the tail |
+| 4 | Lock wait > 50 s | A consumer that waits longer than `innodb_lock_wait_timeout` (50 s) gets a lock-wait error, which `TemporaryFailures` (11c) retries without limit; nothing is lost or dead-lettered | Fine for a small archive; on a large one, verify will hold consumers back for its whole duration. Phase 15 measures how long; until then, prefer running verify at a quiet time |
+| 5 | Timeouts | Maintenance uses its own `JdbcTemplate` without the 5 s query timeout of the API (11b) | A checksum over a large table is a long query by design |
+| 6 | Named lock and the pool | `RELEASE_LOCK` is called explicitly before the connection goes back to the pool | A pooled connection keeps its MySQL session, and with it the named lock; without the release, the next run on another connection would always be "busy" (mutation R7) |
+| 7 | **CHECK constraint names change after a swap** | `CREATE TABLE … LIKE` copies indexes and CHECK constraints but names the constraints after the new table (`payment_read_model_rebuild_chk_1`); after the swap the live table carries those names | **Future migrations must not refer to the projection tables' constraint names** (drop by name would fail after a rebuild). Index names are kept |
+| 8 | Grants | `reporting_app` gets `CREATE, ALTER, DROP` on the two projection tables and their `_rebuild`/`_old` twins, and `UPDATE` on `projection_lock` (`FOR SHARE`/`FOR UPDATE` need it). Still no `UPDATE`/`DELETE`/`DROP` on `event_log` | **Existing Compose volumes: run `make db-grants` again** (without `make`: the PowerShell line in the README's quick start) |
+| 9 | Deploying 12c with a rolling update | An old instance doesn't take the shared lock. Don't run verify/rebuild until every instance runs 12c | Documented in the README; a single instance in Compose |
+
+### 14.3 A rebuild, step by step
+
+```mermaid
+sequenceDiagram
+    participant Op as Operator
+    participant M as ProjectionMaintenance
+    participant A as connection A (lock)
+    participant B as connection B (work)
+    participant C as consumers (any instance)
+    Op->>M: POST /actuator/projections rebuild
+    M->>A: GET_LOCK(maintenance, 0)
+    M->>B: CREATE TABLE *_rebuild LIKE live
+    M->>B: replay event_log seq 1..max, note gaps
+    Note over C: still applying events to live
+    M->>A: SELECT … FROM projection_lock FOR UPDATE
+    Note over C: next transaction waits (FOR SHARE)
+    M->>B: replay the gaps, then seq > last
+    M->>B: RENAME TABLE live→old, rebuild→live (both tables, one statement)
+    M->>B: DROP TABLE *_old
+    M->>A: ROLLBACK (lock released), RELEASE_LOCK
+    Note over C: continue, now writing the rebuilt tables
+    M-->>Op: status swapped, events, tail_events, locked_ms
+```
+
+### 14.4 Tests
+
+| Test | What it proves |
+|---|---|
+| `RebuildIT.verifyFindsNoDifferenceAfterAMixedWorkload` (**F12-i, exit criterion**) | 150 payments (`Workload`, deterministic per seed): several merchants, both modes, two currencies; captured with and without partial refunds, declined, failed, cancelled, a manual capture refused then retried; ledger events; each payment's events shuffled (ledger before payment, capture after refund), some delivered twice: verify `ok`, equal checksums; the shadow tables are dropped |
+| `RebuildIT.verifyReportsDamageAndRebuildRepairsIt` | A changed `fee_amount`, a `card_brand` set to NULL and a deleted stats row are each reported with their key and column (NULL compared safely); the checksums differ; rebuild swaps; verify is `ok` again |
+| `RebuildIT.rebuildUnderLoadLosesNothing` (**F12-k**) | 120 payments, then 150 more published in batches while the rebuild runs: after the swap every payment is in the live tables, stats count each once, verify is `ok` over every event |
+| `RebuildIT.verifyUnderLoadSeesAConsistentCut` | Verify with events arriving reports no false difference |
+| `RebuildIT.anEventCommittedLateDuringTheBulkReplayIsInTheRebuiltTable` | A consumer transaction holds `seq` N uncommitted while N + 1 is visible: the bulk replay skips N, the rebuild waits on the lock, the tail replays the gap, N is in the swapped table |
+| `RebuildIT.oneRunAtATime`, `theClaimIsReleasedForOtherSessions` | A second run is `busy`; after a run, a different connection can claim |
+| `RebuildIT.theChecksumSeesEveryColumn` | Changing any single column of either table (one row, rolled back) changes the checksum |
+| `RebuildIT.eventsWaitWhileTheLockIsHeldAndTheirAgeShowsIt` (**F12-l**) | While the lock is held an event is not applied and `paystream.projection.event.age` max exceeds 2 s; applied once released |
+| `KafkaReplayIT` (**F12-j, exit criterion**) | A second reporting-service, empty database, new consumer group, reads every topic from the earliest offset: the same checksums for both tables as the live instance |
+| `ReplayerIT` (2) | Gap rule with explicit `seq` values (a gap filled later is replayed, burnt values ignored); an empty archive replays nothing |
+| `ReportingGrantsIT` (+2) | The app can create, rename and drop the shadow tables and swap; it can't rename, copy into or drop `event_log`; it can share and take the lock row but not delete it |
+
+Mutation testing (each change applied alone, `RebuildIT` + `ReplayerIT` run against it):
+
+| # | Mutation | Caught by |
+|---|---|---|
+| R1 | consumer doesn't take the shared lock | F12-l (the event is applied while the lock is held) |
+| R2 | rebuild doesn't replay the gaps | `anEventCommittedLateDuringTheBulkReplayIsInTheRebuiltTable` (**survived the first run**; test added) |
+| R3 | rebuild without the tail | F12-k |
+| R4 | rebuild without taking the lock | F12-k fails, but only because releasing a lock that was never taken throws. No test shows events lost through the swap by themselves; F12-k's load would need to hit the swap's few milliseconds. The lock itself is proven by R1/R5 |
+| R5 | verify without the lock | `verifyUnderLoadSeesAConsistentCut` (false differences) |
+| R6 | `=` instead of NULL-safe `<=>` in the comparison | `verifyReportsDamage…` (**survived the first run**: a NULL vs a value was "equal"; the damage now includes a NULL) |
+| R7 | the named lock is never released | `oneRunAtATime`, `theClaimIsReleasedForOtherSessions` (**survived the first run**: the same pooled connection re-enters its own named lock; the new test claims from a second connection) |
+| R8 | verify keeps the shadow tables | F12-i |
+| R9 | no gap detection | `ReplayerIT` |
+| R10 | the claim always succeeds | `oneRunAtATime` |
+| R11 | the configured group id is ignored | F12-j (the second instance shares the live instance's group and reads nothing) |
+| R12 | the checksum skips one column | `theChecksumSeesEveryColumn` (**survived the first run**: every other damage also changed another column) |
+
+The four survivors were real holes in the tests, not in the code: the code was right, but nothing would have noticed it going wrong.
+
+### 14.5 Evidence and limits
+
+- Full build `TZ=Asia/Kolkata ./mvnw -o -B clean verify`: **BUILD SUCCESS, 1,637 tests, 0 failures, 0 skipped** (10 min 47 s). Before 12c: 1,623 (+9 `RebuildIT`, +1 `KafkaReplayIT`, +2 `ReplayerIT`, +2 grants).
+- **Exit criteria met in tests:** a rebuild from the archive gives identical tables (F12-i, F12-k), and so does a replay from Kafka into an empty database (F12-j); lag metrics are exposed and grow while consumers wait (F12-l, 12a's metrics). The Compose E2E (`scripts/e2e/phase-12.sh`) checks the same on the real stack; it was syntax-checked here and runs on a developer machine.
+- No timing claims: how long verify and rebuild take, and how long consumers wait, depends on the archive's size and is measured in Phase 15. The result reports `duration_ms` and `locked_ms` for each run.
+- Not done: operator authentication for `/actuator/projections` (Phase 13); archive purge (Phase 17/18); an alert on a verify that finds differences (Phase 18).

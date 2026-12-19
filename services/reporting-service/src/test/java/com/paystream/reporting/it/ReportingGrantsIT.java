@@ -132,4 +132,33 @@ class ReportingGrantsIT {
         assertThat(asApp("ALTER TABLE event_log ADD COLUMN x INT")).isNotZero();
         assertThat(asApp("CREATE TABLE sneaky (id INT)")).isNotZero();
     }
+
+    /** Phase 12c: the rebuild's swap works as reporting_app; the archive still can't be moved. */
+    @Test
+    void theAppCanSwapARebuiltProjectionButNotTheArchive() {
+        assertThat(asApp("CREATE TABLE payment_read_model_rebuild LIKE payment_read_model"))
+                .isZero();
+        assertThat(asApp("CREATE TABLE merchant_stats_15m_rebuild LIKE merchant_stats_15m"))
+                .isZero();
+        assertThat(
+                        asApp(
+                                "RENAME TABLE payment_read_model TO payment_read_model_old,"
+                                        + " payment_read_model_rebuild TO payment_read_model,"
+                                        + " merchant_stats_15m TO merchant_stats_15m_old,"
+                                        + " merchant_stats_15m_rebuild TO merchant_stats_15m"))
+                .isZero();
+        assertThat(asApp("DROP TABLE payment_read_model_old, merchant_stats_15m_old")).isZero();
+        // the live names keep their grants after the swap
+        assertThat(asApp("UPDATE payment_read_model SET fee_amount = fee_amount + 1")).isZero();
+
+        assertThat(asApp("RENAME TABLE event_log TO event_log_old")).isNotZero();
+        assertThat(asApp("CREATE TABLE event_log_rebuild LIKE event_log")).isNotZero();
+    }
+
+    @Test
+    void theProjectionLockCanBeSharedAndTaken() {
+        assertThat(asApp("SELECT id FROM projection_lock WHERE id = 1 FOR SHARE")).isZero();
+        assertThat(asApp("SELECT id FROM projection_lock WHERE id = 1 FOR UPDATE")).isZero();
+        assertThat(asApp("DELETE FROM projection_lock")).isEqualTo(TABLE_ACCESS_DENIED);
+    }
 }
