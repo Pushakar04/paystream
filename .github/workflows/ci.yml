@@ -58,6 +58,21 @@ jobs:
           TZ: Asia/Kolkata
         run: ./mvnw -B -ntp spotless:check verify
 
+      # Phase 13 (P13-6, F13-h): what ships is scanned too, not only what is committed. The jars
+      # were built by "verify" above. The script first proves it catches a planted token.
+      - name: Install gitleaks (pinned, checksum verified)
+        run: |
+          version=8.28.0
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_linux_x64.tar.gz"
+          echo "a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP/bin" gitleaks
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Scan the service jars for secrets
+        run: scripts/ci/scan-jars.sh
+
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v4
