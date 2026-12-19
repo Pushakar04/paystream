@@ -20,10 +20,11 @@ down:           ## Stop infra, keep data
 reset:          ## Stop infra and DELETE all local data volumes
 	$(COMPOSE_FULL) down -v
 
-db-grants:      ## Re-apply the per-service grants (ledger append-only, notification no DELETE, reporting archive append-only) to an existing MySQL volume (idempotent)
+db-grants:      ## Re-apply the per-service grants (ledger append-only, notification no DELETE, reporting archive append-only, merchant audit append-only) to an existing MySQL volume (idempotent)
 	$(COMPOSE) exec -T mysql sh -c 'mysql -uroot -p"$$MYSQL_ROOT_PASSWORD"' < deploy/docker-compose/mysql/init/02-ledger-grants.sql
 	$(COMPOSE) exec -T mysql sh -c 'mysql -uroot -p"$$MYSQL_ROOT_PASSWORD"' < deploy/docker-compose/mysql/init/03-notification-grants.sql
 	$(COMPOSE) exec -T mysql sh -c 'mysql -uroot -p"$$MYSQL_ROOT_PASSWORD"' < deploy/docker-compose/mysql/init/04-reporting-grants.sql
+	$(COMPOSE) exec -T mysql sh -c 'mysql -uroot -p"$$MYSQL_ROOT_PASSWORD"' < deploy/docker-compose/mysql/init/05-merchant-grants.sql
 
 ps:             ## Container status
 	$(COMPOSE_FULL) ps
