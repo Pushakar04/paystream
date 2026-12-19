@@ -587,4 +587,8 @@ Mutation testing (each change made by hand, the suite run, the change reverted):
 | M12c | no lock at all (plain select; insert only when missing) | caught: `concurrentEventsForOnePaymentLoseNoUpdate` (fee 48 instead of 120) |
 | M13 | stub upsert overwrites an existing row | caught: F12-b, F12-c |
 
-Full build: see §12.5.
+### 12.5 Evidence
+
+- Full build `TZ=Asia/Kolkata ./mvnw -o -B clean verify` (the CI time-zone guard): **BUILD SUCCESS, 1,607 tests, 0 failures, 0 skipped** (9 min 49 s). Before 12a: 1,576.
+- reporting-service alone: 15 unit/property tests + 12 ITs.
+- Not done in 12a: an E2E on Compose (12c, with rebuild/verify), the read API (12b), load numbers (Phase 15).
