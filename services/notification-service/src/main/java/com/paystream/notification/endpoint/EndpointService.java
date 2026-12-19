@@ -4,6 +4,8 @@ import com.paystream.common.apikey.ApiKeyMode;
 import com.paystream.common.error.ErrorCode;
 import com.paystream.common.error.PaystreamException;
 import com.paystream.common.id.UuidV7;
+import com.paystream.notification.audit.AuditLog;
+import com.paystream.notification.audit.AuditLog.Action;
 import com.paystream.notification.config.WebhookProperties;
 import com.paystream.notification.endpoint.Endpoint.DisabledReason;
 import com.paystream.notification.endpoint.Endpoint.Status;
@@ -15,7 +17,9 @@ import com.paystream.security.Caller;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,6 +31,8 @@ import org.springframework.transaction.annotation.Transactional;
  *   <li>Every row is scoped by the caller's merchant: another merchant's id is 404, not 403.
  *   <li>An API key works in its own mode only; a mode it can't see is also 404.
  *   <li>Writes: API keys, and users with OWNER, ADMIN or DEVELOPER. Reads: any role.
+ *   <li>Every write leaves one audit row, in its own transaction (Phase 13 §2.10): a write that
+ *       fails or rolls back leaves none.
  * </ul>
  */
 @Service
@@ -48,6 +54,7 @@ public class EndpointService {
     private final UrlPolicy urls;
     private final SecretCipher cipher;
     private final WebhookProperties props;
+    private final AuditLog audit;
     private final Clock clock;
 
     public EndpointService(
@@ -55,11 +62,13 @@ public class EndpointService {
             UrlPolicy urls,
             SecretCipher cipher,
             WebhookProperties props,
+            AuditLog audit,
             Clock clock) {
         this.store = store;
         this.urls = urls;
         this.cipher = cipher;
         this.props = props;
+        this.audit = audit;
         this.clock = clock;
     }
 
@@ -97,6 +106,12 @@ public class EndpointService {
                         now,
                         0);
         store.insert(endpoint);
+        audit.record(
+                caller,
+                livemode,
+                Action.ENDPOINT_CREATED,
+                id,
+                Map.of("url", AuditLog.urlForAudit(url), "enabled_events", events));
         return new WithSecret(endpoint, secret);
     }
 
@@ -150,6 +165,8 @@ public class EndpointService {
         Endpoint next = current.with(url, description, events, status, reason, clock.instant());
         // re-enabling is a fresh start: disable-after of failures again before auto-disable
         save(next, reEnable);
+        audit.record(
+                caller, current.livemode(), Action.ENDPOINT_UPDATED, id, changed(current, next));
         return reread(caller, id);
     }
 
@@ -167,6 +184,7 @@ public class EndpointService {
                         null,
                         clock.instant()),
                 false);
+        audit.record(caller, current.livemode(), Action.ENDPOINT_DELETED, id, null);
     }
 
     /**
@@ -202,7 +220,35 @@ public class EndpointService {
                                 now.plus(keep),
                                 now);
         save(next, false);
+        audit.record(
+                caller,
+                current.livemode(),
+                Action.ENDPOINT_SECRET_ROTATED,
+                id,
+                Map.of(
+                        "expire_previous_in_seconds",
+                        keep.toSeconds(),
+                        "replaced_a_rotation",
+                        current.previousCiphertext() != null));
         return new WithSecret(reread(caller, id), secret);
+    }
+
+    /** What a PATCH changed: the new values of the fields that differ, nothing secret. */
+    static Map<String, Object> changed(Endpoint before, Endpoint after) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        if (!before.url().equals(after.url())) {
+            d.put("url", AuditLog.urlForAudit(after.url()));
+        }
+        if (!java.util.Objects.equals(before.description(), after.description())) {
+            d.put("description_changed", true);
+        }
+        if (!before.enabledEvents().equals(after.enabledEvents())) {
+            d.put("enabled_events", after.enabledEvents());
+        }
+        if (before.status() != after.status()) {
+            d.put("status", after.status().name());
+        }
+        return d;
     }
 
     // --- rules -----------------------------------------------------------------------------

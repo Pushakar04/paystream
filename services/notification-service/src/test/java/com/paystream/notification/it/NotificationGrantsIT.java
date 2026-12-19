@@ -21,9 +21,10 @@ import org.testcontainers.utility.MountableFile;
 /**
  * notification_app has no DELETE on its own tables (design §4): deleting an endpoint is a status
  * change and the delivery log is kept. The one exception is the inbox ({@code processed_events}),
- * whose purge needs DELETE on that table only. Checked against the <b>real</b> init scripts, as
- * Compose runs them on a fresh volume; Flyway migrates as notification_migrator; every check
- * connects as notification_app.
+ * whose purge needs DELETE on that table only. Since Phase 13c UPDATE is table by table too, so
+ * that {@code audit_events} (and the event bodies and attempt records) are append-only (F13-j).
+ * Checked against the <b>real</b> init scripts, as Compose runs them on a fresh volume; Flyway
+ * migrates as notification_migrator; every check connects as notification_app.
  */
 class NotificationGrantsIT {
 
@@ -130,6 +131,74 @@ class NotificationGrantsIT {
     }
 
     @Test
+    void theAuditLogAndTheRecordsOfWhatWasSentAreAppendOnly() {
+        assertThat(
+                        asApp(
+                                "INSERT INTO audit_events (id, merchant_id, livemode, actor_type,"
+                                    + " actor_id, action, target_type, target_id, created_at)"
+                                    + " VALUES (UNHEX('01900000000070008000000000000030'),"
+                                    + " UNHEX('01900000000070008000000000000002'), FALSE, 'USER',"
+                                    + " UNHEX('01900000000070008000000000000031'),"
+                                    + " 'webhook_endpoint.created', 'webhook_endpoint',"
+                                    + " UNHEX('01900000000070008000000000000001'), NOW(6))"))
+                .isZero();
+        assertThat(asApp("SELECT * FROM audit_events")).isZero();
+        for (String table :
+                List.of("audit_events", "webhook_events", "webhook_delivery_attempts")) {
+            assertThat(asApp("UPDATE " + table + " SET id = id"))
+                    .as(table)
+                    .isEqualTo(TABLE_ACCESS_DENIED);
+            assertThat(asApp("DELETE FROM " + table)).as(table).isEqualTo(TABLE_ACCESS_DENIED);
+        }
+        assertThat(asApp("SELECT id FROM audit_events FOR UPDATE")).isEqualTo(TABLE_ACCESS_DENIED);
+        // an actor is a user or an API key, never anonymous
+        assertThat(
+                        asApp(
+                                "INSERT INTO audit_events (id, merchant_id, livemode, actor_type,"
+                                    + " actor_id, action, target_type, target_id, created_at)"
+                                    + " VALUES (UNHEX('01900000000070008000000000000032'),"
+                                    + " UNHEX('01900000000070008000000000000002'), FALSE, 'SYSTEM',"
+                                    + " UNHEX('01900000000070008000000000000031'), 'x', 'y',"
+                                    + " UNHEX('01900000000070008000000000000001'), NOW(6))"))
+                .isNotZero();
+    }
+
+    @Test
+    void theClaimStillLocksDeliveries() {
+        assertThat(
+                        asApp(
+                                "SELECT id FROM webhook_deliveries WHERE status = 'PENDING'"
+                                        + " FOR UPDATE SKIP LOCKED"))
+                .isZero();
+        assertThat(asApp("UPDATE webhook_deliveries SET attempts = attempts WHERE 1 = 0")).isZero();
+    }
+
+    /** A table with no decision here fails before Compose says "UPDATE command denied". */
+    @Test
+    void everyTableIsKnown() throws Exception {
+        java.util.Set<String> tables = new java.util.TreeSet<>();
+        try (Connection c = DriverManager.getConnection(url(), "notification_app", APP_PW);
+                Statement s = c.createStatement();
+                java.sql.ResultSet rs =
+                        s.executeQuery(
+                                "SELECT table_name FROM information_schema.tables"
+                                        + " WHERE table_schema = 'notification_db'"
+                                        + " AND table_name <> 'flyway_schema_history'")) {
+            while (rs.next()) {
+                tables.add(rs.getString(1));
+            }
+        }
+        assertThat(tables)
+                .containsExactlyInAnyOrder(
+                        "audit_events",
+                        "processed_events",
+                        "webhook_deliveries",
+                        "webhook_delivery_attempts",
+                        "webhook_endpoints",
+                        "webhook_events");
+    }
+
+    @Test
     void theAppHasNoDdlAndNoOtherSchema() {
         assertThat(asApp("CREATE TABLE sneaky (id INT)")).isEqualTo(TABLE_ACCESS_DENIED);
         assertThat(asApp("DROP TABLE webhook_endpoints")).isEqualTo(TABLE_ACCESS_DENIED);
@@ -155,7 +224,8 @@ class NotificationGrantsIT {
         assertThat(rerun.getExitCode()).as(rerun.getStderr()).isZero();
         assertThat(grants()).isEqualTo(before);
         assertThat(before)
-                .anyMatch(g -> g.contains("GRANT SELECT, INSERT, UPDATE ON `notification_db`.*"))
+                .contains("GRANT SELECT, INSERT ON `notification_db`.* TO `notification_app`@`%`")
+                .noneMatch(g -> g.contains("`audit_events`"))
                 .filteredOn(g -> g.contains("DELETE"))
                 .singleElement()
                 .satisfies(g ->

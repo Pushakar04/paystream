@@ -174,6 +174,17 @@ class DeliveryLogIT extends AbstractDeliveryIT {
         Response r = redeliver(testKey, done);
         assertThat(r.status()).isEqualTo(202);
         assertThat(r.text("status")).isEqualTo("pending");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT COUNT(*) FROM audit_events WHERE target_id = ?"
+                                        + " AND action = 'webhook_delivery.redelivered'"
+                                        + " AND actor_type = 'API_KEY'"
+                                        + " AND JSON_UNQUOTE(details->'$.endpoint_id') = ?",
+                                Integer.class,
+                                com.paystream.notification.infrastructure.Binary.bytes(done.id()),
+                                h.id()))
+                .as("one audit row for the redelivery, naming the endpoint (F13-j)")
+                .isEqualTo(1);
         assertThat(deliverDue()).isEqualTo(1);
         assertThat(STUB.received("/again")).hasSize(2);
         assertThat(STUB.received("/again").getLast().headers())
