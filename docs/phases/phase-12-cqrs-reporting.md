@@ -744,3 +744,29 @@ sequenceDiagram
 | `KafkaReplayIT` (**F12-j, exit criterion**) | A second reporting-service, empty database, new consumer group, reads every topic from the earliest offset: the same checksums for both tables as the live instance |
 | `ReplayerIT` (2) | Gap rule with explicit `seq` values (a gap filled later is replayed, burnt values ignored); an empty archive replays nothing |
 | `ReportingGrantsIT` (+2) | The app can create, rename and drop the shadow tables and swap; it can't rename, copy into or drop `event_log`; it can share and take the lock row but not delete it |
+
+Mutation testing (each change applied alone, `RebuildIT` + `ReplayerIT` run against it):
+
+| # | Mutation | Caught by |
+|---|---|---|
+| R1 | consumer doesn't take the shared lock | F12-l (the event is applied while the lock is held) |
+| R2 | rebuild doesn't replay the gaps | `anEventCommittedLateDuringTheBulkReplayIsInTheRebuiltTable` (**survived the first run**; test added) |
+| R3 | rebuild without the tail | F12-k |
+| R4 | rebuild without the lock | F12-k (events applied to the old table during the swap are lost) |
+| R5 | verify without the lock | `verifyUnderLoadSeesAConsistentCut` (false differences) |
+| R6 | `=` instead of NULL-safe `<=>` in the comparison | `verifyReportsDamage…` (**survived the first run**: a NULL vs a value was "equal"; the damage now includes a NULL) |
+| R7 | the named lock is never released | `oneRunAtATime`, `theClaimIsReleasedForOtherSessions` (**survived the first run**: the same pooled connection re-enters its own named lock; the new test claims from a second connection) |
+| R8 | verify keeps the shadow tables | F12-i |
+| R9 | no gap detection | `ReplayerIT` |
+| R10 | the claim always succeeds | `oneRunAtATime` |
+| R11 | the configured group id is ignored | F12-j (the second instance shares the live instance's group and reads nothing) |
+| R12 | the checksum skips one column | `theChecksumSeesEveryColumn` (**survived the first run**: every other damage also changed another column) |
+
+The four survivors were real holes in the tests, not in the code: the code was right, but nothing would have noticed it going wrong.
+
+### 14.5 Evidence and limits
+
+- Full build `TZ=Asia/Kolkata ./mvnw -o -B clean verify`: **BUILD SUCCESS, 1,637 tests, 0 failures, 0 skipped** (10 min 47 s). Before 12c: 1,623 (+9 `RebuildIT`, +1 `KafkaReplayIT`, +2 `ReplayerIT`, +2 grants).
+- **Exit criteria met in tests:** a rebuild from the archive gives identical tables (F12-i, F12-k), and so does a replay from Kafka into an empty database (F12-j); lag metrics are exposed and grow while consumers wait (F12-l, 12a's metrics). The Compose E2E (`scripts/e2e/phase-12.sh`) checks the same on the real stack; it was syntax-checked here and runs on a developer machine.
+- No timing claims: how long verify and rebuild take, and how long consumers wait, depends on the archive's size and is measured in Phase 15. The result reports `duration_ms` and `locked_ms` for each run.
+- Not done: operator authentication for `/actuator/projections` (Phase 13); archive purge (Phase 17/18); an alert on a verify that finds differences (Phase 18).
