@@ -52,6 +52,14 @@ public class PaymentListStore {
     /** The last row of the previous page. */
     public record Cursor(Instant createdAt, UUID paymentId) {}
 
+    /** Every column {@link ProjectionStore#row} reads; named, not {@code *} (blueprint §13). */
+    static final String COLUMNS =
+            "payment_id, merchant_id, livemode, status, status_version, amount, currency,"
+                    + " capture_method, payment_method_type, amount_authorized, amount_captured,"
+                    + " amount_refunded, fee_amount, net_amount, card_brand, card_last4,"
+                    + " failure_code, failure_version, created_at, authorized_at, captured_at,"
+                    + " last_event_at";
+
     private final JdbcTemplate jdbc;
 
     public PaymentListStore(JdbcTemplate jdbc) {
@@ -69,7 +77,7 @@ public class PaymentListStore {
     public static String sql(Criteria c, List<Object> args) {
         // The index is named, not left to the optimizer: see the class comment.
         StringBuilder sql =
-                new StringBuilder("SELECT * FROM payment_read_model FORCE INDEX (")
+                new StringBuilder("SELECT " + COLUMNS + " FROM payment_read_model FORCE INDEX (")
                         .append(c.status() == null ? "idx_prm_list" : "idx_prm_status")
                         .append(") WHERE merchant_id = ? AND livemode = ?");
         args.add(bytes(c.merchantId()));
