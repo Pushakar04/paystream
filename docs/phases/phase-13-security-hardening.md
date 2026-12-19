@@ -489,7 +489,20 @@ The action is `<endpoint id>.<body "action" field>` when the body has one (`proj
 | reconciliation `OperatorAccessIT` | The real service: rescan 401 without a token, 200 with one; app port 403 problem+json, even with a token |
 | reporting `OperatorAccessIT` | The real service: 401 without a token **and with an OWNER passport**, 200 verify with a token; prometheus open and shows `paystream_ops_actions_total{action="projections.verify"}` and `outcome="refused"` |
 
-Mutations: see the PR (table filled in after the run).
+Mutations (each applied alone, the named tests run; 10 of 10 caught, 3 of them only after tests were added in this PR):
+
+| # | Mutation | Caught by |
+|---|---|---|
+| M1 | Hash not compared (`equal = true`) | `OperatorTokensTest.anythingElseIsNobody` |
+| M2 | Unknown name accepted (`equal \|\| known`) | `OperatorTokensTest.anythingElseIsNobody` |
+| M3 | Trailing comma accepted (`split(",")`) | `OperatorTokensTest.malformedConfigurationFailsWithoutEchoingIt` |
+| M4 | Every method open on health/info/prometheus | `OperatorSecurityIT.healthAndInfoAreOpen` (**survived** at first; POST/DELETE → 401 added) |
+| M5 | 403 counted as `rejected` | `OperatorAuditTest` (added: no IT can produce a 403 on the operator chain) |
+| M6 | Action not read from the body | `OperatorSecurityIT.anOperatorRunsTheEndpointAndIsAudited` |
+| M7 | 5xx counted as `rejected` | `OperatorAuditTest` (added) |
+| M8 | Refused calls logged at INFO | `OperatorSecurityIT.operatorEndpointsRefuseEverythingButAnOperatorToken` (level assertions added) |
+| M9 | `Bearer` scheme case-sensitive | `OperatorSecurityIT.anOperatorRunsTheEndpointAndIsAudited` |
+| M10 | No-API chain permits everything | reconciliation `OperatorAccessIT.theApplicationPortServesNothing` |
 
 ### 12.6 Not done in 13a
 

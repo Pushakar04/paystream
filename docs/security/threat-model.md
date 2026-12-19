@@ -80,7 +80,7 @@ flowchart LR
 | TB2 → TB3 | services → data | One database user per service with least privilege (ADR-0014); Redis password; Kafka **without authentication today** |
 | TB2 → TB0 | webhooks | HTTPS to merchant URLs, SSRF-checked at registration and at send time, signed |
 | TB2 → TB4 | authorization-service → acquirer | API key header; breakers and bulkheads (Phase 11) |
-| Operator → TB2 | management ports | **Gap G1** (§4) |
+| Operator → TB2 | management ports | Operator token (13a; was gap G1, §4) |
 
 ---
 
@@ -118,10 +118,10 @@ Legend: ✅ in place, with its evidence · 🟡 partial · ❌ gap (→ decision
 
 | STRIDE | Threat | Control | Status |
 |---|---|---|---|
-| S / E | Anyone who can reach `:8186`/`:8187` runs `POST /actuator/reconciliation` or `/actuator/projections` | **None.** The passport filter chain does not apply to the management port; the Phase 12 E2E calls `POST /actuator/projections` with plain `curl` and succeeds. The ports listen on all interfaces | ❌ **G1** |
-| R | Who ran a rebuild? | Nothing records it | ❌ G2 |
+| S / E | Anyone who can reach `:8186`/`:8187` runs `POST /actuator/reconciliation` or `/actuator/projections` | **13a:** named operator tokens on every actuator endpoint except `GET` health/info/prometheus (P13-2). *Before 13a:* reconciliation was open to anyone; reporting answered 401 to everyone, because Boot copies the passport chain into the management context (phase-13 §12.1). Ports still listen on all interfaces locally (§12.3) | ✅ `OperatorSecurityIT`, `OperatorAccessIT` (recon, reporting) |
+| R | Who ran a rebuild? | **13a:** `paystream.audit` event per call (operator, action, outcome), refused calls included; `paystream.ops.actions` counter (P13-4). Locally a log file can be edited (P13-4 limitation) | ✅ `OperatorSecurityIT` |
 | I | `/actuator/prometheus` readable by anyone on the network | Metrics carry no merchant ids or personal data (checked in this phase: no metric is tagged with a merchant) | ⚪ private network; read-only |
-| D | Repeated rebuilds hold consumers back (phase-12 §14.2) | One run at a time (named lock) | 🟡 needs G1 |
+| D | Repeated rebuilds hold consumers back (phase-12 §14.2) | One run at a time (named lock); only named operators can start one (13a) | ✅ `RebuildIT`, `OperatorAccessIT` |
 
 ### 3.4 Data stores (TB2 → TB3)
 
@@ -158,8 +158,8 @@ Legend: ✅ in place, with its evidence · 🟡 partial · ❌ gap (→ decision
 
 | # | Gap | Severity | Decision |
 |---|---|---|---|
-| G1 | Management ports: unauthenticated writes, all interfaces | **High**: anyone on the same network as a laptop or a task can rebuild projections or trigger a reconciliation run | P13-2, P13-3 |
-| G2 | Operator actions leave no trace | Medium | P13-4 |
+| G1 | Management ports: unauthenticated writes, all interfaces | **High** for reconciliation (anyone on the network could trigger a run). For reporting the measured state was different: 401 for everyone, so the ops endpoint was unusable (phase-13 §12.1) | P13-2 ✅ 13a; P13-3 not built (§12.3) |
+| G2 | Operator actions leave no trace | Medium | P13-4 ✅ 13a |
 | G3 | LOCAL-ONLY defaults usable outside a laptop; artifacts not scanned | Medium | P13-6 |
 | G4 | No safety net if a secret or an email reaches a log | Medium | P13-5 |
 | G5 | Merchant audit log editable by the app | Medium | P13-10 |

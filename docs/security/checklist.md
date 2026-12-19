@@ -18,13 +18,13 @@ Threats and gaps (G1–G8) are explained in `threat-model.md`; decisions (P13-x)
 | C6 | Services accept only the gateway's signed passport; spoofable headers stripped | ✅ | `PassportSecurityIT`, `EdgeGatewayIT` |
 | C7 | Tenant isolation: cross-merchant reads → 404 | ✅ | per-service ITs (payments, refunds, webhooks, list, summary) |
 | C8 | RBAC in the application layer (VIEWER can't write; API keys can't manage users/keys) | ✅ | Phase 2/10 ITs |
-| C9 | **Operator endpoints need an operator credential** (G1) | ⬜ 13a | P13-2 |
-| C10 | **Management ports bound to loopback locally** (G1) | ⬜ 13a | P13-3 |
+| C9 | Operator endpoints need an operator credential (G1) | ✅ | 13a: `OperatorSecurityIT`, `OperatorSecuritySamePortIT`, `OperatorAccessIT` (reconciliation, reporting); gitleaks rule `paystream-operator-token` |
+| C10 | Management ports bound to loopback locally (G1) | ⚪ | Not the default: the Compose Prometheus scrapes the host through `host.docker.internal` (phase-13 §12.3). Optional `MANAGEMENT_SERVER_ADDRESS=127.0.0.1`; C9 is the control. Revisit in Phase 16 (services in containers) |
 | **Audit** | | | |
 | C11 | Merchant security actions audited in the same transaction | ✅ | Phase 2; `AuthIT`, `ApiKeyIT` |
 | C12 | **Audit log append-only for the app user** (G5) | ⬜ 13c | P13-10 |
 | C13 | **Webhook endpoint changes audited** (G6) | ⬜ 13c | P13-10 |
-| C14 | **Operator actions recorded: who, what, outcome** (G2) | ⬜ 13a | P13-4 |
+| C14 | Operator actions recorded: who, what, outcome (G2) | ✅ | 13a: `OperatorSecurityIT` (`paystream.audit` events, refused calls at WARN, no token in output), `OperatorAuditTest`; metric in reporting `OperatorAccessIT` |
 | **Data protection** | | | |
 | C15 | No card numbers or CVVs anywhere (tokens only) | ✅ | blueprint §15.3; no PAN field exists in any schema or contract |
 | C16 | No personal data in events | ✅ | `NoPersonalDataTest` |
