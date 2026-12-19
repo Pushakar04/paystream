@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design **approved** (P12-1..12, §11; P12-5 revised with 12a, §2.7). **12a** in review (§12) |
+| **Status** | Design **approved** (P12-1..12, §11; P12-5 revised with 12a, §2.7). **12a** merged (§12). **12b** in review (§13) |
 | **Branch** | `phase/12-cqrs-reporting` (design) |
 | **Blueprint sections** | FR-7, FR-9, §2 consistency table ("reports/history: eventual, seconds"), §5 service table (reporting-service), §7 reporting_db, §8 topics, §9.3 replay & recovery, §13.4 read replicas, §14.3 "Reporting down", §19.2 row 12, ADR-006, D-1 |
 | **Exit criteria (blueprint §19.2)** | **A projection rebuild produces identical results; a lag metric is exposed.** |
@@ -357,6 +357,8 @@ CREATE TABLE merchant_stats_15m (
 
 ### 5.1 API (12b; through the gateway, passport auth, merchant from the passport)
 
+> **As built in 12b (§13.1):** paging uses `starting_after=<pay_ id>` + `has_more`, the convention of the API's other lists (webhook delivery log, audit log), instead of the opaque `cursor`/`next_cursor` below; so there is no `invalid_cursor` code (a `starting_after` the caller can't list is 400 `VALIDATION_FAILED`). Error codes are upper case (`VALIDATION_FAILED`), as everywhere in the API. Each payment also carries `object`, `livemode`, `capture_method`, `payment_method_type`, `amount_authorized`, `authorized_at`; the summary carries `livemode`.
+
 `GET /v1/payments?status=&currency=&created_gte=&created_lt=&limit=20&cursor=` (no `merchant_reference` filter: P12-5 withdrawn, §2.7)
 
 ```json
@@ -592,3 +594,80 @@ Mutation testing (each change made by hand, the suite run, the change reverted):
 - Full build `TZ=Asia/Kolkata ./mvnw -o -B clean verify` (the CI time-zone guard): **BUILD SUCCESS, 1,607 tests, 0 failures, 0 skipped** (9 min 49 s). Before 12a: 1,576.
 - reporting-service alone: 15 unit/property tests + 12 ITs.
 - Not done in 12a: an E2E on Compose (12c, with rebuild/verify), the read API (12b), load numbers (Phase 15).
+
+---
+
+## 13. Implementation notes (PR 12b: the read API)
+
+### 13.1 As built, and where it differs from the design
+
+| # | Design | As built | Why |
+|---|---|---|---|
+| 1 | P12-12: an opaque `cursor` / `next_cursor` (base64 of position + filter hash), 400 `invalid_cursor` | `starting_after=<pay_ id>` + `has_more`, response `{"object":"list","data":[…],"has_more":…}` | The API already pages this way (webhook delivery log, audit log); two paging styles in one API is a cost for every client. Keyset is unchanged: the server looks up the `starting_after` row's `created_at` and continues from `(created_at, payment_id)`. A payment the caller can't list (other merchant, other mode, unknown, a stub) is 400 `VALIDATION_FAILED`, the same answer as "never existed" |
+| 2 | Rely on the indexes | **`FORCE INDEX`**: `idx_prm_list` without a status filter, `idx_prm_status` with one | The `EXPLAIN` test caught MySQL 8.4 choosing `idx_prm_status` **plus a filesort** for the unfiltered list: both indexes match `(merchant_id, livemode)` equally, and only one has `created_at` next. Statistics change with data, so the query names the index; the test fails if the plan ever sorts (mutation N6) |
+| 3 | Not said | Stubs (only a ledger event so far, `created_at` NULL) are not listed | A row without `payment.created` has no amount, currency or creation time to sort by; it appears seconds later when that event is projected (§2.8) |
+| 4 | Not said | Mode: an API key reads its own mode (`livemode` may repeat it; otherwise 403 `MODE_MISMATCH`); a dashboard user picks with `livemode`, **test by default** | Same rule as reading one payment on payment-service, so the list never shows what the item endpoint would refuse. Anonymous and service passports: 403 |
+| 5 | "unknown zone → 400" | Also 400 for a zone whose UTC offset isn't a whole number of quarter hours at a day boundary in the range | Buckets are 15 UTC minutes; such a day would split a bucket and the numbers would be slightly wrong. Every zone in use today passes (Asia/Kathmandu +05:45 included); e.g. Africa/Monrovia before 1972 (−00:44:30) doesn't. Dates are limited to 1970-01-01..9998-12-31 |
+| 6 | `authorizations_failed` | = declined + failed (both are "no" for the customer); the success rate is rounded to 4 places | As §2.6; `null` when a day had no outcome |
+| 7 | Gateway: list → reporting | Route `reporting`: `GET /v1/payments` (exact path) and `GET /v1/reports/**`, declared before `payments`; own rate-limit bucket (20, 10/s, starting values) and own breaker | `GET /v1/payments/{id}`, `POST /v1/payments` and everything else stay on payment-service; `POST /v1/reports/...` is 404 |
+
+### 13.2 One list request
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant GW as api-gateway
+    participant R as reporting-service
+    participant DB as reporting_db
+    C->>GW: GET /v1/payments?status=CAPTURED&limit=20&starting_after=pay_X
+    GW->>GW: API key → passport (merchant, mode); route "reporting"; breaker, rate limit
+    GW->>R: same request + passport
+    R->>R: PaymentListController → PaymentHistory: access, mode, validate
+    R->>DB: SELECT created_at WHERE payment_id = X AND merchant AND mode (the cursor)
+    R->>DB: SELECT … FORCE INDEX (idx_prm_status) WHERE merchant, mode, status AND (created_at, payment_id) < (?, ?) ORDER BY created_at DESC, payment_id DESC LIMIT 21
+    DB-->>R: ≤ 21 rows, read in index order
+    R-->>C: 20 rows, has_more = (21 came back)
+```
+
+The summary: `SummaryReport` turns `from`/`to` in the zone into a UTC range `[start(from), start(to + 1))`, reads the 15-minute buckets of that range (primary key), and adds each bucket into the local day it starts in, per currency, listing every day.
+
+### 13.3 Tests
+
+| Test | What it proves |
+|---|---|
+| `LocalDaysTest` (4) | IST day = 18:30 UTC → 18:30 UTC; the 18:15 bucket belongs to the earlier day; DST days of 23 and 25 h; quarter-hour alignment (Kathmandu yes, +05:37 and pre-1972 Monrovia no) |
+| `SummaryReportTest` (4) | Buckets → days per currency, declined + failed, rate and its rounding (110/118 = 0.9322), `null` rate, net, every day listed; refusals before any query |
+| `PaymentListIT` (4) | **F12-f**: 250 payments (5 per second, so ties), pages of 20 while payments arrive both newer than all and in the middle: no duplicates, no gaps, newest first. **`EXPLAIN`** for 4 filter combinations: the right index, no filesort. Filters, the response fields, test/live separation, user default mode, other merchant's and stub cursors refused. Access and 10 kinds of bad input |
+| `SummaryIT` (2) | **F12-g**: 18:20 UTC counts on 1 Dec IST, 18:40 UTC on 2 Dec; the same data in UTC is one day; USD a separate series; empty day zeros with `null` rate; other merchant / live mode see nothing. Bad ranges and zones, 93 days allowed and 94 refused |
+| `ApiKeyGatewayIT` (+1) | List and reports reach reporting (told apart by the forwarded `Host`), one payment and `POST` reach payment-service, 401 without a key, `POST /v1/reports/…` 404 |
+| `GatewayFaultIT` (+1, **F12-h**) | Reporting down (Toxiproxy): list 5xx then 503 fast once its breaker opens, summary 503; `GET /v1/payments/{id}` and `POST /v1/payments` still 200, the payments breaker stays closed |
+
+Mutation testing:
+
+| # | Mutation | Caught by |
+|---|---|---|
+| N1 | keyset `<` → `<=` (the last row repeats) | `filtersNarrow…` |
+| N2 | no tie-break on `payment_id` | F12-f (gaps among equal `created_at`) |
+| N3 | fetch `limit` instead of `limit + 1` (`has_more` always false) | F12-f |
+| N4 | stubs listed | `filtersNarrow…` |
+| N5 | cursor lookup ignores merchant and mode | `filtersNarrow…` |
+| N6 | optimizer picks the index | `EXPLAIN` test |
+| N7 | rate 0 instead of `null` on an empty day | `SummaryReportTest` |
+| N8 | net ignores fees | `SummaryReportTest` |
+| N9 | failed = declined only | `SummaryReportTest` |
+| N10 | days in UTC instead of the zone | `SummaryReportTest` |
+| N11 | `to` exclusive | F12-g |
+| N12 | no quarter-hour check | `badRangesAndZonesAreRefused` |
+| N13 | 94 days allowed | `badRangesAndZonesAreRefused` |
+| N14 | API key mode taken from `livemode` | `whoMayList…` |
+| N15 | user defaults to live | `filtersNarrow…` |
+| N16 | no upper limit on `limit` | `whoMayList…` |
+| N17 | gateway sends `POST /v1/payments` to reporting | `ApiKeyGatewayIT` |
+
+### 13.4 Evidence and limits
+
+- Full build `TZ=Asia/Kolkata ./mvnw -o -B clean verify`: **BUILD SUCCESS, 1,623 tests, 0 failures, 0 skipped** (10 min 24 s). Before 12b: 1,607 (+8 unit, +6 reporting ITs, +2 gateway ITs).
+- The `currency` filter is checked row by row after the index (it isn't an index column). A merchant listing a rare currency over a long history reads more rows per page; if that matters, a `(merchant_id, livemode, currency, created_at, payment_id)` index is the fix, measured in Phase 15.
+- No load numbers: Phase 15 measures list and summary latency; nothing here claims a throughput.
+- Not done in 12b: rebuild/verify and the Compose E2E (12c).
+

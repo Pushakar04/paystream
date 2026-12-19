@@ -78,7 +78,7 @@ docker compose --project-directory deploy/docker-compose -f deploy/docker-compos
 | http://localhost:8082/actuator/health | payment-service health |
 | http://localhost:8184/actuator/health | ledger-service health (`make run-ledger`). Books captures from Kafka; `GET /v1/balances` goes through the gateway (start ledger-service before checking balances) |
 | http://localhost:8185/actuator/health | notification-service health (`make run-notification`). Webhook endpoints: `/v1/webhook-endpoints` through the gateway. The local profile allows `http://localhost` URLs for **test-mode** endpoints only. Since 10b it consumes `payment.events` (needs Kafka, `make up`) and POSTs signed webhooks: see [Receiving webhooks](#receiving-webhooks) |
-| http://localhost:8187/actuator/health | reporting-service health (`make run-reporting`, Phase 12). Builds the history and summary read models from `payment.events` and `ledger.events`; the read API arrives with 12b |
+| http://localhost:8187/actuator/health | reporting-service health (`make run-reporting`, Phase 12). Builds the history and summary read models from `payment.events` and `ledger.events`; through the gateway it serves `GET /v1/payments` (the list) and `GET /v1/reports/summary` (12b) |
 | http://localhost:3000 | Grafana (admin / `GRAFANA_ADMIN_PASSWORD` from `.env`) → *Paystream / Service Overview* |
 | http://localhost:9090 | Prometheus |
 | http://localhost:8089 | Kafka UI (start with `--profile tools`) |
