@@ -1,0 +1,20 @@
+# Profile "it" (integration tests). MySQL and Kafka are wired to Testcontainers by
+# @ServiceConnection; these values only satisfy the required placeholders. The consumer runs as in
+# production.
+DB_HOST: replaced-by-service-connection
+DB_APP_PASSWORD: unused
+KAFKA_BOOTSTRAP_SERVERS: replaced-by-service-connection:9092
+spring:
+  flyway:
+    user: test
+    password: test
+
+paystream:
+  shutdown:
+    drain-delay: 0s   # test contexts close at JVM exit; no load balancer to wait for
+  kafka:
+    provision-topics: true
+  reporting:
+    consumer:
+      retry-initial: 50ms
+      retry-max: 200ms
