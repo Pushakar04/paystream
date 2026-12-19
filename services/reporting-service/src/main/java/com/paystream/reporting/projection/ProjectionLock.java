@@ -73,6 +73,7 @@ public class ProjectionLock {
 
         private final Connection connection;
         private boolean claimed;
+        private boolean closed;
 
         Session(Connection connection) {
             this.connection = connection;
@@ -117,6 +118,10 @@ public class ProjectionLock {
          */
         @Override
         public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
             try {
                 if (!connection.getAutoCommit()) {
                     connection.rollback();
