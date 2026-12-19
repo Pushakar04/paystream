@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design **approved** (P12-1..12, §11; P12-5 revised with 12a, §2.7). **12a** merged (§12). **12b** in review (§13). **12c** in review (§14) |
+| **Status** | Design **approved** (P12-1..12, §11; P12-5 revised with 12a, §2.7). **12a** (§12), **12b** (§13), **12c** (§14) merged |
 | **Branch** | `phase/12-cqrs-reporting` (design) |
 | **Blueprint sections** | FR-7, FR-9, §2 consistency table ("reports/history: eventual, seconds"), §5 service table (reporting-service), §7 reporting_db, §8 topics, §9.3 replay & recovery, §13.4 read replicas, §14.3 "Reporting down", §19.2 row 12, ADR-006, D-1 |
 | **Exit criteria (blueprint §19.2)** | **A projection rebuild produces identical results; a lag metric is exposed.** |

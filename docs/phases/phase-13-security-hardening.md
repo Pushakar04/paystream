@@ -1,0 +1,410 @@
+# Phase 13: Security hardening (operator access, log masking, secrets, supply chain, threat model)
+
+| | |
+|---|---|
+| **Status** | Design **proposed** (P13-1..12, §11), awaiting approval |
+| **Branch** | `phase/13-security-hardening` (design) |
+| **Blueprint sections** | §15 Security architecture (15.1 trust boundaries, 15.2 controls), §2.4 failure scenarios, FR-12 (admin/ops), §19.2 row 13 |
+| **Exit criteria (blueprint §19.2)** | **Security checklist complete; no secrets in repo/images.** |
+| **Deliverables** | `docs/security/threat-model.md` (STRIDE), `docs/security/checklist.md` (the exit criterion), code for the gaps they found |
+| **Planned PRs** | **13a** operator access: authentication on the management ports, loopback binding locally, an audit line per operator action · **13b** log masking (a safety net) with canary tests, the local-profile guard, a secrets inventory, jars scanned for secrets in CI · **13c** dependency scan + SBOM, Actions pinned by SHA, append-only merchant audit log, webhook-change audit, gateway security headers and size limits; E2E `scripts/e2e/phase-13.sh`; learning doc |
+| **Headline challenges** | (1) **The management ports are open**: `POST /actuator/projections` and `/actuator/reconciliation` run for anyone who can reach the port, and the port listens on every interface (§2.2). (2) **"Masking" is not a control you can lean on**: the control is not logging secrets; masking only catches mistakes (§2.4). (3) **"No secrets in images" while no image exists yet** (§2.6). (4) **Request signing adds little on top of TLS** (§2.8) |
+
+---
+
+## 1. Business problem
+
+Phases 2–12 built security into each feature: hashed API keys, a gateway-signed passport, tenant checks, append-only ledgers, signed webhooks, an SSRF guard. Nobody has yet looked at the **whole** system from an attacker's side. Two questions are still open:
+
+1. **What can someone do who isn't supposed to?** That includes a stranger on the same network, a leaked log file, a vulnerable library, and a teammate who runs the wrong profile.
+2. **Can we show it?** "We hash keys" is a claim. A test that fails when it stops being true is evidence.
+
+- **Paystream example.** At 14:00 a developer runs reporting-service on a laptop in a café. At 14:05 someone on the café Wi-Fi sends `POST http://<laptop>:8187/actuator/projections {"action":"rebuild"}`. Today that works: no credential is asked for, and the port is open on every interface.
+- **In simple words.** We locked the front door (the gateway) carefully, and left the staff door (the management port) unlocked, trusting that only staff know where it is.
+- **The concept.** **Defence in depth** and **trust boundaries.** Every place where data or commands cross from a less trusted zone to a more trusted one needs its own check. "It's on the private network" is one layer, not the only one.
+- **Ohh, so this is that.** A threat model is the walk around the building that finds the staff door.
+
+### 1.1 What Phase 13 delivers
+
+- A **STRIDE threat model** of the system as built (`docs/security/threat-model.md`): assets, trust boundaries, threats per element. Each threat is mapped to the control that answers it and the test that proves it, or to a gap.
+- A **security checklist** (`docs/security/checklist.md`): every control either done with evidence, moved to a named phase, or an accepted risk. This is the exit criterion.
+- Code for the gaps (G1–G8 in the threat model §4), in three PRs.
+
+Out of scope (and where it goes):
+- TLS, encryption at rest, Kafka authentication and ACLs, WAF: **Phase 17**. They are properties of the AWS deployment, not of the code.
+- Container hardening and image scanning: **Phase 16**, because no images exist yet.
+- An admin API (`/admin/v1/...`: DLT replay, outbox stats, saga resolution, FR-12). §2.9 explains why the operator credential built here is the prerequisite, not the feature.
+- PCI DSS: out of scope by design (blueprint §15.3: tokens only).
+
+---
+
+## 2. System design
+
+### 2.1 How the review was done (the threat model in one page)
+
+1. **Assets** (A1–A9): money movements, the ledger, credentials, signing keys, other merchants' data, personal data, operator actions, environment secrets, the supply chain.
+2. **Trust boundaries** (TB0–TB4): internet → gateway → services → data, plus outbound (webhooks, acquirer) and the operator's way in.
+3. **STRIDE per element that crosses a boundary.** For each element, check Spoofing, Tampering, Repudiation, Information disclosure, Denial of service and Elevation of privilege.
+4. **For each threat:** a control plus a test that proves it (✅), or a gap (❌), a later phase (➡), or an accepted risk (⚪).
+
+Result: of 34 threat rows, **16 are covered by tested controls**, **5 partly**, **8 have no control**, and **5 are moved to a later phase or accepted**. The partial and missing ones are grouped into **8 gaps (G1–G8)**. Details are in the threat model; the decisions below address the gaps.
+
+- **Paystream example.** Take the passport (TB1 → TB2):
+  - **S**poofing: could someone forge one? It is signed with ES256 and lives 60 s, and `PassportSecurityIT` proves a forged one is refused.
+  - **E**levation: could an API key reach a dashboard-only action? `requireUser` refuses it, with an IT.
+  - Both are covered.
+  Now the management port: **S** and **E** have no control at all. That is G1.
+- **In simple words.** STRIDE is a checklist of six ways to misbehave, asked of every door.
+- **The concept.** STRIDE (Microsoft, 1999) maps each letter to the property it breaks: authenticity, integrity, non-repudiation, confidentiality, availability, authorization.
+- **Ohh, so this is that.** The six questions an interviewer asks about any endpoint: who are you, can you change it, can you deny it, can you see too much, can you knock it over, can you do more than allowed.
+
+### 2.2 Challenge: the management ports are an open door (G1, P13-2, P13-3)
+
+What is there today:
+
+| Service | Management port | Operator endpoints | Who can call them |
+|---|---|---|---|
+| reconciliation-service | 8186 | `GET`/`POST /actuator/reconciliation` (rescan, run) | **anyone who can reach the port** |
+| reporting-service | 8187 | `GET`/`POST /actuator/projections` (verify, rebuild) | **anyone who can reach the port** |
+| gateway, authorization, ledger, notification | 8180, 8183–8185 | health, info, prometheus (read-only) | anyone; read-only, no merchant data in labels |
+| merchant, payment | none (actuator on the main port) | health, info, prometheus only | passport chain; those three are open GETs |
+
+Why the passport check doesn't cover these: with `management.server.port` set, Spring Boot serves actuator from a **separate child web context**, and the service's `SecurityFilterChain` isn't applied to it. Evidence: `scripts/e2e/phase-12.sh` calls `POST :8187/actuator/projections` with plain `curl`, no credential, and it succeeds. Phases 9 and 12 recorded "operator authentication: Phase 13" (P9-12, phase-12 §14.2). This is that work.
+
+**Proposal (P13-2): named operator tokens, checked on the management port.**
+
+- **Token format.** `pso_<operator>_<43 base64url>`, for example `pso_alice_…`. The 256-bit random secret makes hashing with plain SHA-256 enough. The same reasoning as API keys applies (blueprint §15.2): a slow hash protects guessable passwords, and a 256-bit token isn't guessable.
+- **Configuration per service.** `paystream.ops.operators` holds `name → SHA-256(token)`, from a secret (env var locally; Secrets Manager in Phase 17). Removing a name revokes that operator at the next restart.
+- **Enforcement.** A security filter registered **in the management context**:
+  - `GET` health, info and prometheus stay open (scrapers and probes don't carry credentials);
+  - every operator endpoint requires `Authorization: Bearer pso_…`;
+  - anything else on the port is refused;
+  - 401 without a valid token, with the same Problem+JSON as everywhere.
+  - The comparison is constant-time, over the hash.
+- **Who has which rights.** Every named operator may call every operator endpoint of the services that list them. There are no roles yet, because there are two endpoints and both are operational repairs.
+- **Local credential.** A LOCAL-ONLY operator token for laptops (in `application-local.yml`, and printed in the README like the local `.env` values). The E2E scripts for Phases 9 and 12 send it.
+
+Why not something else:
+
+| Option | Why not (now) |
+|---|---|
+| Keep "private network only" | One misconfigured security group, or one laptop on public Wi-Fi, and the door is open. That is the gap itself |
+| One shared password (HTTP Basic) | No identity: the audit line (P13-4) could only say "someone with the password". Rotation means telling everyone |
+| An operator passport through the gateway (a `PLATFORM_ADMIN` user who logs in) | Needs an operator identity model: users outside any merchant, MFA, a login flow, routing management traffic through the public edge. That is the admin API's job (§2.9), and the wrong order: management traffic shouldn't cross the public edge at all |
+| mTLS from a bastion | The right production answer, and it fits Phase 17 (certificates, a private CA). The tokens stay useful behind it as the "who" |
+
+**Proposal (P13-3): bind management ports to loopback on laptops.** Set `management.server.address: 127.0.0.1` in every `application-local.yml`. Containers (Phase 16) keep `0.0.0.0` so Prometheus can scrape them, behind a security group that admits only the monitoring and bastion hosts (Phase 17). P13-2 still applies in both places; binding is the second layer, not the first.
+
+- **Ohh, so this is that.** The staff door gets a lock (P13-2). On a laptop it also moves to the inside of the building (P13-3).
+
+### 2.3 Operator actions leave a trace (G2, P13-4)
+
+Each operator call writes one structured log event on a dedicated logger, `paystream.audit`:
+- `audit.operator`, `audit.action` (for example `projections.rebuild`), `audit.outcome` (`ok` / `refused` / `failed`);
+- the request id and the client address;
+- never the token.
+
+A counter `paystream.ops.actions{action,outcome}` records the same. Refused calls (401) are logged too, because a burst of 401s on a management port is itself a signal.
+
+Why a log event and not a table: the two operator endpoints live in services whose databases are projections (reporting) or a work queue (reconciliation). An audit table in each would be a third and fourth audit table with no reader. In AWS (Phase 17) the log group gets a retention lock, which makes it write-once. **Limitation, documented:** locally, a log file can be edited. The merchant audit log (P13-10) stays a database table, because merchants read it through the API.
+
+### 2.4 Challenge: masking is a safety net, not the control (G4, P13-5)
+
+The control is **not logging secrets in the first place**. The review for this phase checked every `log.*` call in `services/` and `libs/`: none takes a key, token, password, secret or email. Masking exists for what a code review can't see:
+- a library's exception message that quotes a header or a request line;
+- a `toString()` that includes a field someone adds next year;
+- a SQL error that echoes a value.
+
+**Proposal.** One redaction function applied to every string value of every log event, including the message, the stack trace and MDC values. It hooks into Spring Boot's structured JSON logging, which the services already use: a `StructuredLoggingJsonMembersCustomizer` with a value processor. Rules, each written to keep enough to debug and remove the secret:
+
+| What | Pattern (sketch) | Logged as |
+|---|---|---|
+| API key | `ps_(test\|live)_<12>_<49>` (the gitleaks rule) | `ps_test_01HX…_***` (prefix kept: it is public, and it's what support asks for) |
+| Operator token | `pso_<name>_<43>` | `pso_alice_***` |
+| Refresh token | `rt_<43>` | `rt_***` |
+| Webhook secret | `whsec_…` | `whsec_***` |
+| JWT (passport, access token) | `eyJ….eyJ….…` | `eyJ***` |
+| `Authorization:`/`Bearer` values | header-shaped text | `Bearer ***` |
+| Email | `local@domain` | `a***@example.com` (first character and domain kept) |
+| A 13–19 digit run that passes Luhn | defence only: no card number should exist | `****1111` |
+
+**Not masked:** public ids (`pay_…`, `mer_…`, `evt_…`), request ids, amounts. A redactor that removes too much makes incidents undebuggable, and that pushes people to turn it off. Tests assert those survive (F13-f).
+
+**Proof (F13-e, the canary test).** ITs run real flows with known values: register, log in, create and rotate an API key, refresh, register and rotate a webhook endpoint, and an error path that throws with the secret in its message. They capture the logs and assert that **none of the values appears**, not even once. The test fails if anyone ever logs one, masked or not, outside a rule.
+
+- **Paystream example.** A future change logs `"refresh failed for " + request`, and the request record's `toString()` includes `rt_9fK…`. Without masking, every refresh token in that log file is usable by whoever reads the log. With it, the line says `rt_***`, and the canary test still fails, so the bug is found before merge.
+- **Ohh, so this is that.** A seatbelt (masking) plus a crash test (canary). Neither replaces careful driving (not logging secrets).
+
+### 2.5 Secrets: where they live, and keeping laptop values on laptops (G3, P13-6)
+
+**Inventory (written in 13b as `docs/security/secrets.md`).** Every secret gets a row:
+- what it is;
+- which service reads it;
+- the env var;
+- the local source (`.env` / `application-local.yml`, LOCAL-ONLY);
+- the Phase 17 source (Secrets Manager or SSM);
+- how it rotates (for example, the API-key pepper has versions; the webhook AES key has a key id; passport keys rotate through the JWKS).
+
+A secret without a row is a bug.
+
+**The gap: `application-local.yml` is inside every jar.** It holds the LOCAL-ONLY defaults: DB passwords, the pepper, the webhook AES key, and from 13a the local operator token. `SPRING_PROFILES_ACTIVE=local` on a real host would quietly use them.
+
+**Proposal: the `local` profile refuses anything that isn't a laptop.** At startup, with `local` active, a guard checks every configured infrastructure address: the JDBC URL host, Redis, Kafka bootstrap servers, and the passport JWKS URI. If any host is not loopback (`localhost`, `127.0.0.1`, `::1`), startup fails with a message naming the property.
+
+- **Paystream example.** Someone copies a laptop run configuration to a staging VM and points `DB_HOST` at RDS. The service refuses to start: "profile local is for this machine only: spring.datasource.url points to db.internal". The LOCAL-ONLY password never reaches a real database.
+- Alternatives:
+  - **Keep local defaults out of the jar.** This breaks `make run-*` (`java -jar`), and Phase 16 images would need a separate config anyway.
+  - **Fingerprint the known local values.** Brittle: every new local secret must be remembered.
+
+**Jars scanned in CI.** After `verify`, unpack every service jar and run gitleaks over the contents with the repository's rules. The allowlist stays narrow: `application-local.yml` only. This answers "no secrets in build artifacts" now; Phase 16 runs the same scan on images.
+
+### 2.6 Challenge: the exit criterion says "images" (P13-12)
+
+"No secrets in repo/images." There are no images until Phase 16. Saying the criterion is met because nothing exists to check would be a hollow claim. Proposal:
+- **repo:** gitleaks on full history (exists);
+- **build artifacts:** jars, as above (13b);
+- **images:** the same scan becomes part of the Phase 16 image build, marked ➡ in the checklist (C27/C32).
+
+That is a blueprint correction, recorded in §11.1 when approved.
+
+### 2.7 Supply chain (G8, P13-9)
+
+| Need | Proposal | Alternatives |
+|---|---|---|
+| Know what we ship | **CycloneDX SBOM** per service (Maven plugin), uploaded as a CI artifact | none (Maven's dependency tree isn't a standard format) |
+| Known vulnerabilities | **OSV-Scanner** over the SBOMs, on every PR and weekly on `main`. Fail on any finding unless it is listed in `osv-scanner.toml` with a reason and an expiry date | OWASP dependency-check (needs an NVD API key; CPE matching is known for false positives; minutes per run); Snyk (an external account); Trivy (good, and it scans images too: a candidate for Phase 16) |
+| Trusted CI actions | Pin every `uses:` to a **commit SHA** with the version in a comment; Dependabot already watches `github-actions` and updates both | major tags (`@v4`): a moved tag runs new code with `contents: read` and our build |
+
+OSV.dev aggregates GitHub advisories, among others, and matches by package and version (no CPE guessing), so a finding names the exact artifact. **Limitation:** a scan finds only *known* vulnerabilities. The weekly run on `main` is there because the list changes while the code doesn't.
+
+### 2.8 Challenge: request signing (blueprint "optional, high-value merchants") (P13-7)
+
+The blueprint proposes `Paystream-Request-Signature: t=…,v1=HMAC(signing_secret, t.method.path.body)` with a nonce cache in Redis.
+
+What it protects against, given what already exists:
+
+| Threat | Already handled by |
+|---|---|
+| Tampering in transit | TLS (ALB, Phase 17) |
+| Replay of a captured request | TLS (an attacker can't capture it); the `Idempotency-Key` makes a replayed `POST` return the original result, not a second payment |
+| A stolen API key | Signing helps only if the signing secret is stored **separately** from the key. Merchants keep both in the same secret store, so whoever steals one has both |
+| A TLS-terminating proxy at the merchant that changes the body | Real, but rare, and it is the merchant's own network |
+
+The cost:
+- a second secret per merchant (creation, rotation, an API for it);
+- a Redis nonce lookup on every signed request, and a decision for when Redis is down;
+- a clock-skew window;
+- documentation and SDK work;
+- support load from "invalid signature" because of body re-serialization.
+
+**Proposal: don't build it in Phase 13.** Record it as an accepted risk (checklist C25, ⚪). The webhook signature (the other direction, where it matters because merchants can't authenticate us otherwise) exists. If you want it built anyway, it fits in 13c as an opt-in per merchant.
+
+### 2.9 What Phase 13 deliberately doesn't build
+
+| Item | Why not now | Where |
+|---|---|---|
+| Admin API (FR-12: DLT replay, outbox stats, saga resolution) | Each is a feature with its own design (what a safe DLT replay is, rate limits, dry runs). P13-2 gives them the operator credential they need. The runbooks stay until then | Backlog (proposed: Phase 14 picks the ones its failure tests need) |
+| Access-token denylist after logout (P13-8) | ≤ 15 min window; refresh family already revoked; a Redis lookup on every dashboard request, and a fail-open/closed decision. There is no dashboard yet | ⚪, revisit with a dashboard |
+| TLS, Kafka ACLs, encryption at rest, WAF | Deployment properties | Phase 17 |
+| Image hardening and scanning | No images yet | Phase 16 |
+| Per-merchant settings / suspension (backlog) | Business feature, not hardening | Backlog |
+
+### 2.10 Smaller items (G5, G6, G7: P13-10, P13-11)
+
+- **Merchant audit log append-only (G5).** MySQL privileges only add up, so a single table can't be revoked out of a schema-wide grant. The ledger's pattern is used instead (`02-ledger-grants.sql`, ADR-0014):
+  - `merchant_app` keeps `SELECT, INSERT` on `merchant_db.*`;
+  - it gets `UPDATE, DELETE` back table by table, on the tables that really change (merchants, users, API keys, refresh tokens, outbox, relay lease);
+  - `audit_events` is not on that list.
+
+  A grants IT proves the result. The V5 migration comment said this would come "with Phase 13". **Consequence:** a new mutable merchant table needs a grant line, and the ITs fail loudly if it's missing. Existing volumes: `make db-grants`.
+- **Webhook endpoint changes audited (G6, Phase 10 P10-12).** notification-service gets its own `audit_events` table:
+  - written in the same transaction as the change;
+  - covers create, update, delete, secret rotation and redelivery;
+  - records the actor from the passport;
+  - append-only grants.
+  Not exposed through the API in Phase 13 (merchants' `GET /v1/audit-events` is merchant-service's). Merging the two views is a reporting question for later.
+- **Gateway headers and limits (G7).**
+  - Headers on every `/v1` response, success and error alike:
+    - `Cache-Control: no-store` (responses carry merchant data and, once, a new API key);
+    - `X-Content-Type-Options: nosniff`;
+    - `Referrer-Policy: no-referrer`.
+  - Request headers ≤ 16 KB (431) and bodies ≤ 1 MB (413). The largest legitimate body today is well under 10 KB.
+  - HSTS belongs where TLS terminates (the ALB, Phase 17).
+
+---
+
+## 3. Technology choices
+
+| Need | Choice | Why |
+|---|---|---|
+| Operator auth on the management context | Spring Security filter chain registered in the management child context (servlet services), checked by an IT on the real port | Same framework as the passport chain; no new dependency. **Risk:** wiring a chain into the child context is the part to prove first in 13a (a spike test before the feature) |
+| Log masking | Spring Boot `StructuredLoggingJsonMembersCustomizer` + `JsonWriter.ValueProcessor` (present in Boot 4.2, checked); the redaction function itself in `paystream-common` (no new dependency) | Hooks into the JSON logging every service already uses; one place for all services, gateway included |
+| SBOM | `cyclonedx-maven-plugin` | Standard format, read by OSV-Scanner, Trivy, Dependency-Track |
+| Vulnerability scan | `google/osv-scanner-action` (CI) | No account or API key; precise package/version matching |
+| Artifact secret scan | gitleaks (already in CI) over unpacked jars | Same rules as the repository scan |
+
+No new runtime dependency is added to any service.
+
+---
+
+## 4. Database design
+
+| Change | Where | Migration / script |
+|---|---|---|
+| `audit_events` append-only for the app user | merchant_db | new `deploy/docker-compose/mysql/init/05-merchant-grants.sql`, added to `make db-grants`; no Flyway change |
+| `audit_events` (new) | notification_db | Flyway `V5__audit_events.sql` (V1–V4 exist): `id BINARY(16)`, `merchant_id`, `actor_type`, `actor_id`, `action`, `target_id`, `details JSON`, `created_at`, `request_id`, `client_ip`; index `(merchant_id, created_at)`; append-only grants |
+
+No change to applied migrations.
+
+---
+
+## 5. Contracts
+
+### 5.1 Management port (13a)
+
+```
+GET  :81xx/actuator/health|info|prometheus      → open (unchanged)
+GET  :8186/actuator/reconciliation              → Authorization: Bearer pso_<operator>_<secret>
+POST :8186/actuator/reconciliation
+GET  :8187/actuator/projections
+POST :8187/actuator/projections {"action":…}
+  no / malformed / unknown / wrong token        → 401 application/problem+json, code UNAUTHENTICATED
+  anything else on the port                     → 401 (no token) or 403 (token, not an operator endpoint)
+```
+
+### 5.2 Configuration
+
+```yaml
+paystream:
+  ops:
+    operators: ${PAYSTREAM_OPERATORS}   # "alice:<sha256 hex>,bob:<sha256 hex>"; empty = no operator access
+management:
+  server:
+    address: ${MANAGEMENT_ADDRESS:0.0.0.0}   # application-local.yml: 127.0.0.1
+```
+
+A script `scripts/ops/new-operator-token.sh <name>` prints a new token, and the line to add to the secret, once.
+
+### 5.3 Log event (13a)
+
+```json
+{"logger_name":"paystream.audit","message":"operator action","audit.operator":"alice","audit.action":"projections.rebuild","audit.outcome":"ok","request_id":"req_…","client_ip":"10.0.3.7"}
+```
+
+### 5.4 Gateway responses (13c)
+
+Added headers, as §2.10; new errors `413 PAYLOAD_TOO_LARGE` and `431 REQUEST_HEADERS_TOO_LARGE` in the existing Problem+JSON shape (codes added to the error catalogue).
+
+---
+
+## 6. Flows
+
+### 6.1 An operator rebuilds a projection (13a)
+
+```mermaid
+sequenceDiagram
+    participant O as Operator (bastion / laptop)
+    participant M as reporting-service :8187 (management context)
+    participant F as OperatorAuthFilter
+    participant E as ProjectionsEndpoint
+    O->>M: POST /actuator/projections {"action":"rebuild"} + Bearer pso_alice_…
+    M->>F: SHA-256(token), constant-time compare with configured hashes
+    alt no match
+        F-->>O: 401 problem+json
+        F->>F: audit line (operator unknown, outcome refused) + counter
+    else alice
+        F->>E: proceed as operator "alice"
+        E-->>O: 200 {status: swapped, …}
+        E->>E: audit line (alice, projections.rebuild, ok)
+    end
+```
+
+### 6.2 A secret reaches a log line (13b)
+
+App or library → `log.warn("… rt_9fK…")` → JSON encoder → value processor → `rt_***` on stdout. In tests, the canary assertion scans the captured output for the raw value and fails the build if it is there anywhere.
+
+---
+
+## 7. Code structure
+
+```
+libs/paystream-common/        …/log/SecretRedactor (pure), RedactingJsonMembersCustomizer   (13b)
+libs/paystream-web-starter/   …/ops/OperatorAuthentication (management-context filter chain), OperatorTokens, OpsAudit   (13a)
+services/*/application*.yml   paystream.ops.operators, management.server.address, logging.structured.json.customizer
+services/api-gateway/         …/edge/SecurityHeaders, size limits   (13c)
+services/notification-service …/audit/AuditLog, V?__audit_events.sql   (13c)
+deploy/docker-compose/mysql/init/  merchant audit append-only grants   (13c)
+scripts/ops/new-operator-token.sh  (13a);  scripts/e2e/phase-13.sh (13c)
+.github/workflows/ci.yml      jar scan (13b); SBOM + OSV + pinned actions (13c)
+docs/security/                threat-model.md, checklist.md (now); secrets.md (13b)
+```
+
+The servlet services with operator endpoints (reconciliation, reporting) use the web starter, so the filter lives there. The gateway is reactive and has no operator endpoints, so it doesn't need it.
+
+---
+
+## 8. Test plan
+
+| # | Scenario | Expected | PR |
+|---|---|---|---|
+| F13-a | Operator endpoint without a token, with a malformed one, with a wrong one | 401 problem+json; endpoint not run (projection tables untouched) | 13a |
+| F13-b | Valid token for `alice` | 200; one `paystream.audit` event naming alice and the action; the token absent from all logs | 13a |
+| F13-c | Operator removed from config (restart) | Their token → 401 | 13a |
+| F13-d | health, info, prometheus without a token | 200 (scrapers and probes unchanged) | 13a |
+| F13-e | **Canary**: register, login, refresh, key create/rotate, webhook endpoint create/rotate, an exception carrying a secret | None of the known secret values (key, password, refresh token, access token, webhook secret, email) appears in captured logs | 13b |
+| F13-f | Redactor unit + property tests | Every rule masks its secret; public ids, request ids, amounts unchanged; idempotent (masking twice = once) | 13b |
+| F13-g | `local` profile with a non-loopback DB / Redis / Kafka / JWKS host | Startup fails, naming the property; loopback starts | 13b |
+| F13-h | CI jar scan, with a planted secret in a test jar | Scan fails on the plant, passes on the real jars | 13b |
+| F13-i | merchant app user `UPDATE`/`DELETE` on `audit_events` | Denied (grants IT) | 13c |
+| F13-j | Webhook endpoint created / rotated / deleted; a change that rolls back | One audit row per change, actor from the passport; no row after rollback | 13c |
+| F13-k | Gateway: success and error responses | Security headers present on both; 413 for a 2 MB body; 431 for a 32 KB header | 13c |
+| F13-l | OSV-Scanner on the SBOMs | CI job green; a planted vulnerable dependency on a throwaway branch turns it red (recorded once as evidence) | 13c |
+
+E2E `scripts/e2e/phase-13.sh` (13c, Compose):
+- the management port refuses without a token and works with the local operator token;
+- one masked line is produced on purpose and checked;
+- the gateway headers and the 413;
+- the local-profile guard refuses a non-loopback DB host.
+
+The Phase 9 and 12 E2E scripts are updated in 13a to send the local operator token.
+
+Mutation testing on the token check (compare, hash, open-path list), the redactor's rules and the loopback guard, as in earlier phases.
+
+---
+
+## 9. Failure scenarios and limits
+
+| # | Scenario | Behaviour |
+|---|---|---|
+| F13-a..d | Operator access | §8 |
+| — | `PAYSTREAM_OPERATORS` empty or missing | Service starts; every operator endpoint answers 401. Fail-closed, logged once at startup |
+| — | Operator token leaks | Remove the name from the secret, restart (seconds with a rolling deploy). Tokens have no expiry: rotation is by replacement. **Limit**, documented |
+| — | A new secret format is added and nobody adds a rule | The canary test (F13-e) catches it only if a test flow uses it. The secrets inventory review is the process control |
+| — | Redactor over-matches (masks a payment id) | F13-f asserts public ids survive; a rule change that breaks that fails the build |
+| — | OSV finds a vulnerability with no fixed version | Listed in `osv-scanner.toml` with reason and expiry; the expiry forces a second look |
+| **Limits** | Audit of operator actions is a log event (editable locally; write-once in AWS); no per-endpoint operator roles; request signing not offered; access tokens live ≤ 15 min after logout; Kafka unauthenticated locally | documented in the checklist |
+
+---
+
+## 10. Learning topics (→ `docs/learning/phase-13-concepts.md`, with 13c)
+
+STRIDE and trust boundaries · defence in depth · why API keys and tokens use a fast hash but passwords a slow one · constant-time comparison · masking vs not logging (and the canary test) · secrets lifecycle (inventory, rotation, scope) · fail-closed defaults · SBOM and known-vulnerability scanning (and what they can't find) · append-only audit · why request signing adds little on top of TLS.
+
+---
+
+## 11. Decisions (for approval)
+
+| # | Decision | Alternatives considered |
+|---|---|---|
+| P13-1 | **Scope**: threat model + checklist + the gaps G1–G8 in three PRs; admin API, TLS/Kafka ACLs, images out (§1.1, §2.9) | build the FR-12 admin API now; do everything in the blueprint row, including request signing |
+| P13-2 | **Named operator tokens `pso_<name>_<secret>`, SHA-256 at rest, checked by a filter in the management context**; health/info/prometheus stay open (§2.2) | network only; HTTP Basic with one password; operator passport via the gateway; mTLS (Phase 17) |
+| P13-3 | **Management ports on loopback in `application-local.yml`**; `0.0.0.0` + security group in containers (§2.2) | loopback everywhere (breaks Prometheus in containers) |
+| P13-4 | **Operator actions → `paystream.audit` log event + counter**, refused calls included (§2.3) | an audit table per service |
+| P13-5 | **Log redaction on every string of every JSON log event + canary ITs**; public ids never masked (§2.4) | no masking (rely on review); Logback regex replace on the message only (misses stack traces and MDC) |
+| P13-6 | **Secrets inventory; `local` profile refuses non-loopback infrastructure; jars scanned for secrets in CI** (§2.5) | local config outside the jar; fingerprinting known local values |
+| P13-7 | **Request signing not built**; accepted risk with reasons (§2.8) | opt-in signing per merchant in 13c |
+| P13-8 | **No access-token denylist**; accepted risk (≤ 15 min) until a dashboard exists (§2.9) | Redis `jti` denylist at the gateway |
+| P13-9 | **CycloneDX SBOM + OSV-Scanner (PR + weekly), expiring ignores; Actions pinned by SHA** (§2.7) | OWASP dependency-check; Snyk; Trivy (kept for images, Phase 16) |
+| P13-10 | **Merchant `audit_events` append-only; notification-service audits endpoint changes in its own table** (§2.10) | send notification's audit to merchant-service as events; no webhook audit |
+| P13-11 | **Gateway: `no-store`, `nosniff`, `no-referrer`; 16 KB headers, 1 MB bodies**; HSTS at the ALB (§2.10) | headers per service; no limits |
+| P13-12 | **Exit criterion read as repo + build artifacts now, images in Phase 16** (§2.6, blueprint correction) | wait for images; declare it met with nothing to check |
