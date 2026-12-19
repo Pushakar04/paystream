@@ -43,6 +43,13 @@ public abstract class AbstractGatewayIT {
         registry.add("paystream.gateway.payment-service-url", STUB::url);
         registry.add("paystream.gateway.ledger-service-url", STUB::url);
         registry.add("paystream.gateway.notification-service-url", STUB::url);
+        // Same stub under another host name, so a test can tell which backend a route reached.
+        registry.add("paystream.gateway.reporting-service-url", AbstractGatewayIT::reportingUrl);
+    }
+
+    /** The stub as "reporting-service": requests reaching it carry {@code Host: localhost:…}. */
+    protected static String reportingUrl() {
+        return STUB.url().replace("127.0.0.1", "localhost");
     }
 
     protected final HttpClient http = HttpClient.newHttpClient();

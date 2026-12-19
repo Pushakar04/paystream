@@ -56,6 +56,7 @@ class GatewayFaultIT {
     private static final FaultProxy CACHE;
     private static final FaultProxy MERCHANTS;
     private static final FaultProxy PAYMENTS;
+    private static final FaultProxy REPORTING;
 
     static {
         REDIS.start();
@@ -63,6 +64,7 @@ class GatewayFaultIT {
         CACHE = FaultProxy.toHostPort("gateway-redis", REDIS.getMappedPort(6379));
         MERCHANTS = FaultProxy.toHostPort("gateway-merchant", stubPort);
         PAYMENTS = FaultProxy.toHostPort("gateway-payment", stubPort);
+        REPORTING = FaultProxy.toHostPort("gateway-reporting", stubPort);
     }
 
     @DynamicPropertySource
@@ -73,6 +75,7 @@ class GatewayFaultIT {
         r.add("paystream.gateway.payment-service-url", PAYMENTS::httpUrl);
         r.add("paystream.gateway.ledger-service-url", STUB::url);
         r.add("paystream.gateway.notification-service-url", STUB::url);
+        r.add("paystream.gateway.reporting-service-url", REPORTING::httpUrl);
     }
 
     private final HttpClient http = HttpClient.newHttpClient();
@@ -92,6 +95,7 @@ class GatewayFaultIT {
         CACHE.heal();
         MERCHANTS.heal();
         PAYMENTS.heal();
+        REPORTING.heal();
     }
 
     /**
@@ -132,6 +136,36 @@ class GatewayFaultIT {
     }
 
     /** F11-i: Redis down. Rate limiting goes on in memory: the 11th login of a 10-burst is 429. */
+    /**
+     * F12-h: reporting-service down. The list and reports fail fast with 503 once the reporting
+     * breaker opens; one payment and creating payments still work, because they never touch it.
+     */
+    @Test
+    void reportingDownFailsOnlyTheListAndReports() throws Exception {
+        String key = newKey();
+        assertThat(send("GET", "/v1/payments", key).status()).isEqualTo(200);
+
+        REPORTING.down();
+        try {
+            for (int i = 0; i < 5; i++) {
+                assertThat(send("GET", "/v1/payments", key).status()).isBetween(500, 504);
+            }
+            assertThat(breakers.breaker("reporting").getState())
+                    .isEqualTo(CircuitBreaker.State.OPEN);
+            Response list = send("GET", "/v1/payments", key);
+            assertThat(list.status()).isEqualTo(503);
+            assertThat(list.code()).isEqualTo("SERVICE_UNAVAILABLE");
+            assertThat(send("GET", "/v1/reports/summary", key).status()).isEqualTo(503);
+
+            assertThat(send("GET", "/v1/payments/pay_x", key).status()).isEqualTo(200);
+            assertThat(send("POST", "/v1/payments", key).status()).isEqualTo(200);
+            assertThat(breakers.breaker("payments").getState())
+                    .isEqualTo(CircuitBreaker.State.CLOSED);
+        } finally {
+            REPORTING.heal();
+        }
+    }
+
     @Test
     void redisDownStillLimits() {
         double fallbacks = fallbacks();

@@ -13,6 +13,7 @@ public record GatewayProperties(
         URI paymentServiceUrl,
         URI ledgerServiceUrl,
         URI notificationServiceUrl,
+        URI reportingServiceUrl,
         Passport passport,
         UserToken userToken,
         ApiKeyCache apiKeyCache,

@@ -214,6 +214,7 @@ class RevocationConsumerIT extends AbstractGatewayIT {
                         "--paystream.gateway.payment-service-url=" + STUB.url(),
                         "--paystream.gateway.ledger-service-url=" + STUB.url(),
                         "--paystream.gateway.notification-service-url=" + STUB.url(),
+                        "--paystream.gateway.reporting-service-url=" + STUB.url(),
                         "--paystream.gateway.revocation.enabled=true",
                         "--paystream.gateway.api-key-cache.local-ttl=60s");
     }
