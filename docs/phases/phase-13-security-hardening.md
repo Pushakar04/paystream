@@ -608,3 +608,84 @@ Mutations: 18 applied, **18 caught**; one (R6) only after a test was added.
 - Webhook-secrets key rotation (finding, Phase 17).
 - Third-party libraries inside the jars aren't scanned for secrets; 13c's dependency scan (OSV) covers their known vulnerabilities, not secrets.
 - 13c: SBOM + OSV, Actions pinned by SHA, append-only merchant audit, webhook-change audit, gateway headers and limits, E2E `phase-13.sh`, learning doc.
+
+---
+
+## 14. Implementation notes (PR 13c: supply chain, audit, gateway edge)
+
+### 14.1 What was built
+
+| Item | Where | Gap |
+|---|---|---|
+| Merchant `audit_events` append-only: `merchant_app` gets SELECT, INSERT schema-wide, UPDATE/DELETE table by table on the six tables that change | `deploy/docker-compose/mysql/init/05-merchant-grants.sql`, `make db-grants` | G5 |
+| notification-service `audit_events` (V5): one row per endpoint create, update, delete, secret rotation and redelivery; `Propagation.MANDATORY`; actor, client IP from the passport; request id | `notification/audit/AuditLog`, `EndpointService`, `DeliveryLogService` | G6 |
+| notification grants: UPDATE also table by table now (endpoints, deliveries); `audit_events`, `webhook_events`, `webhook_delivery_attempts` append-only | `03-notification-grants.sql` | G6 |
+| Gateway: `no-store`, `nosniff`, `no-referrer` on every response; 413 over 1 MB (Content-Length or counted while streaming); 431 over 16 KB of headers; Netty's own limit at 64 KB | `gateway/edge/EdgeLimitsWebFilter`, `server.max-http-request-header-size` | G7 |
+| New error code `REQUEST_HEADERS_TOO_LARGE` (431); `PAYLOAD_TOO_LARGE` already existed | `ErrorCode`, blueprint §7.4 table | G7 |
+| CycloneDX SBOM per deployable (runtime scope) + OSV-Scanner, on every CI run and weekly on `main`; ignores need a reason and an expiry | parent `pom.xml`, `scripts/ci/osv-scan.sh`, `osv-scanner.toml`, `.github/workflows/supply-chain.yml` | G8 |
+| Every action pinned by commit SHA, version in a comment; OSV-Scanner binary pinned by version + SHA-256 | `.github/workflows/*.yml` | G8 |
+| E2E `scripts/e2e/phase-13.sh`; `docs/learning/phase-13-concepts.md` | | |
+
+### 14.2 Findings and deviations
+
+- **The first OSV scan found 48 known vulnerabilities**, all in two libraries `kafka-clients` brings for message compression: `at.yawk.lz4:lz4-java` 1.11.2 (3 advisories, fixed in 1.11.4) and `org.xerial.snappy:snappy-java` 1.1.10.7 (3 advisories, fixed in 1.1.10.9), in every service that uses Kafka (6 advisories × 8 SBOMs). Both are pinned in the parent `dependencyManagement` to the first fixed patch release of the same line, with the advisory ids in a comment. **Lesson:** Dependabot had been running since Phase 0 and never proposed either: it updates *direct* dependencies; these are transitive. That is exactly the gap a vulnerability scan over the resolved graph fills. The pins must be removed once Kafka itself brings fixed versions; nothing automatic says when, so it is a step in every Kafka upgrade.
+- **Tightening UPDATE in notification** (not in the design): `audit_events` can only be append-only if UPDATE stops being schema-wide (MySQL privileges only add up, ADR-0014). Side effect, kept on purpose: the event bodies and the record of every attempt became append-only too. Nothing ever updated them; now nothing can.
+- **Webhook URLs are recorded without their query string** (`?[query omitted]`). Merchants sometimes put a token in the URL; the audit log must not be a second place it is kept. Scheme, host, port and path are enough to see "someone pointed my webhooks somewhere else". Userinfo and fragments are already refused by `UrlPolicy`.
+- **Auto-disable is not audited** (the system disables a failing endpoint, Phase 10). The audit table records changes made by a user or a key; the auto-disable already has a log line and a metric. Adding a `SYSTEM` actor is a small follow-up if merchants ask "who disabled it?".
+- **431 in two layers.** A request has to reach the code to get a problem+json answer, so Netty's limit is set above ours (64 KB) and the filter answers from 16 KB. Past 64 KB Netty answers 431 itself, without a body. Both are tested.
+- **`/.well-known/` keeps its cache headers**: public keys, meant to be cached. It still gets `nosniff` and `no-referrer`.
+- **A service can't weaken caching**: the headers are set just before the response is committed, after the routed service's headers are copied, and `Cache-Control` is replaced, not added (mutation E4).
+- **Why the SBOM step uses `-am`**: in CI the libraries are built but not installed, so `makeBom` on the services alone can't resolve them. Tested with the local copies moved aside.
+- **What the scan can't do** (unchanged from §2.7): it finds *known* vulnerabilities in *declared* dependencies. Not zero-days, not code we wrote, not what is in the base image (Phase 16: Trivy on images).
+
+### 14.3 Evidence for F13-l (recorded once)
+
+| Run | Expected | Seen |
+|---|---|---|
+| First scan, before the pins | findings | 48 findings, exit 1 |
+| After the pins | clean | "No issues found", exit 0 |
+| snappy-java back to 1.1.10.7, its 3 advisories ignored until 2027-06-30 | passes | exit 0, no snappy rows |
+| Same ignores, expiry 2026-01-01 (in the past) | fails again | exit 1, 24 snappy rows |
+| An ignore without an expiry | refused | exit 2, "each ignore needs both" |
+| Every run: planted `log4j-core` 2.14.1 | reported | "self-check ok" (otherwise exit 2) |
+
+Run locally with the offline database (`OSV_OFFLINE=1`), because this container can't reach api.osv.dev; CI uses the online API.
+
+### 14.4 Tests
+
+| Test | What it proves |
+|---|---|
+| `MerchantGrantsIT` (5) | audit_events: INSERT and SELECT yes; UPDATE, DELETE, `FOR UPDATE` no; the six mutable tables can still be updated, deleted and locked; every table in the schema has a grant decision; no DDL; re-applying the script changes nothing |
+| `NotificationGrantsIT` (+3, 9 in all) | audit_events, webhook_events, attempts append-only; the delivery claim can still lock (`FOR UPDATE SKIP LOCKED` needs UPDATE); `SYSTEM` actor refused by the CHECK; every table known |
+| `EndpointAuditIT` (5) | create (API key), update and rotate (user), delete (API key): four rows, right actor ids, request id; query string and secrets absent; a refused request leaves no row; a rolled-back create leaves neither the endpoint nor its row; `record()` outside a transaction throws; client IP from the passport |
+| `DeliveryLogIT` (changed) | a redelivery leaves one row naming the endpoint |
+| `EdgeLimitsGatewayIT` (9) | headers on 200, 401, 404; a service's `Cache-Control: public` is replaced; `/.well-known/` cacheable; exactly 1 MB passes, 1 MB + 1 is 413; 2 MB is refused before the API key is verified; chunked 10 KB passes, chunked 2 MB is 413; 8 KB header passes, 32 KB is 431; twenty 1 KB headers count together; 80 KB refused by Netty |
+| `ErrorCodeTest` (changed) | 413 and 431 map to their codes |
+
+**Mutations (16 applied, 16 caught):**
+
+| # | Mutation | Caught by |
+|---|---|---|
+| M1 | UPDATE granted on merchant audit_events | `MerchantGrantsIT` |
+| M2 | refresh_tokens grant missing | `MerchantGrantsIT.everyTableIs…`, `theTablesThatChange…` |
+| M3 | notification UPDATE schema-wide again | `NotificationGrantsIT` |
+| M4 | rotation recorded as an update | `EndpointAuditIT` |
+| M5 | `MANDATORY` → `REQUIRED` | `EndpointAuditIT.anAuditRowCannotBeWrittenOutsideATransaction` (the first attempt changed the Javadoc, not the annotation: re-run) |
+| M6 | URL kept with its query | `EndpointAuditIT` |
+| M7 | every actor recorded as USER | `EndpointAuditIT` |
+| M8 | redelivery not audited | `DeliveryLogIT` |
+| M9 | delete not audited | `EndpointAuditIT` |
+| E1 | `>` → `>=` on the body limit | `EdgeLimitsGatewayIT.aBodyOfExactlyTheLimit…` |
+| E2 | chunked bodies not counted | `aChunkedBodyIsCountedWhileItStreams` |
+| E3 | no header check | `headersOver16KbAre431…`, `manySmallHeaders…` |
+| E4 | `Cache-Control` only set when absent | `aServiceCannotWeakenTheCachingPolicy` |
+| E5 | header size per value, not in total | `manySmallHeadersCountTogether` |
+| E6 | `/.well-known/` gets no-store | `publicKeysMayBeCached…` |
+
+**Full build:** 1,771 tests, 0 failures (`clean verify`, TZ=Asia/Kolkata).
+
+**E2E on Compose** (cloud dev container, Linux; a MySQL volume from before 13c, so `make db-grants` was run first, as the README says): `phase-13.sh` 28/28 (twice in a row: the first re-run found the script reused one webhook URL across runs, fixed); and, because the grants changed under them, `phase-12.sh` 30/30, `phase-10.sh` 30/30 (webhook delivery, retries, DEAD, redelivery, rotation under the new notification grants), `phase-09.sh` 27/27. Register, login, refresh and key flows ran as `merchant_app` under the new grants.
+
+### 14.5 Phase 13 exit criterion
+
+Blueprint row 13: "security checklist completed; no secrets in repo or images". As corrected by P13-12: every checklist row is ✅ with its evidence, ⚪ accepted with a reason, or ➡ owned by a named later phase (TLS, Kafka ACLs, encryption at rest: Phase 17; images: Phase 16). No row is ⬜. Secrets: the repository (gitleaks on every push), the jars (scan with self-check, 13b) and the SBOM scan (13c) run in CI; images get the same in Phase 16.
