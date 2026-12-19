@@ -10,6 +10,7 @@ spring:
     password: test
 
 paystream:
+  # security.passport.public-jwk is set per run by AbstractReportingKafkaIT (@DynamicPropertySource)
   shutdown:
     drain-delay: 0s   # test contexts close at JVM exit; no load balancer to wait for
   kafka:
