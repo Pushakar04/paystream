@@ -752,7 +752,7 @@ Mutation testing (each change applied alone, `RebuildIT` + `ReplayerIT` run agai
 | R1 | consumer doesn't take the shared lock | F12-l (the event is applied while the lock is held) |
 | R2 | rebuild doesn't replay the gaps | `anEventCommittedLateDuringTheBulkReplayIsInTheRebuiltTable` (**survived the first run**; test added) |
 | R3 | rebuild without the tail | F12-k |
-| R4 | rebuild without the lock | F12-k (events applied to the old table during the swap are lost) |
+| R4 | rebuild without taking the lock | F12-k fails, but only because releasing a lock that was never taken throws. No test shows events lost through the swap by themselves; F12-k's load would need to hit the swap's few milliseconds. The lock itself is proven by R1/R5 |
 | R5 | verify without the lock | `verifyUnderLoadSeesAConsistentCut` (false differences) |
 | R6 | `=` instead of NULL-safe `<=>` in the comparison | `verifyReportsDamage…` (**survived the first run**: a NULL vs a value was "equal"; the damage now includes a NULL) |
 | R7 | the named lock is never released | `oneRunAtATime`, `theClaimIsReleasedForOtherSessions` (**survived the first run**: the same pooled connection re-enters its own named lock; the new test claims from a second connection) |
