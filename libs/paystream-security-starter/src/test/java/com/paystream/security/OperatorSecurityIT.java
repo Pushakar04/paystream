@@ -2,6 +2,7 @@ package com.paystream.security;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import com.paystream.common.id.IdPrefix;
 import com.paystream.common.id.PublicIds;
@@ -119,6 +120,7 @@ class OperatorSecurityIT {
                 .hasSize(16)
                 .allSatisfy(e -> {
                     assertThat(e.getFormattedMessage()).startsWith("operator call refused: ");
+                    assertThat(e.getLevel()).isEqualTo(Level.WARN);
                     assertThat(fields(e))
                             .containsEntry("audit.operator", "-")
                             .containsEntry("audit.action", "none")
@@ -159,6 +161,7 @@ class OperatorSecurityIT {
                                 + " "
                                 + fields(e).get("audit.outcome"))
                 .containsExactly("alice chores.rebuild ok", "bob chores.get ok");
+        assertThat(audit.events()).allSatisfy(e -> assertThat(e.getLevel()).isEqualTo(Level.INFO));
         assertThat(audit.events().getFirst().getFormattedMessage())
                 .isEqualTo("operator action: alice chores.rebuild ok (200)");
         assertThat(output.getOut())
