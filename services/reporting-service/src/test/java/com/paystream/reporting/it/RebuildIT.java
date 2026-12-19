@@ -114,6 +114,30 @@ class RebuildIT extends AbstractReportingIT {
         assertThat(verify.events()).isEqualTo(w.eventIds.size());
     }
 
+    /** Verify while events keep arriving: the lock gives it a consistent cut, so no difference. */
+    @Test
+    void verifyUnderLoadSeesAConsistentCut() throws Exception {
+        Workload w = new Workload(5, T0);
+        publish(w.add(60));
+        awaitAll(w);
+        var more = w.add(150);
+        CompletableFuture<Void> load =
+                CompletableFuture.runAsync(() -> {
+                    for (int i = 0; i < more.size(); i += 10) {
+                        publish(more.subList(i, Math.min(i + 10, more.size())));
+                        sleep(10);
+                    }
+                });
+        sleep(150);
+
+        Result r = maintenance.verify();
+
+        load.get(60, TimeUnit.SECONDS);
+        assertThat(r.status()).isEqualTo("ok");
+        assertThat(r.differences()).isEmpty();
+        awaitAll(w);
+    }
+
     @Test
     void oneRunAtATime() {
         try (ProjectionLock.Session other = lock.open()) {
