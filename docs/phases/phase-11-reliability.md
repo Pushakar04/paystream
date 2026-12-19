@@ -643,7 +643,10 @@ The fault runner covers the rows that need a broken dependency: F11-a..c (`Acqui
 **Evidence (11c):**
 - **Full build:** 1,576 tests (+17), all green.
 - **Fault suite** (`scripts/fault/phase-11.sh`): 13 tests in 6 classes, all green: `AcquirerFaultIT` 3, `PaymentFaultIT` 4, `GatewayFaultIT` 3, `LedgerFaultIT` 1, `ShutdownDrainIT` 1, `OutboxRuntimeIT` 1.
-- **E2E** `scripts/e2e/phase-11.sh`: written; **not run here** (this build environment has no Compose stack). Run it on a laptop before tagging phase-11.
+- **E2E** `scripts/e2e/phase-11.sh` on Compose (Linux): **30 / 30 checks pass**: bank down 44 s → 5 captures retried, none cancelled, breaker closed → open → closed; Kafka down → shedding, 503 `Retry-After: 30`, the same confirm key 202 after the drain; SIGTERM to A → readiness 503 after 22 ms, B holds the lease after 1.0 s, 21 requests during the drain all 201, A exits after 6 s.
+- **The first run on Windows (Git Bash) found two script bugs**, fixed in a follow-up PR:
+  - in part 2, the first probe confirm came before the threshold and was rightly accepted, so the later confirm was 409; the script now waits for `paystream_shedding_active`;
+  - `kill -TERM` from Git Bash hard-kills a native `java.exe` (no shutdown hook), so part 3 tested `kill -9`. The actuator's shutdown endpoint is not a way round it: the security starter refuses it to anonymous callers (401), as it should. On Windows part 3 is now **skipped with a message**; `ShutdownDrainIT` and `OutboxRuntimeIT` cover it there in the build.
 - **Mutation checks: 8 of 8 caught.**
 
 | Mutation | Caught by |
