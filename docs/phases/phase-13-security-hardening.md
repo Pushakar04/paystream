@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Design **proposed** (P13-1..12, §11), awaiting approval |
-| **Branch** | `phase/13-security-hardening` (design) |
+| **Status** | Design **approved** (P13-1..12, §11); **13a** implemented (§12): operator tokens and audit on the management ports. 13b, 13c to do |
+| **Branch** | `phase/13-security-hardening` (design), `phase/13a-operator-access` |
 | **Blueprint sections** | §15 Security architecture (15.1 trust boundaries, 15.2 controls), §2.4 failure scenarios, FR-12 (admin/ops), §19.2 row 13 |
 | **Exit criteria (blueprint §19.2)** | **Security checklist complete; no secrets in repo/images.** |
 | **Deliverables** | `docs/security/threat-model.md` (STRIDE), `docs/security/checklist.md` (the exit criterion), code for the gaps they found |
@@ -70,6 +70,8 @@ What is there today:
 | merchant, payment | none (actuator on the main port) | health, info, prometheus only | passport chain; those three are open GETs |
 
 Why the passport check doesn't cover these: with `management.server.port` set, Spring Boot serves actuator from a **separate child web context**, and the service's `SecurityFilterChain` isn't applied to it. Evidence: `scripts/e2e/phase-12.sh` calls `POST :8187/actuator/projections` with plain `curl`, no credential, and it succeeds. Phases 9 and 12 recorded "operator authentication: Phase 13" (P9-12, phase-12 §14.2). This is that work.
+
+> **Corrected in 13a (§12.1).** The table and the evidence above are right for reconciliation-service and **wrong for reporting-service**. Spring Boot *does* copy the service's `springSecurityFilterChain` into the management child context. reporting has had the security starter since 12b, so `/actuator/projections` answered **401** to every caller, and no operator could get the gateway passport it asked for: the endpoint was **unusable, not open**. reconciliation had no security starter at all, so its rescan really was open.
 
 **Proposal (P13-2): named operator tokens, checked on the management port.**
 
@@ -408,3 +410,90 @@ STRIDE and trust boundaries · defence in depth · why API keys and tokens use a
 | P13-10 | **Merchant `audit_events` append-only; notification-service audits endpoint changes in its own table** (§2.10) | send notification's audit to merchant-service as events; no webhook audit |
 | P13-11 | **Gateway: `no-store`, `nosniff`, `no-referrer`; 16 KB headers, 1 MB bodies**; HSTS at the ALB (§2.10) | headers per service; no limits |
 | P13-12 | **Exit criterion read as repo + build artifacts now, images in Phase 16** (§2.6, blueprint correction) | wait for images; declare it met with nothing to check |
+
+---
+
+## 12. Implementation notes (PR 13a: operator access)
+
+### 12.1 What the design got wrong, found while building
+
+Before writing the filter I checked the design's claim that the passport chain doesn't reach the management port. A throwaway IT on reporting-service's real management port (deleted afterwards):
+
+| Request on :8187 (12c code) | Design said | Measured |
+|---|---|---|
+| `GET /actuator/health`, `/actuator/prometheus` | 200 | 200 |
+| `GET /actuator/projections`, no credential | 200 | **401** |
+| `POST /actuator/projections {"action":"verify"}`, no credential | 200 | **401** |
+
+Why: `ServletManagementChildContextConfiguration` (Spring Boot) registers the parent's `springSecurityFilterChain` in the management child context. So with the security starter on the classpath, the **passport** chain guards the management port, and it wants a gateway-signed passport that the gateway only mints for merchant users.
+
+What this means:
+
+- **reporting-service** (starter since 12b, commit `2715e57`): `/actuator/projections` was **unusable** since 12b. Not a security hole, but an availability one: no operator could verify or rebuild. `scripts/e2e/phase-12.sh` posts to it with plain `curl` and expects `"status":"ok"` / `"swapped"`. Run against the 12c code, those checks should **fail with 401**, so a fully green phase-12 run is worth re-checking (see the PR).
+- **reconciliation-service** (no starter): `POST /actuator/reconciliation` ran for anyone who could reach 8186. **G1 was real here.**
+- **authorization-service** and **api-gateway**: no ops endpoints (read-only actuator only); unchanged.
+- The threat model's §3.3 row, G1 and the checklist are corrected to match.
+
+- **Paystream example.** At t0 an operator runs `curl -X POST :8187/actuator/projections -d '{"action":"verify"}'`. At t1 the passport filter finds no `X-Paystream-Passport` and answers 401. At t2 the operator has no way to get one: the gateway signs passports only for merchant API keys and dashboard users.
+- **In simple words.** We thought the staff door had no lock. On one building it had the *customers'* lock, which staff have no key for.
+- **The concept.** A management port is a separate web server (a child application context). Which filters it inherits is framework behaviour, so you **measure it**, you don't assume it from the docs.
+- **Ohh, so this is that.** "Verify the premise before fixing it": the fix (an operator chain) is the same, but the incident report changes from "open door" to "locked door with the wrong lock" for one of the two services.
+
+### 12.2 What was built
+
+| Piece | Where | Notes |
+|---|---|---|
+| `OperatorTokens` | starter `ops/` | Parses `paystream.ops.operators` (`name:sha256hex,…`); a malformed entry, an empty entry (trailing comma) or a name listed twice **fails startup** without echoing the value. `authenticate(token)`: format check, then SHA-256 compared with `MessageDigest.isEqual`; an unknown name is compared against 32 zero bytes, so the time taken doesn't reveal which names exist |
+| `OperatorTokenFilter` | starter `ops/` | `Authorization: Bearer pso_…` (scheme case-insensitive) → authentication with authority `OPERATOR`. Anything else: no authentication, the chain decides |
+| `OperatorAudit` | starter `ops/` | One event per call on logger `paystream.audit` (§12.4), plus counter `paystream.ops.actions{action,outcome}`. Open GETs aren't audited (Prometheus scrapes every 15 s) |
+| `operatorSecurityFilterChain` | `PassportSecurityAutoConfiguration.OperatorSecurity` | **Order 1**, `securityMatcher(EndpointRequest.toAnyEndpoint())`. `GET` health/info/prometheus: `permitAll`. Everything else: `hasAuthority("OPERATOR")`. Stateless, no CSRF/basic/form/anonymous. Works on a separate management port **and** on the main port (merchant, payment), because `EndpointRequest` resolves the base path either way. Active only when actuator is on the classpath |
+| `noApiSecurityFilterChain` | same class | New: `paystream.security.passport.enabled=false` (default `true`) for a service with **no API of its own**. Its application port refuses every request with **403** problem+json, and it needs no passport keys |
+| reconciliation-service | `pom.xml`, `application.yml` | Gains the starter with `passport.enabled: false` |
+| Config | `application.yml` of recon and reporting | `paystream.ops.operators: ${PAYSTREAM_OPERATORS:}`: empty means **no operator access**, logged at startup |
+| LOCAL-ONLY token | `application-local.yml`, E2E scripts, README | `pso_local_LOCAL-ONLY_operator_token_never_use_outside`; only its hash is in the local profile |
+| `scripts/ops/new-operator-token.sh <name>` | | 32 random bytes → 43 base64url characters; prints the token and `name:sha256` |
+| gitleaks rule `paystream-operator-token` | `.gitleaks.toml` | A real `pso_` token in a commit fails the secret scan; the LOCAL-ONLY value is allowlisted by exact value |
+| Prometheus targets | `observability/prometheus/prometheus.yml` | Added 8185, 8186, 8187: notification, reconciliation and reporting had never been scraped (drift since Phase 10) |
+
+### 12.3 Deviations from the design
+
+| Design | Built | Why |
+|---|---|---|
+| P13-3: `management.server.address: 127.0.0.1` in every `application-local.yml` | **Not set.** Documented as an option (`MANAGEMENT_SERVER_ADDRESS=127.0.0.1`, README "Operator access") | The Compose Prometheus scrapes the host services through `host.docker.internal`, which reaches the host's Docker-bridge address, not loopback. Loopback binding would break local Grafana for every service. The token (P13-2) is the control; binding was the second layer. **Needs your acceptance**; checklist C10 → ⚪ |
+| §5.1: "anything else on the port → 401 or 403" | Management port: 401 without a valid token, whatever the path. App port of a no-API service: 403 | Spring Security answers `denyAll` with 403 when no authentication mechanism applies |
+| §5.3 log event fields | `audit.operator`, `audit.action`, `audit.outcome`, `audit.status`, `audit.client_ip`; refused calls add `audit.request` (method and path, cut to 100 characters). No `request_id` | The management port has no request-id filter; the status and the timestamp identify the call. Refused calls have no operator and no trusted action, so the action tag is `none` (a caller-chosen path never becomes a metric tag) |
+| Outcomes `ok` / `refused` / `failed` | Plus **`rejected`** for other 4xx | "You sent a bad argument" (400) is the operator's mistake, not a refusal and not a server failure |
+| A filter "in the management context" | A `SecurityFilterChain` in the parent context | Boot copies the chain into the child context (§12.1), so one chain covers both layouts |
+
+### 12.4 The audit event
+
+Structured (production JSON logs) and plain text (local profile), the same facts in both:
+
+```
+WARN  paystream.audit : operator call refused: POST /projections (401)
+      audit.operator=- audit.action=none audit.outcome=refused audit.status=401 audit.client_ip=… audit.request="POST /projections"
+INFO  paystream.audit : operator action: alice projections.rebuild ok (200)
+      audit.operator=alice audit.action=projections.rebuild audit.outcome=ok audit.status=200 audit.client_ip=…
+```
+
+The action is `<endpoint id>.<body "action" field>` when the body has one (`projections.verify`), else `<endpoint id>.<http method>` (`reconciliation.post`, `projections.get`). The body is read from a copy capped at 4 KB, after the endpoint has run. The token is never logged; the ITs assert that the captured console output doesn't contain any test token.
+
+### 12.5 Tests
+
+| Test | Covers |
+|---|---|
+| `OperatorTokensTest` (6) | Parsing, `sha256("abc")` vector, malformed / trailing comma / duplicate names, unknown name, wrong secret |
+| `OperatorAuditTest` (9 cases) | Status → outcome mapping |
+| `OperatorSecurityIT` (starter, separate management port) | F13-a/b: health/info open; 8 kinds of bad credential × GET/POST → 401 problem+json, 16 WARN refused events, endpoint never runs, tokens not in the output; F13-d: two operators, actions `chores.rebuild` / `chores.get`, INFO, metric; 400 → `rejected`; health not audited; app port still takes passports and refuses operator tokens |
+| `OperatorSecuritySamePortIT` | The same chain with actuator on the main port (merchant, payment layout) |
+| reconciliation `OperatorAccessIT` | The real service: rescan 401 without a token, 200 with one; app port 403 problem+json, even with a token |
+| reporting `OperatorAccessIT` | The real service: 401 without a token **and with an OWNER passport**, 200 verify with a token; prometheus open and shows `paystream_ops_actions_total{action="projections.verify"}` and `outcome="refused"` |
+
+Mutations: see the PR (table filled in after the run).
+
+### 12.6 Not done in 13a
+
+- Loopback binding (§12.3).
+- Roles between operators: every listed operator may call every ops endpoint of that service (P13-2, unchanged).
+- Token rotation without restart: removing an entry needs a restart (P13-2, unchanged).
+- The other gaps: 13b (log masking, local-profile guard, secrets inventory, jar scan), 13c.

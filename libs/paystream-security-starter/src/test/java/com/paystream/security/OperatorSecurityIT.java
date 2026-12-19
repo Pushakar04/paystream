@@ -84,6 +84,11 @@ class OperatorSecurityIT {
     void healthAndInfoAreOpen() throws Exception {
         assertThat(send("GET", "/actuator/health", null, null).statusCode()).isEqualTo(200);
         assertThat(send("GET", "/actuator/info", null, null).statusCode()).isEqualTo(200);
+        // Open means GET only: any other method on them is an operator call like the rest.
+        for (String method : new String[] {"POST", "DELETE"}) {
+            assertThat(send(method, "/actuator/health", null, "{}").statusCode()).isEqualTo(401);
+            assertThat(send(method, "/actuator/info", null, "{}").statusCode()).isEqualTo(401);
+        }
     }
 
     @Test

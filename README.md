@@ -83,7 +83,8 @@ docker compose --project-directory deploy/docker-compose -f deploy/docker-compos
 | http://localhost:8082/actuator/health | payment-service health |
 | http://localhost:8184/actuator/health | ledger-service health (`make run-ledger`). Books captures from Kafka; `GET /v1/balances` goes through the gateway (start ledger-service before checking balances) |
 | http://localhost:8185/actuator/health | notification-service health (`make run-notification`). Webhook endpoints: `/v1/webhook-endpoints` through the gateway. The local profile allows `http://localhost` URLs for **test-mode** endpoints only. Since 10b it consumes `payment.events` (needs Kafka, `make up`) and POSTs signed webhooks: see [Receiving webhooks](#receiving-webhooks) |
-| http://localhost:8187/actuator/health | reporting-service health (`make run-reporting`, Phase 12). Builds the history and summary read models from `payment.events` and `ledger.events`; through the gateway it serves `GET /v1/payments` (the list) and `GET /v1/reports/summary` (12b). Operators: `GET`/`POST http://localhost:8187/actuator/projections` with `{"action":"verify"}` or `{"action":"rebuild"}` (12c; management port only, never through the gateway; run it only once every reporting instance runs 12c) |
+| http://localhost:8186/actuator/health | reconciliation-service health (`make run-recon`, Phase 9). Operators: `GET`/`POST http://localhost:8186/actuator/reconciliation` (status, rescan) with an operator token: see [Operator access](#operator-access) |
+| http://localhost:8187/actuator/health | reporting-service health (`make run-reporting`, Phase 12). Builds the history and summary read models from `payment.events` and `ledger.events`; through the gateway it serves `GET /v1/payments` (the list) and `GET /v1/reports/summary` (12b). Operators: `GET`/`POST http://localhost:8187/actuator/projections` with an operator token ([Operator access](#operator-access)) with `{"action":"verify"}` or `{"action":"rebuild"}` (12c; management port only, never through the gateway; run it only once every reporting instance runs 12c) |
 | http://localhost:3000 | Grafana (admin / `GRAFANA_ADMIN_PASSWORD` from `.env`) → *Paystream / Service Overview* |
 | http://localhost:9090 | Prometheus |
 | http://localhost:8089 | Kafka UI (start with `--profile tools`) |
@@ -201,6 +202,28 @@ Register `http://localhost:4242/webhooks` as a **test-mode** endpoint. Plain `ht
 - `GET /v1/webhook-deliveries/{id}`
 
 A delivery can be sent again with `POST /v1/webhook-deliveries/{id}/redeliver`.
+
+## Operator access
+
+The ops endpoints on the management ports (`/actuator/reconciliation` on 8186, `/actuator/projections` on 8187) need an **operator token** (Phase 13). `health`, `info` and `prometheus` stay open for probes and scrapers; everything else on a management port answers 401 without a token.
+
+- **Local profile**: the services accept a LOCAL-ONLY token. Never use it outside a laptop:
+
+  ```powershell
+  curl.exe -s -X POST http://localhost:8187/actuator/projections `
+    -H "Authorization: Bearer pso_local_LOCAL-ONLY_operator_token_never_use_outside" `
+    -H "Content-Type: application/json" -d '{\"action\":\"verify\"}'
+  ```
+
+- **Anywhere else**: mint a token per person and give the service only its hash:
+
+  ```bash
+  scripts/ops/new-operator-token.sh alice
+  ```
+
+  It prints `token: pso_alice_…` (give it to Alice once; never commit it, the secret scan fails on it) and `entry: alice:<sha256>`. Set `PAYSTREAM_OPERATORS` to the comma-separated entries. Removing an entry revokes that operator at the next restart. Without `PAYSTREAM_OPERATORS` no one has operator access.
+- Every call except the open GETs is logged on the `paystream.audit` logger (operator, action such as `projections.rebuild`, outcome, status, client address; never the token) and counted in `paystream_ops_actions_total{action,outcome}`.
+- Optional: `MANAGEMENT_SERVER_ADDRESS=127.0.0.1` keeps a management port off your network. It is not the default, because the Compose Prometheus scrapes the services through `host.docker.internal` (phase-13 §12.2).
 
 ## Repository layout
 
