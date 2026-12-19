@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design **approved** (P12-1..12, §11; P12-5 revised with 12a, §2.7). **12a** merged (§12). **12b** in review (§13) |
+| **Status** | Design **approved** (P12-1..12, §11; P12-5 revised with 12a, §2.7). **12a** merged (§12). **12b** in review (§13). **12c** in review (§14) |
 | **Branch** | `phase/12-cqrs-reporting` (design) |
 | **Blueprint sections** | FR-7, FR-9, §2 consistency table ("reports/history: eventual, seconds"), §5 service table (reporting-service), §7 reporting_db, §8 topics, §9.3 replay & recovery, §13.4 read replicas, §14.3 "Reporting down", §19.2 row 12, ADR-006, D-1 |
 | **Exit criteria (blueprint §19.2)** | **A projection rebuild produces identical results; a lag metric is exposed.** |
@@ -248,6 +248,8 @@ Alert rules (lag > 60 s for 5 min with records waiting) are Phase 18.
 
 An operator calls, on the **management port** (like reconciliation's ops endpoint, Phase 9c: never routed by the gateway; operator authentication is Phase 13):
 
+As built, 12c refines steps 1 and the tail (a lock row instead of `pause()`, gap-aware replay, the swap on a second connection): §14.1.
+
 - `POST /actuator/projections {"action":"verify"}`
   1. pauses the consumer (Spring Kafka `pause()`), waits for in-flight records, records `S = max(event_log.seq)`;
   2. rebuilds into **shadow tables** (`payment_read_model_rebuild`, `merchant_stats_15m_rebuild`) by replaying `event_log` rows `seq ≤ S` in `seq` order through the same projector;
@@ -419,24 +421,24 @@ CREATE TABLE merchant_stats_15m (
 
 ### 6.2 Rebuild (12c)
 
-Operator: `verify` → "0 differences, 41,280 events, 2.3 s" → `rebuild` (if the projector changed, e.g. a new column) → swap → `verify` again.
+Operator: `verify` → `status: ok` with the number of events and the time taken → `rebuild` (if the projector changed, e.g. a new column) → swap → `verify` again.
 
 ---
 
 ## 7. Code structure
 
 ```
-services/reporting-service/
+services/reporting-service/          (as built; the plan's names in §12.1/§13.1)
   src/main/java/com/paystream/reporting/
-    ReportingApplication.java
-    messaging/      ReportingConsumer, KafkaConfig (error handler as Phase 11c)
-    archive/        EventArchive (insert-or-skip, read by seq)
-    projection/     Projector (pure: event → changes), PaymentRowMerge, StatsBucket, ProjectionStore (JDBC)
-    query/          PaymentHistoryQuery, Cursor, SummaryQuery, LocalDayRanges   (business logic here, not in controllers)
-    api/            PaymentHistoryController, ReportController (thin), DTOs
-    ops/            ProjectionsEndpoint (verify, rebuild; management port)
-  src/main/resources/db/migration/V1__baseline.sql, V2__event_log.sql, V3__projections.sql
-deploy/: Compose service, MySQL user/grants, gateway routes
+    ReportingServiceApplication.java, ReportingProperties.java
+    messaging/      ReportingListener, KafkaConfig (error handler as Phase 11c), ReportingTopics, ProjectionMetrics
+    archive/        EventArchive (insert-or-skip), ArchivedEvent
+    projection/     Projector (pure: event → changes), EventApplier, ProjectionStore (JDBC), ProjectionLock (12c), PaymentRow, StatsDelta
+    query/          PaymentHistory, PaymentListStore, SummaryReport, StatsStore, LocalDays, ReadAccess   (business logic here, not in controllers)
+    api/            PaymentListController, ReportController (thin), Dtos, Params
+    ops/            ProjectionsEndpoint, ProjectionMaintenance, Replayer, TableChecksum (12c; management port)
+  src/main/resources/db/migration/V1__event_log.sql, V2__projections.sql, V3__projection_lock.sql
+deploy/: Compose service, MySQL user/grants (04-reporting-grants.sql), gateway routes
 ```
 
 ---
@@ -688,3 +690,57 @@ Checked against MySQL 8.4 in a scratch container before writing code.
 | 4 | — | One maintenance run at a time across instances: `GET_LOCK('paystream_reporting_projection_maintenance', 0)`; a second request gets "busy" | Two rebuilds would share the `_rebuild` table names |
 | 5 | "ordered checksum of every column" | SHA-256 over every row in primary-key order, every column from `information_schema` (so a future column is included automatically); differences found in SQL with NULL-safe `<=>` per column, first 100 per table | The same function compares the live tables with the shadow (verify) and two databases with each other (F12-j) |
 | 6 | Kafka replay test "new consumer group" | `paystream.reporting.consumer.group-id` (default `reporting-service`); the DLT names follow the group (`<topic>.<group>.dlt`) | A second deployment reading from the earliest offset needs its own group and its own dead-letter topics |
+
+### 14.2 As built, and what the design didn't say
+
+| # | Topic | As built | Why / consequence |
+|---|---|---|---|
+| 1 | Endpoint | `GET /actuator/projections` (archive size, last `seq`, first `received_at`, row counts) and `POST /actuator/projections {"action":"verify"\|"rebuild"}` on the **management port 8187**; anything else 400. Not exposed through the gateway (404 there) | As reconciliation's ops endpoint (9c). Operator authentication is Phase 13 |
+| 2 | Result | `{action, status, events, tail_events, last_seq, live[], rebuilt[], differences[], duration_ms, locked_ms}`; `status` = `ok`, `differences`, `swapped` or `busy` | `locked_ms` is how long consumers were held back, the number to watch |
+| 3 | Verify holds the lock for the whole replay | Verify takes the exclusive lock **before** its replay and keeps it until the comparison is done | A consistent cut: live and shadow are compared at the same `seq`. The cost: consumers wait for the whole verify. A rebuild holds it only for the tail |
+| 4 | Lock wait > 50 s | A consumer that waits longer than `innodb_lock_wait_timeout` (50 s) gets a lock-wait error, which `TemporaryFailures` (11c) retries without limit; nothing is lost or dead-lettered | Fine for a small archive; on a large one, verify will hold consumers back for its whole duration. Phase 15 measures how long; until then, prefer running verify at a quiet time |
+| 5 | Timeouts | Maintenance uses its own `JdbcTemplate` without the 5 s query timeout of the API (11b) | A checksum over a large table is a long query by design |
+| 6 | Named lock and the pool | `RELEASE_LOCK` is called explicitly before the connection goes back to the pool | A pooled connection keeps its MySQL session, and with it the named lock; without the release, the next run on another connection would always be "busy" (mutation R7) |
+| 7 | **CHECK constraint names change after a swap** | `CREATE TABLE … LIKE` copies indexes and CHECK constraints but names the constraints after the new table (`payment_read_model_rebuild_chk_1`); after the swap the live table carries those names | **Future migrations must not refer to the projection tables' constraint names** (drop by name would fail after a rebuild). Index names are kept |
+| 8 | Grants | `reporting_app` gets `CREATE, ALTER, DROP` on the two projection tables and their `_rebuild`/`_old` twins, and `UPDATE` on `projection_lock` (`FOR SHARE`/`FOR UPDATE` need it). Still no `UPDATE`/`DELETE`/`DROP` on `event_log` | **Existing Compose volumes: run `make db-grants` again** (without `make`: the PowerShell line in the README's quick start) |
+| 9 | Deploying 12c with a rolling update | An old instance doesn't take the shared lock. Don't run verify/rebuild until every instance runs 12c | Documented in the README; a single instance in Compose |
+
+### 14.3 A rebuild, step by step
+
+```mermaid
+sequenceDiagram
+    participant Op as Operator
+    participant M as ProjectionMaintenance
+    participant A as connection A (lock)
+    participant B as connection B (work)
+    participant C as consumers (any instance)
+    Op->>M: POST /actuator/projections rebuild
+    M->>A: GET_LOCK(maintenance, 0)
+    M->>B: CREATE TABLE *_rebuild LIKE live
+    M->>B: replay event_log seq 1..max, note gaps
+    Note over C: still applying events to live
+    M->>A: SELECT … FROM projection_lock FOR UPDATE
+    Note over C: next transaction waits (FOR SHARE)
+    M->>B: replay the gaps, then seq > last
+    M->>B: RENAME TABLE live→old, rebuild→live (both tables, one statement)
+    M->>B: DROP TABLE *_old
+    M->>A: ROLLBACK (lock released), RELEASE_LOCK
+    Note over C: continue, now writing the rebuilt tables
+    M-->>Op: status swapped, events, tail_events, locked_ms
+```
+
+### 14.4 Tests
+
+| Test | What it proves |
+|---|---|
+| `RebuildIT.verifyFindsNoDifferenceAfterAMixedWorkload` (**F12-i, exit criterion**) | 150 payments (`Workload`, deterministic per seed): several merchants, both modes, two currencies; captured with and without partial refunds, declined, failed, cancelled, a manual capture refused then retried; ledger events; each payment's events shuffled (ledger before payment, capture after refund), some delivered twice: verify `ok`, equal checksums; the shadow tables are dropped |
+| `RebuildIT.verifyReportsDamageAndRebuildRepairsIt` | A changed `fee_amount`, a `card_brand` set to NULL and a deleted stats row are each reported with their key and column (NULL compared safely); the checksums differ; rebuild swaps; verify is `ok` again |
+| `RebuildIT.rebuildUnderLoadLosesNothing` (**F12-k**) | 120 payments, then 150 more published in batches while the rebuild runs: after the swap every payment is in the live tables, stats count each once, verify is `ok` over every event |
+| `RebuildIT.verifyUnderLoadSeesAConsistentCut` | Verify with events arriving reports no false difference |
+| `RebuildIT.anEventCommittedLateDuringTheBulkReplayIsInTheRebuiltTable` | A consumer transaction holds `seq` N uncommitted while N + 1 is visible: the bulk replay skips N, the rebuild waits on the lock, the tail replays the gap, N is in the swapped table |
+| `RebuildIT.oneRunAtATime`, `theClaimIsReleasedForOtherSessions` | A second run is `busy`; after a run, a different connection can claim |
+| `RebuildIT.theChecksumSeesEveryColumn` | Changing any single column of either table (one row, rolled back) changes the checksum |
+| `RebuildIT.eventsWaitWhileTheLockIsHeldAndTheirAgeShowsIt` (**F12-l**) | While the lock is held an event is not applied and `paystream.projection.event.age` max exceeds 2 s; applied once released |
+| `KafkaReplayIT` (**F12-j, exit criterion**) | A second reporting-service, empty database, new consumer group, reads every topic from the earliest offset: the same checksums for both tables as the live instance |
+| `ReplayerIT` (2) | Gap rule with explicit `seq` values (a gap filled later is replayed, burnt values ignored); an empty archive replays nothing |
+| `ReportingGrantsIT` (+2) | The app can create, rename and drop the shadow tables and swap; it can't rename, copy into or drop `event_log`; it can share and take the lock row but not delete it |

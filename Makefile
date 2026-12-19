@@ -3,7 +3,7 @@
 COMPOSE      = docker compose --project-directory deploy/docker-compose -f deploy/docker-compose/compose.yml
 COMPOSE_FULL = $(COMPOSE) -f deploy/docker-compose/compose.kafka-cluster.yml
 
-.PHONY: help up up-lite down reset ps logs build test fmt run-merchant run-payment run-gateway run-acquirer run-authorization run-ledger run-recon run-notification run-reporting db-grants e2e e2e-09 e2e-08 e2e-07 e2e-06 e2e-05 e2e-04 e2e-03 e2e-02
+.PHONY: help up up-lite down reset ps logs build test fmt run-merchant run-payment run-gateway run-acquirer run-authorization run-ledger run-recon run-notification run-reporting db-grants e2e e2e-11 e2e-10 e2e-09 e2e-08 e2e-07 e2e-06 e2e-05 e2e-04 e2e-03 e2e-02
 
 help:           ## Show targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -76,7 +76,13 @@ run-reporting:  ## Run reporting-service against local infra (CQRS read models, 
 	./mvnw -B -pl services/reporting-service -am -DskipTests install && \
 	java -jar services/reporting-service/target/reporting-service-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 
-e2e:            ## End-to-end check of the latest phase: signed webhooks to the README's sample receiver, the retry schedule, DEAD + redelivery, secret rotation (starts its own simulator, authorization-, payment- and notification-service and the sample receiver; make up-lite + merchant + gateway)
+e2e:            ## End-to-end check of the latest phase: CQRS reporting, the list and the summary through the gateway, lag metrics, verify/rebuild, reporting down and catching up (starts its own simulator, authorization-, payment-, ledger- and reporting-service; make up-lite + merchant + gateway)
+	bash scripts/e2e/phase-12.sh
+
+e2e-11:         ## End-to-end check of Phase 11: reliability on the real stack
+	bash scripts/e2e/phase-11.sh
+
+e2e-10:         ## End-to-end check of Phase 10: signed webhooks to the README's sample receiver, the retry schedule, DEAD + redelivery, secret rotation (starts its own simulator, authorization-, payment- and notification-service and the sample receiver; make up-lite + merchant + gateway)
 	bash scripts/e2e/phase-10.sh
 
 e2e-09:         ## End-to-end check of Phase 9: concurrent refunds, STUCK payment and refund resolved from the acquirer's file, discrepancies (starts its own simulator, authorization-, payment-, ledger- and reconciliation-service; make up-lite + merchant + gateway)
