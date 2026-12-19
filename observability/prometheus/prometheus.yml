@@ -19,3 +19,6 @@ scrape_configs:
           - host.docker.internal:8180   # api-gateway (management port; 8080 serves only the public API)
           - host.docker.internal:8183   # authorization-service (management port)
           - host.docker.internal:8184   # ledger-service (management port): invariant gauges, consumer DLT
+          - host.docker.internal:8185   # notification-service (management port)
+          - host.docker.internal:8186   # reconciliation-service (management port)
+          - host.docker.internal:8187   # reporting-service (management port): projection lag

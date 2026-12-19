@@ -28,6 +28,7 @@ PAYMENT_URL="${PAYMENT_URL:-http://localhost:8082}"
 AUTH_HEALTH="${AUTHORIZATION_HEALTH_URL:-http://localhost:8183/actuator/health}"
 LEDGER_MGMT="${LEDGER_MANAGEMENT_URL:-http://localhost:8184}"
 REPORTING_MGMT="${REPORTING_MANAGEMENT_URL:-http://localhost:8187}"
+OPS_TOKEN="${PAYSTREAM_OPS_TOKEN:-pso_local_LOCAL-ONLY_operator_token_never_use_outside}"   # LOCAL-ONLY operator token (matches application-local.yml)
 SIM="${ACQUIRER_URL:-http://localhost:8090}"
 JAR_VERSION="0.1.0-SNAPSHOT"
 SIM_JAR="$ROOT/simulators/acquirer-simulator/target/acquirer-simulator-$JAR_VERSION.jar"
@@ -91,7 +92,7 @@ listed() {
   call GET "/v1/payments?limit=100" "$KEY"
   [[ $STATUS == 200 ]] && grep -q "\"id\":\"$1\",\"object\":\"payment\",\"livemode\":false,\"status\":\"$2\"" <<<"$BODY"
 }
-ops() { curl -s -X POST "$REPORTING_MGMT/actuator/projections" -H 'Content-Type: application/json' -d "{\"action\":\"$1\"}"; }
+ops() { curl -s -X POST "$REPORTING_MGMT/actuator/projections" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' -d "{\"action\":\"$1\"}"; }
 
 echo "Phase 12 E2E against $GW (reporting management on $REPORTING_MGMT)"
 for jar in "$SIM_JAR" "$AUTH_JAR" "$PAYMENT_JAR" "$LEDGER_JAR" "$REPORTING_JAR"; do
@@ -172,10 +173,12 @@ check '[[ $(json status "$R") == swapped ]]' \
 R=$(ops verify)
 check '[[ $(json status "$R") == ok ]]' "verify after the rebuild: ok" "$R"
 check 'listed $P3 PARTIALLY_REFUNDED' "  the list still shows everything after the swap"
-R=$(curl -s -X POST "$REPORTING_MGMT/actuator/projections" -H 'Content-Type: application/json' -d '{"action":"drop"}' -o /dev/null -w '%{http_code}')
+R=$(curl -s -X POST "$REPORTING_MGMT/actuator/projections" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' -d '{"action":"drop"}' -o /dev/null -w '%{http_code}')
 check '[[ $R == 400 ]]' "an unknown action is refused (400)" "$R"
 check '[[ $(curl -s -o /dev/null -w "%{http_code}" -X POST "$GW/actuator/projections") == 404 ]]' \
   "  the endpoint is not reachable through the gateway (404)"
+check '[[ $(curl -s -o /dev/null -w "%{http_code}" -X POST "$REPORTING_MGMT/actuator/projections" -H "Content-Type: application/json" -d "{\"action\":\"verify\"}") == 401 ]]' \
+  "  without an operator token the endpoint refuses (401, phase 13)"
 
 echo "-- reporting down: the list fails, payments don't (F12-h)"
 kill "$REPORTING_PID" 2>/dev/null; wait "$REPORTING_PID" 2>/dev/null; REPORTING_PID=""

@@ -54,9 +54,10 @@
             <scope>test</scope>
         </dependency>
         <dependency>
+            <!-- Optional: the operator chain for management endpoints exists only where actuator does -->
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
-            <scope>test</scope>
+            <optional>true</optional>
         </dependency>
     </dependencies>
 </project>
