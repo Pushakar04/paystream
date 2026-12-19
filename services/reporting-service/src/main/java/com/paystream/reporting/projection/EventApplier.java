@@ -11,10 +11,12 @@ import org.springframework.transaction.annotation.Transactional;
  */
 public class EventApplier {
 
+    private final ProjectionLock lock;
     private final EventArchive archive;
     private final ProjectionStore live;
 
-    public EventApplier(EventArchive archive, ProjectionStore live) {
+    public EventApplier(ProjectionLock lock, EventArchive archive, ProjectionStore live) {
+        this.lock = lock;
         this.archive = archive;
         this.live = live;
     }
@@ -24,6 +26,7 @@ public class EventApplier {
      */
     @Transactional
     public boolean apply(ArchivedEvent archived, EventEnvelope envelope) {
+        lock.share(); // first: waits while a verify or a swap holds the lock (§14.1)
         if (!archive.append(archived)) {
             return false;
         }

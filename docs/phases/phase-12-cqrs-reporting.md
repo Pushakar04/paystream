@@ -671,3 +671,20 @@ Mutation testing:
 - No load numbers: Phase 15 measures list and summary latency; nothing here claims a throughput.
 - Not done in 12b: rebuild/verify and the Compose E2E (12c).
 
+
+---
+
+## 14. Implementation notes (PR 12c: rebuild and verify)
+
+### 14.1 Design refinements made before coding
+
+Checked against MySQL 8.4 in a scratch container before writing code.
+
+| # | §2.10 says | 12c does | Why |
+|---|---|---|---|
+| 1 | "pause the consumer (Spring Kafka `pause()`)" | Every consumer transaction first takes a **shared lock** on the one row of `projection_lock` (`SELECT … FOR SHARE`). Verify and the rebuild's tail take it **exclusively** (`FOR UPDATE`), on a connection of their own | `pause()` stops only the instance that received the call. With two reporting instances, the other keeps writing the live tables, so verify reports false differences and a swap loses its events. A database lock stops every instance, and when the exclusive lock is granted, no consumer transaction is in flight anywhere |
+| 2 | "record `S = max(seq)`, replay `seq ≤ S`" | The bulk replay notes every `seq` it did **not** see below the highest it read (gaps). The tail, under the lock, replays those gaps that now exist, plus everything after | `seq` is `AUTO_INCREMENT`: a transaction can take 100 and commit after 101 is visible. "Replay ≤ S, then > S" would lose 100 for good. Same bug class as the 11c outbox relay. Under the lock nothing is in flight, so every gap is either a value burnt by a duplicate (never filled) or now visible |
+| 3 | `RENAME TABLE` "atomic" | The lock is held on connection A while connection B replays the tail and runs one `RENAME TABLE live→old, rebuild→live` for both tables, then `DROP old`; then A commits | DDL commits its own transaction implicitly, so the lock can't live on the connection doing the rename. Consumers waiting on the lock row hold no metadata lock on the live tables, so the rename isn't blocked by them (tested) |
+| 4 | — | One maintenance run at a time across instances: `GET_LOCK('paystream_reporting_projection_maintenance', 0)`; a second request gets "busy" | Two rebuilds would share the `_rebuild` table names |
+| 5 | "ordered checksum of every column" | SHA-256 over every row in primary-key order, every column from `information_schema` (so a future column is included automatically); differences found in SQL with NULL-safe `<=>` per column, first 100 per table | The same function compares the live tables with the shadow (verify) and two databases with each other (F12-j) |
+| 6 | Kafka replay test "new consumer group" | `paystream.reporting.consumer.group-id` (default `reporting-service`); the DLT names follow the group (`<topic>.<group>.dlt`) | A second deployment reading from the earliest offset needs its own group and its own dead-letter topics |

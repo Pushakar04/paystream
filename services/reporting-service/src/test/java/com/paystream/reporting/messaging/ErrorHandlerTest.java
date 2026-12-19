@@ -40,7 +40,11 @@ class ErrorHandlerTest {
             KafkaConfig.errorHandler(
                     dlt,
                     new ReportingProperties.Consumer(
-                            true, 1, Duration.ofMillis(1), Duration.ofMillis(2)),
+                            true,
+                            1,
+                            Duration.ofMillis(1),
+                            Duration.ofMillis(2),
+                            ReportingTopics.GROUP),
                     meters);
     private final ConsumerRecord<String, byte[]> record =
             new ConsumerRecord<>(

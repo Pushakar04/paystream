@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import com.paystream.common.error.ErrorCode;
 import com.paystream.common.error.PaystreamException;
 import com.paystream.reporting.ReportingProperties;
+import com.paystream.reporting.messaging.ReportingTopics;
 import com.paystream.reporting.query.StatsStore.Bucket;
 import com.paystream.reporting.query.SummaryReport.Day;
 import com.paystream.reporting.query.SummaryReport.Series;
@@ -117,7 +118,11 @@ class SummaryReportTest {
                         store,
                         new ReportingProperties(
                                 new ReportingProperties.Consumer(
-                                        true, 1, Duration.ofMillis(1), Duration.ofMillis(1)),
+                                        true,
+                                        1,
+                                        Duration.ofMillis(1),
+                                        Duration.ofMillis(1),
+                                        ReportingTopics.GROUP),
                                 new ReportingProperties.PaymentList(100),
                                 new ReportingProperties.Summary(7)));
         Caller service = new Caller(Caller.Type.SERVICE, UUID.randomUUID(), null, null, null, null);
