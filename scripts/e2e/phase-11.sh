@@ -26,7 +26,7 @@
 #
 # Locally the gateway has ONE payment-service URL (A), so part 3 checks the window a load balancer
 # needs (requests during the drain are served) rather than a full switch-over to B; in AWS the
-# load balancer moves traffic to B during that window (Phase 13).
+# load balancer moves traffic to B during that window (Phase 17).
 #
 # Part 2 STOPS every paystream-kafka-N container and starts them again on exit, even if a check
 # fails. Skip it with SKIP_KAFKA_OUTAGE=1. The run takes about 3-4 minutes.

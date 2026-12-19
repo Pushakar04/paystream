@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design **approved** (P11-1..12, §11). **11a** merged (§12). **11b** in review (§13) |
+| **Status** | Design **approved** (P11-1..12, §11). **11a** (§12), **11b** (§13), **11c** (§14) merged; tagged `phase-11` |
 | **Branch** | `phase/11-reliability` (design) |
 | **Blueprint sections** | §14.1 (Resilience4j policy matrix), §14.2 (retry-storm prevention), §14.3 (graceful degradation ladder), §13.1 (pool sizing), §19.2 row 11 |
 | **Exit criteria (blueprint §19.2)** | **A fault-injection suite (Toxiproxy) passes.** |
@@ -593,7 +593,7 @@ The new fault ITs are tagged `fault`, like `AcquirerFaultIT`.
 | 5 | F11-l in payment-service, in-process (§8) | **`ShutdownDrainIT` in the web starter**, on its minimal test app (20 requests of 3.5 s in flight, drain 1.5 s) | The order lives in the starter that every servlet service uses; MySQL and Kafka add nothing to what is tested. The E2E runs it against the real payment-service |
 | 6 | — | `paystream.shutdown.drain-delay: 0s` in every `it` profile | Spring test contexts are closed at JVM exit; 5 s each would add minutes to the build for no load balancer |
 | 7 | F11-n: "consumer retries" (§8), planned as adding `RecoverableDataAccessException` to each consumer's retry list | A shared classifier, **`TemporaryFailures`** (paystream-common), used by **all five consumers** through `DefaultErrorHandler.setBackOffFunction` and by `ProblemDetailsExceptionHandler` (which lost its private copy; `TemporaryCauseTest` moved to `TemporaryFailuresTest`) | The fault test showed the planned fix was not enough: see §14.2. One classifier for both sides means a "try again" database failure is retried by consumers and answered 503 at the edge, never one without the other |
-| 8 | E2E: "SIGTERM while a second instance runs: 0 errors" | Part 3 checks the drain window: readiness 503 at once, every request through the gateway during the drain 201, B holds the lease ≤ 2 s after SIGTERM, all events published | Locally the gateway has one payment-service URL, so there is no load balancer to move traffic to B. The switch-over itself is a Phase 13 (AWS) check |
+| 8 | E2E: "SIGTERM while a second instance runs: 0 errors" | Part 3 checks the drain window: readiness 503 at once, every request through the gateway during the drain 201, B holds the lease ≤ 2 s after SIGTERM, all events published | Locally the gateway has one payment-service URL, so there is no load balancer to move traffic to B. The switch-over itself is a Phase 17 (cloud deployment) check |
 
 ### 14.2 F11-n: what the fault test found
 
@@ -622,7 +622,7 @@ The same masking reached the HTTP side: a failed rollback after a transient erro
 
 ### 14.3 Configuration added
 
-- Every service: `paystream.shutdown.drain-delay` (`SHUTDOWN_DRAIN_DELAY`, default **5s**; **0s** in the `it` profiles). In AWS it must be longer than the load balancer's health-check interval × its unhealthy threshold (Phase 13).
+- Every service: `paystream.shutdown.drain-delay` (`SHUTDOWN_DRAIN_DELAY`, default **5s**; **0s** in the `it` profiles). In AWS it must be longer than the load balancer's health-check interval × its unhealthy threshold (Phase 17).
 - The existing `spring.lifecycle.timeout-per-shutdown-phase: 20s` bounds each phase, the drain included.
 - Scripts:
   - `scripts/fault/phase-11.sh`: runs every `@Tag("fault")` test and nothing else (`-Dgroups=fault`; Docker only, no Compose);
