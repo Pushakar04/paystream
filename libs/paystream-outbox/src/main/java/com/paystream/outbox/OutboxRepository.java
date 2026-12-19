@@ -24,6 +24,33 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 public class OutboxRepository {
 
+    /*
+     * FORCE INDEX on the pending queries. When MySQL's statistics say most rows are pending (a
+     * backlog, or just after one drained, until the statistics catch up), it walks the primary key
+     * for ORDER BY id LIMIT n and full-scans for the stats: every published row kept for the
+     * retention period is read to find the few pending ones, on every poll. (published_at, id) is
+     * the only cheap way to find pending rows, whatever the statistics say.
+     * OutboxRepositoryIT.thePendingQueriesReadThePendingIndexWhateverTheStatisticsSay
+     */
+
+    static final String FIND_PENDING =
+            """
+            SELECT id, event_type, event_version, topic, partition_key, payload, publish_attempts
+              FROM outbox_events FORCE INDEX (idx_outbox_pending)
+             WHERE published_at IS NULL
+             ORDER BY id
+             LIMIT :limit
+            """;
+
+    static final String PENDING_STATS =
+            """
+            SELECT COUNT(*) AS pending,
+                   COALESCE(TIMESTAMPDIFF(MICROSECOND, MIN(created_at), NOW(6)), 0) AS oldest_us,
+                   COALESCE(MAX(publish_attempts), 0) AS max_attempts
+              FROM outbox_events FORCE INDEX (idx_outbox_pending)
+             WHERE published_at IS NULL
+            """;
+
     static final String LEASE_NAME = "outbox-relay";
 
     private static final int MAX_ERROR_LENGTH = 255;
@@ -67,13 +94,7 @@ public class OutboxRepository {
      */
     public List<OutboxRow> findPending(int limit) {
         return jdbc.query(
-                """
-                SELECT id, event_type, event_version, topic, partition_key, payload, publish_attempts
-                  FROM outbox_events
-                 WHERE published_at IS NULL
-                 ORDER BY id
-                 LIMIT :limit
-                """,
+                FIND_PENDING,
                 Map.of("limit", limit),
                 (rs, n) ->
                         new OutboxRow(
@@ -155,13 +176,7 @@ public class OutboxRepository {
 
     public PendingStats pendingStats() {
         return jdbc.queryForObject(
-                """
-                SELECT COUNT(*) AS pending,
-                       COALESCE(TIMESTAMPDIFF(MICROSECOND, MIN(created_at), NOW(6)), 0) AS oldest_us,
-                       COALESCE(MAX(publish_attempts), 0) AS max_attempts
-                  FROM outbox_events
-                 WHERE published_at IS NULL
-                """,
+                PENDING_STATS,
                 Map.of(),
                 (rs, n) ->
                         new PendingStats(
