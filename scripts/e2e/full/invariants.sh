@@ -19,7 +19,10 @@ CONSUMER_GROUPS="${CONSUMER_GROUPS:-authorization-service ledger-service notific
 activity_lines() { cat "$FILES_DIR"/activity-*.csv* 2>/dev/null | grep -v '^request_id,\|^TRAILER,'; }
 ledger_metrics() { curl -s -m 5 "$LEDGER_MGMT/actuator/prometheus"; }
 reporting_verify() {
-  curl -s -m 120 -X POST "$REPORTING_MGMT/actuator/projections" -H "Authorization: Bearer $OPS_TOKEN" \
+  # The rebuild check replays the whole event log (~1.7 ms per event here): 120 s suits the Phase 14
+  # suite; a load run's tens of thousands of events need more (load-tests/run.sh sets 1800). The
+  # verdict ("ok", 0 differences) is the same either way; only the wait for it changes.
+  curl -s -m "${VERIFY_TIMEOUT_S:-120}" -X POST "$REPORTING_MGMT/actuator/projections" -H "Authorization: Bearer $OPS_TOKEN" \
     -H 'Content-Type: application/json' -d '{"action":"verify"}'
 }
 unhealthy() { health_report; }

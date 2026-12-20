@@ -3,7 +3,9 @@
 # and report.json. Sourced by run.sh after the run; sets VERDICT and VERDICT_RC.
 #
 # Verdict, in this order:
-#   INVALID (1)  the load was not offered: k6 dropped iterations, or k6 itself was saturated
+#   INVALID (1)  the load was not offered: k6 dropped iterations, or k6 itself was saturated; or a
+#                container was thrashing (>= THRASH_FAULTS_PER_S major page faults/s: it was memory-
+#                starved, so the numbers describe the starvation)
 #   FAIL    (1)  an invariant failed, or >= 1 % of requests failed (quiet merchants in "noisy")
 #   MISSED  (2)  correct, but at least one blueprint NFR target was missed: a finding, recorded
 #   PASS    (0)  correct and every NFR target met
@@ -39,11 +41,13 @@ srow() {  # SERVICE ROUTE_TEXT gw|pay LABEL...
 
 write_load_report() {
   local md="$OUT/report.md" n row t50 t95 t99 dropped k6avg k6max failed fails_inv nfr_missed=0 why=""
-  local term_norm term_unk ledger readm hook
+  local term_norm term_unk ledger readm hook starved
   dropped=$(km dropped_iterations count); [[ $dropped == - ]] && dropped=0
   failed=$(km 'http_req_failed{phase:measure}' rate)
   [[ $PROFILE == noisy ]] && failed=$(km 'http_req_failed{phase:measure,merchant:quiet}' rate)
   k6avg=$(container_stat "paystream-k6-$RUN" avg); k6max=$(container_stat "paystream-k6-$RUN" max)
+  local win; win=$(window_s); win=${win:-0}
+  starved=$(thrashing "$OUT/faults-start.txt" "$OUT/faults-end.txt" "$win")
   fails_inv=$(grep -c "^INV|$SCENARIO|[^|]*|fail|" "$OUT/results.txt" 2>/dev/null)
 
   term_norm=$(pipe_terminal "p.payment_method_token IN ('tok_visa','tok_decline_do_not_honor')")
@@ -75,6 +79,8 @@ write_load_report() {
   if [[ $dropped != 0 ]]; then VERDICT=INVALID; why="k6 dropped $dropped iterations: the stated load was not offered"
   elif [[ $k6avg != - ]] && ! lt "$k6avg" $((90 * K6_CPUS)); then
     VERDICT=INVALID; why="k6 averaged ${k6avg} % CPU of its ${K6_CPUS} CPU: the generator, not the system, was the limit"
+  elif [[ -n $starved ]]; then
+    VERDICT=INVALID; why="${starved% *} was thrashing (${starved##* } major page faults/s, limit $THRASH_FAULTS_PER_S): memory-starved, so the numbers measure the starvation, not the design"
   elif [[ ${fails_inv:-0} -gt 0 ]]; then VERDICT=FAIL; why="$fails_inv invariant(s) failed"
   elif [[ $failed == - ]] || ! lt "$failed" 0.01; then VERDICT=FAIL; why="request failure rate $failed (limit 1 %)"
   elif [[ $nfr_missed -gt 0 ]]; then VERDICT=MISSED; why="$nfr_missed NFR target(s) missed (recorded as findings)"
@@ -96,9 +102,11 @@ write_load_report() {
     echo
     echo "| | Value |"
     echo "|---|---|"
-    echo "| Payments acknowledged in the window | $(km 'payments_acked{phase:measure}' count) ($(r1 "$(km 'payments_acked{phase:measure}' rate)")/s) |"
+    # rates over the measured window itself (k6's own "rate" divides by the whole test, warm-up included)
+    perwin() { awk -v c="$1" -v w="$win" 'BEGIN { if (w > 0 && c != "-") printf "%.1f/s over %.0f s", c / w, w; else printf "-" }'; }
+    echo "| Payments acknowledged in the window | $(km 'payments_acked{phase:measure}' count) ($(perwin "$(km 'payments_acked{phase:measure}' count)")) |"
     echo "| Payments refused (non-2xx create) | $(km 'payments_refused{phase:measure}' count) |"
-    echo "| HTTP requests in the window | $(km 'http_reqs{phase:measure}' count) ($(r1 "$(km 'http_reqs{phase:measure}' rate)")/s) |"
+    echo "| HTTP requests in the window | $(km 'http_reqs{phase:measure}' count) ($(perwin "$(km 'http_reqs{phase:measure}' count)")) |"
     echo "| Request failure rate | $(awk -v f="${failed/-/0}" 'BEGIN { printf "%.3f %%", f * 100 }') |"
     echo "| Dropped iterations (load not offered) | $dropped |"
     echo "| k6 CPU (of $K6_CPUS core) | avg ${k6avg} %, max ${k6max} % |"
@@ -157,8 +165,13 @@ write_load_report() {
       echo "| ${svc%_cpu} JVM | $(col_stat "$svc" avg) | $(col_stat "$svc" max) |"
     done
     for svc in mysql kafka redis; do echo "| $svc container | $(container_stat "paystream-$svc" avg) | $(container_stat "paystream-$svc" max) |"; done
+    for svc in mysql kafka; do echo "| $svc container memory (% of its limit) | $(mem_stat "paystream-$svc" avg) | $(mem_stat "paystream-$svc" max) |"; done
+    echo "| major page faults/s over the window (INVALID at $THRASH_FAULTS_PER_S) | | $(awk -v w="$win" 'FNR == NR { a[$1] = $2; next } ($1 in a) && w > 0 { printf "%s%s %.1f", sep, $1, ($2 - a[$1]) / w; sep = ", " }' "$OUT/faults-start.txt" "$OUT/faults-end.txt" 2>/dev/null) |"
     echo "| payment-service Hikari active / pending | $(col_stat hikari_active avg) / $(col_stat hikari_pending avg) | $(col_stat hikari_active max) / $(col_stat hikari_pending max) |"
     echo "| payment outbox oldest pending (s) | $(col_stat outbox_age_s avg) | $(col_stat outbox_age_s max) |"
+    for svc in ${CONSUMER_GROUPS:-}; do
+      read -r lmax llast <<<"$(lag_stat "$svc")"; echo "| Kafka lag, group $svc (messages; max / at the end) | | ${lmax:-0} / ${llast:-0} |"
+    done
     echo "| MySQL threads running | $(col_stat mysql_threads_running avg) | $(col_stat mysql_threads_running max) |"
     echo "| MySQL row-lock waits, redo fsyncs (window total) | $(awk -F, 'NR == 2 { a = $(NF-1); b = $NF } NR > 1 { c = $(NF-1); d = $NF } END { print c - a ", " d - b }' "$OUT/samples.csv") | |"
     echo

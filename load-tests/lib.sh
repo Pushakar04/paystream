@@ -47,6 +47,7 @@ pcts() {
     for (i = 1; i <= 3; i++) { r = int((q[i] * NR + 99) / 100); if (r < 1) r = 1; out = out " " v[r] }
     print out " " v[NR] }'
 }
+window_s() { sql "SELECT TIMESTAMPDIFF(MICROSECOND, '$T0', '$T1') / 1000000" 2>/dev/null; }   # measured window length (DB clock)
 db_now() { sql "SELECT DATE_FORMAT(UTC_TIMESTAMP(6), '%Y-%m-%d %H:%i:%s.%f')"; }
 
 # -- server-side latency from Micrometer histograms (§2.7): two scrapes of /actuator/prometheus,
@@ -141,12 +142,25 @@ sampler() {
   done
 }
 docker_sampler() {
-  echo "time,container,cpu_pct,mem" >"$OUT/docker-stats.csv"
+  echo "time,container,cpu_pct,mem,mem_pct" >"$OUT/docker-stats.csv"
   while [[ -e $STATE/sampling ]]; do
-    docker stats --no-stream --format '{{.Name}},{{.CPUPerc}},{{.MemUsage}}' 2>/dev/null | tr -d '%' \
-      | awk -v t="$(date -u +%T)" -F, '{ split($3, mem, " /"); print t "," $1 "," $2 "," mem[1] }' >>"$OUT/docker-stats.csv"
+    docker stats --no-stream --format '{{.Name}},{{.CPUPerc}},{{.MemUsage}},{{.MemPerc}}' 2>/dev/null | tr -d '%' \
+      | awk -v t="$(date -u +%T)" -F, '{ split($3, mem, " /"); print t "," $1 "," $2 "," mem[1] "," $4 }' >>"$OUT/docker-stats.csv"
     sleep "$SAMPLE_EVERY"
   done
+}
+# Kafka consumer lag per group every LAG_EVERY s (lags.csv: time,group,lag). A group that falls behind
+# is a stage that can't keep up, even when every HTTP answer is fast (the first T1 run).
+LAG_EVERY="${LAG_EVERY:-15}"
+lag_sampler() {
+  echo "time,group,lag" >"$OUT/lags.csv"
+  while [[ -e $STATE/sampling ]]; do
+    all_lags | awk -v t="$(date -u +%T)" 'NF == 2 { print t "," $1 "," $2 }' >>"$OUT/lags.csv"
+    sleep "$LAG_EVERY"
+  done
+}
+lag_stat() {   # GROUP -> "max last"
+  awk -F, -v g="$1" '$2 == g { if ($3 + 0 > m) m = $3 + 0; l = $3 } END { printf "%d %d", m, l }' "$OUT/lags.csv" 2>/dev/null
 }
 # column average/max of samples.csv: col_stat NAME avg|max
 col_stat() {
@@ -158,6 +172,31 @@ container_stat() {   # NAME_SUBSTRING avg|max -> CPU % (100 = one core) over the
     END { if (!n) print "-"; else if (how == "avg") printf "%.0f\n", s / n; else printf "%.0f\n", m }' "$OUT/docker-stats.csv"
 }
 
+# Memory as % of the container's limit (of the host when it has none): information for the report.
+# It is NOT the starvation test: Kafka keeps its limit full of page cache by design (P15-15).
+mem_stat() {   # NAME_SUBSTRING avg|max
+  awk -F, -v name="$1" -v how="$2" 'NR > 1 && index($2, name) && $5 != "" { n++; s += $5; if ($5 + 0 > m) m = $5 + 0 }
+    END { if (!n) print "-"; else if (how == "avg") printf "%.0f\n", s / n; else printf "%.0f\n", m }' "$OUT/docker-stats.csv"
+}
+# Thrashing = major page faults: a container squeezed against its memory limit keeps losing its file
+# pages and reading them back (T1 run 3: MySQL at 1020 MiB of 1 GiB, ~500 MB/s of re-reads, every query
+# waiting). A healthy container faults ~0/s. Read from the container's own cgroup, so it works on
+# cgroup v1, v2 and Docker Desktop alike.
+THRASH_FAULTS_PER_S="${THRASH_FAULTS_PER_S:-200}"
+majfaults() {   # CONTAINER -> cumulative major page faults of its cgroup
+  docker exec "$1" sh -c 'cat /sys/fs/cgroup/memory.stat 2>/dev/null || cat /sys/fs/cgroup/memory/memory.stat' 2>/dev/null \
+    | awk '$1 == "pgmajfault" { print $2; exit }'
+}
+fault_snapshot() {   # FILE: "container faults", one line per Compose container
+  local c; for c in $(docker ps --format '{{.Names}}' | grep '^paystream-' | grep -v '^paystream-k6'); do
+    echo "$c $(majfaults "$c")"; done >"$1"
+}
+thrashing() {   # START_FILE END_FILE SECONDS -> "container faults/s" of the worst container at or over the limit, or ""
+  awk -v w="$3" -v lim="$THRASH_FAULTS_PER_S" 'FNR == NR { a[$1] = $2; next }
+    w > 0 && ($1 in a) && $2 != "" && a[$1] != "" { r = ($2 - a[$1]) / w; if (r >= lim && r > m) { m = r; c = $1 } }
+    END { if (c != "") printf "%s %.0f\n", c, m }' "$1" "$2" 2>/dev/null
+}
+
 # -- environment, for the report header (§5)
 environment() {
   local cpu; cpu=$(awk -F: '/model name/ { sub(/^ /, "", $2); print $2; exit }' /proc/cpuinfo 2>/dev/null)
@@ -167,5 +206,6 @@ environment() {
   echo "| Docker / Java / k6 | $(docker version --format '{{.Server.Version}}' 2>/dev/null) / $(java -version 2>&1 | grep -v '^Picked up' | head -1) / $(docker run --rm "$K6_IMAGE" version 2>/dev/null | head -1 | cut -d' ' -f1-2) |"
   echo "| JVM options (every service) | \`${JVM_OPTS[*]}\`${_JAVA_OPTIONS:+, plus the _JAVA_OPTIONS of this machine \`$_JAVA_OPTIONS\` (set by the environment, applies to every JVM)} |"
   echo "| Simulator latency | configured default (blueprint: 100-800 ms per call) |"
+  echo "| Data already in MySQL at the start of the window | ${DATA_AT_START:-unknown} (runs share one database; growth is the soak test's subject) |"
   echo "| Merchants | $LOAD_MERCHANTS (test API keys, one webhook endpoint each, all to the sample receiver) |"
 }

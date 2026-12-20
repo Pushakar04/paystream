@@ -21,6 +21,7 @@ ROOT="$(cd "$HERE/.." && pwd)"
 RUN="${RUN:-$(date -u +%Y%m%dT%H%M%SZ)-$PROFILE}"
 OUT="${OUT:-$ROOT/var/load-report/$RUN}"
 export STACK_MODE=load
+export VERIFY_TIMEOUT_S="${VERIFY_TIMEOUT_S:-1800}"   # I7's rebuild check replays every event so far
 # P15-5: full tiered JIT (C2), G1, fixed heaps. Not the E2E suite's -XX:TieredStopAtLevel=1, which
 # switches the optimizing compiler off and would benchmark a different program.
 export E2E_JVM_OPTS="${LOAD_JVM_OPTS:--Xms512m -Xmx512m -XX:+UseG1GC}"
@@ -82,7 +83,7 @@ save_pids() { rm -rf "$ROOT/var/load-report/stack-pids"; cp -r "$STATE/pids" "$R
 dlt_baseline
 
 echo "-- load"
-touch "$STATE/sampling"; sampler & SAMPLER_PIDS=($!); docker_sampler & SAMPLER_PIDS+=($!)
+touch "$STATE/sampling"; sampler & SAMPLER_PIDS=($!); docker_sampler & SAMPLER_PIDS+=($!); lag_sampler & SAMPLER_PIDS+=($!)
 WARM=$(printf '%s\n' "${K6_ENV[@]}" | awk -F= '$1 == "WARMUP" { w = $2 } END { print w }')
 K6_ARGS=(run --quiet --no-usage-report --tag "testid=$RUN")
 # the Grafana load dashboard (P15-8): k6 remote-writes to the Compose Prometheus when it accepts it
@@ -98,10 +99,11 @@ docker run --rm --name "paystream-k6-$RUN" --network host --cpus "$K6_CPUS" --us
 K6_PID=$!
 # the measured window starts when warm-up ends (constant shapes) or with the run (step, spike)
 case $WARM in *s) sleep "${WARM%s}" ;; *m) sleep $(( ${WARM%m} * 60 )) ;; esac
-T0=$(db_now); scrape "$GATEWAY_MGMT" >"$OUT/gw-start.prom"; scrape "$PAYMENT_URL" >"$OUT/pay-start.prom"
+DATA_AT_START=$(sql "SET SESSION information_schema_stats_expiry = 0; SELECT CONCAT(COUNT(*), ' payments, ', (SELECT ROUND(SUM(data_length + index_length) / 1048576) FROM information_schema.tables WHERE table_schema LIKE '%\\_db'), ' MB in all service schemas') FROM payment_db.payments")
+fault_snapshot "$OUT/faults-start.txt"; T0=$(db_now); scrape "$GATEWAY_MGMT" >"$OUT/gw-start.prom"; scrape "$PAYMENT_URL" >"$OUT/pay-start.prom"
 note "measured window from $T0 (UTC, database clock)"
 wait "$K6_PID"; K6_RC=$?
-T1=$(db_now); scrape "$GATEWAY_MGMT" >"$OUT/gw-end.prom"; scrape "$PAYMENT_URL" >"$OUT/pay-end.prom"
+T1=$(db_now); fault_snapshot "$OUT/faults-end.txt"; scrape "$GATEWAY_MGMT" >"$OUT/gw-end.prom"; scrape "$PAYMENT_URL" >"$OUT/pay-end.prom"
 rm -f "$STATE/sampling"; wait "${SAMPLER_PIDS[@]}" 2>/dev/null   # not a bare wait: it would wait for the service JVMs too
 note "measured window to $T1; k6 exit $K6_RC"
 grep -o 'ACK pay_[0-9A-Za-z]*' "$OUT/k6.log" | awk -v s="$SCENARIO" '{ print $2, "TERMINAL", s }' >>"$STATE/acked"

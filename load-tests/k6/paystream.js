@@ -50,10 +50,13 @@ function seconds(d) {
   return Number(m[1]) * { s: 1, m: 60, h: 3600 }[m[2]];
 }
 // VU pool: an iteration lasts up to ~9 s (create, 8 polls at 500 ms, capture, refund), so rate x 20 is
-// ample. MAX_VUS overrides it only for the harness self-test (a starved pool must make the run INVALID).
-const pool = (rate) => __ENV.MAX_VUS
-  ? { preAllocatedVUs: Number(__ENV.MAX_VUS), maxVUs: Number(__ENV.MAX_VUS) }
-  : { preAllocatedVUs: Math.max(5, Math.ceil(rate * 6)), maxVUs: Math.max(20, Math.ceil(rate * 20)) };
+// ample. All of it is allocated before the test starts: k6 drops arrivals while it creates VUs
+// mid-test, which the first T1 run showed (14 drops in its first minute). MAX_VUS overrides the
+// pool only for the harness self-test (a starved pool must make the run INVALID).
+const pool = (rate) => {
+  const n = __ENV.MAX_VUS ? Number(__ENV.MAX_VUS) : Math.max(20, Math.ceil(rate * 20));
+  return { preAllocatedVUs: n, maxVUs: n };
+};
 
 // --- scenarios per shape. Warm-up and the measured window are separate scenarios tagged
 // phase=warmup|measure, so every threshold below reads only the measured window. ---

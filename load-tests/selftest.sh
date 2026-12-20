@@ -40,16 +40,19 @@ echo "-- verdicts (report.sh on synthetic inputs)"
 # stubs for the data sources (the real ones read MySQL and the scrapes)
 pipe_terminal() { echo "100 800 1500 2000 2500"; }
 pipe_ledger() { echo "100 90 140 180 200"; }; pipe_readmodel() { echo "300 85 140 160 170"; }
-pipe_webhook() { echo "120 100 150 170 190"; }; outcomes() { :; }; environment() { :; }
+pipe_webhook() { echo "120 100 150 170 190"; }; outcomes() { :; }; environment() { :; }; window_s() { echo 600; }
 PROFILE=t1; K6_ENV=(SHAPE=constant); T0=t0; T1=t1; K6_CPUS=1
-verdict_case() { # NAME EXPECTED CREATE_P99 FAILED_RATE DROPPED K6_CPU INVARIANT_FAIL
+verdict_case() { # NAME EXPECTED CREATE_P99 FAILED_RATE DROPPED K6_CPU INVARIANT_FAIL [MYSQL_MEM_PCT MYSQL_FAULTS_IN_WINDOW]
   local base="$STATE/v-$1"; mkdir -p "$base"; local saved_out=$OUT; OUT=$base; SCENARIO="LOAD-t1"
   { printf 'http_req_duration{phase:measure,name:create}\tp(99)\t%s\n' "$3"
     printf 'http_req_duration{phase:measure,name:get}\tp(99)\t40\n'
     printf 'http_req_failed{phase:measure}\trate\t%s\n' "$4"
     [[ $5 != 0 ]] && printf 'dropped_iterations\tcount\t%s\n' "$5"; } >"$OUT/k6-metrics.tsv"
   echo "time,host_cpu" >"$OUT/samples.csv"; echo "10:00:00,50" >>"$OUT/samples.csv"
-  { echo "time,container,cpu_pct,mem"; echo "10:00:00,paystream-k6-$RUN,$6,10MiB"; } >"$OUT/docker-stats.csv"
+  { echo "time,container,cpu_pct,mem,mem_pct"; echo "10:00:00,paystream-k6-$RUN,$6,10MiB,1"
+    echo "10:00:00,paystream-mysql,40,600MiB,${8:-60}"; } >"$OUT/docker-stats.csv"
+  printf 'paystream-mysql 500\npaystream-kafka-1 9000\n' >"$OUT/faults-start.txt"
+  printf 'paystream-mysql %s\npaystream-kafka-1 9010\n' $((500 + ${9:-0})) >"$OUT/faults-end.txt"
   touch "$OUT/gw-start.prom" "$OUT/gw-end.prom" "$OUT/pay-start.prom" "$OUT/pay-end.prom"
   : >"$OUT/results.txt"; [[ $7 == 1 ]] && echo "INV|LOAD-t1|I3|fail| pay_x:missing" >>"$OUT/results.txt"
   write_load_report >/dev/null
@@ -63,6 +66,8 @@ verdict_case "an invariant failed"                     FAIL    120 0     0 20 1
 verdict_case "k6 dropped 3 iterations"                 INVALID 120 0     3 20 0
 verdict_case "k6 at 95 % of its CPU"                   INVALID 120 0     0 95 0
 verdict_case "dropped iterations outrank a failure"    INVALID 450 0.5   3 20 1
+verdict_case "MySQL thrashing (300 major faults/s)"    INVALID 120 0     0 20 0 99 180000
+verdict_case "MySQL near its limit, not faulting"      PASS    120 0     0 20 0 99 600
 
 if [[ ${1:-} != --offline ]]; then
   echo "-- on the stack: a starved VU pool must make the run INVALID"
