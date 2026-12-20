@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design **approved** (P13-1..12, §11); **13a** merged (§12): operator tokens and audit on the management ports. **13b** implemented (§13): log redaction + canaries, local-profile guard, secrets inventory, jar scan. 13c to do |
+| **Status** | Design **approved** (P13-1..12, §11); **13a** merged (§12): operator tokens and audit on the management ports. **13b** merged (§13): log redaction + canaries, local-profile guard, secrets inventory, jar scan. **13c** merged (§14, PR #50): DB grants, audit, edge limits, SBOM + OSV scan. **Phase complete**, tagged `phase-13` |
 | **Branch** | `phase/13-security-hardening` (design), `phase/13a-operator-access`, `phase/13b-masking-secrets` |
 | **Blueprint sections** | §15 Security architecture (15.1 trust boundaries, 15.2 controls), §2.4 failure scenarios, FR-12 (admin/ops), §19.2 row 13 |
 | **Exit criteria (blueprint §19.2)** | **Security checklist complete; no secrets in repo/images.** |
