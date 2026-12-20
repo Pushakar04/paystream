@@ -48,8 +48,11 @@ jobs:
           exit 1
 
       # The tests already ran in ci.yml for this commit; here only the jars are needed.
+      # `package`, not `install`: the suite reads target/*.jar, and `install` needs the
+      # install plugin, which ci.yml never resolves, so the shared cache lacks it and every
+      # run downloaded it (one run failed on Maven Central's 429 rate limit doing so).
       - name: Build the service jars
-        run: ./mvnw -B -ntp -DskipTests -DskipITs install
+        run: ./mvnw -B -ntp -DskipTests -DskipITs package
 
       # .env.example holds LOCAL DEVELOPMENT ONLY values (it is committed for that reason); the
       # runner is thrown away after the job.

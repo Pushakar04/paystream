@@ -7,7 +7,7 @@
 #
 # Prerequisites:
 #   make up-lite (or make up); on an older MySQL volume: make db-grants
-#   ./mvnw -B -DskipTests install          (every service jar built from this branch)
+#   ./mvnw -B -DskipTests package          (every service jar built from this branch)
 #   nothing else running on the services' ports: the suite starts its own stack (stack.sh)
 #   bash, curl, awk, sed, java 21, docker (Linux, macOS, or Git Bash on Windows)
 #

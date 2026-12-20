@@ -86,7 +86,7 @@ receiver_up() { curl -s -o /dev/null -m 2 "$RECEIVER/_control/received"; }
 stack_preflight() {
   local ok=0 name url
   for name in "${SERVICES[@]}"; do
-    [[ -f $(jar_of "$name") ]] || { echo "not built: $(jar_of "$name") (./mvnw -B -DskipTests install)"; ok=1; }
+    [[ -f $(jar_of "$name") ]] || { echo "not built: $(jar_of "$name") (./mvnw -B -DskipTests package)"; ok=1; }
   done
   for url in "$GW" "$GW2" "$PAYMENT_B_URL" "$RECEIVER"; do
     curl -s -o /dev/null -m 2 "$url" && { echo "already in use: $url (stop it: this suite runs its own stack)"; ok=1; }
