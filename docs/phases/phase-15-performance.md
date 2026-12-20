@@ -323,6 +323,7 @@ services/api-gateway, payment-service: percentiles-histogram on http.server.requ
 | P15-13 | *(15a)* **The authorization-service concurrency fix ships in its own PR right after 15a**, with T1 ×3 before (this baseline) and after. 15a measures; it does not tune (§12.4) | fix it inside 15a (the harness PR would carry a behaviour change nobody measured in isolation) |
 | P15-14 | *(15a)* **MySQL container: limit 1536M, `temptable_max_ram` 128M** (was 1G and the 1 GiB default), buffer pool unchanged at 512M so runs stay comparable (§12.5) | keep 1G (the database thrashes under the invariants' GROUP BYs); a larger buffer pool (changes what is measured) |
 | P15-15 | *(15a)* **A run with a thrashing container is INVALID**: ≥ 200 major page faults/s over the window, read from the container's own cgroup. Memory % alone is reported, not judged (§12.5) | "≥ 95 % of the memory limit" (tried: it fired on Kafka, which keeps its limit full of page cache by design, while faulting ~0/s) |
+| P15-16 | *(close)* **Close Phase 15 with 15a and the authorization fix; 15b and 15c deferred** (owner's decision; §13 lists what is therefore unknown) | finish 15b and 15c first |
 
 ---
 
@@ -445,3 +446,29 @@ Runs: before `20261220T123406Z`, `…130114Z`, `…132658Z`; after `20261220T141
 - **HTTP latency rose: 54 → 82 ms POST p99, 27 → 41 ms GET.** That's *not* a regression of this change. Before, payments never reached terminal, so the workload never captured or refunded (0 of each), and ~1,100 captures, ~170 refunds and their events now run in the same window. The two columns are different amounts of work. Both are inside their targets, with the after-column the honest T1 number.
 - **New signal for 15b:** payment-service's Hikari pool (10) had up to 36 threads waiting for a connection in one run. Nothing failed and nothing timed out, but it's the next candidate resource.
 
+
+---
+
+## 13. Phase closed (15b and 15c deferred, by decision)
+
+**Decision P15-16 (owner's call, 2026-12-20):** Phase 15 closes with 15a and the authorization fix. 15b and 15c are **deferred, not done**, and the project moves to Phase 16.
+
+**Exit criterion (blueprint §19, row 15): met.** Results documented with the environment's specs in every report; a before/after for the one optimization made (§12.6), three runs each, invariants green after every run.
+
+**What is measured, on this single host and labelled so:**
+- T1 (7 payments/s, the normal peak): **PASS ×3** after P15-13. Every blueprint NFR met; invariants 9/9.
+
+**What is NOT measured, so no document may claim it:**
+
+| Deferred | So we don't know |
+|---|---|
+| `step` to the knee (15b) | the maximum rate this machine sustains, and what saturates first |
+| `t2` (67 payments/s, 15b) | whether the NFRs hold at a flash sale. By §12.6's arithmetic they **won't**: T2 needs ~110 bank calls/s and 12 synchronous threads give ~27 |
+| `spike` (15b) | whether 10× bursts are shed cleanly (429/503 with `Retry-After`) and how fast latency recovers |
+| `soak` (15b) | whether anything grows without bound over an hour (heap, outbox, idempotency table, verify cost) |
+| `noisy`, `scale` (15b) | per-merchant isolation under one hot merchant; whether a second payment-service and gateway help on one box |
+| optimizations and rate limits from data (15c) | candidates found but not tried: payment-service Hikari pending (up to 36), reporting verify cost (~1.7 ms per event, linear), asynchronous bank calls for T2 |
+
+The harness for all of them exists and is self-tested (`load-tests/run.sh step|t2|spike|soak|noisy`). Picking them up later needs no new code, only the runs and their write-up. Phase 17 runs the same scripts on AWS, with the generator on its own machine (blueprint §18.2).
+
+Learning doc: [`docs/learning/phase-15-concepts.md`](../learning/phase-15-concepts.md).
