@@ -1745,7 +1745,7 @@ Each phase delivers the 11 items you specified (problem, design, diagram, tech c
 | 11 | Reliability | Resilience4j tuning, bulkheads, load shedding, graceful shutdown | Fault-injection suite (Toxiproxy) passes |
 | 12 | CQRS & reporting | Projections, history search, daily stats, rebuild-by-replay | Projection rebuild produces identical results; lag metric exposed |
 | 13 | Security hardening | Masking, request signing, secrets handling, dependency scanning, threat model (STRIDE) doc | Security checklist complete; no secrets in repo/images |
-| 14 | Integration & failure testing | Full E2E suite on Compose, chaos scenarios for all 10 flows | All 10 scenarios automated and green |
+| 14 | Integration & failure testing | Full E2E suite on Compose, failure scenarios F1–F12 (§2.4) with global invariants | All 12 scenarios (F1–F12) automated and green twice in a row (corrected from "10" in the Phase 14 design) |
 | 15 | Load & performance | k6 scenarios (100 / 1k / 5k / 10k VUs), Grafana load dashboard, bottleneck analysis, optimize, rerun | Results documented with environment specs; **before/after** for each optimization |
 | 16 | Docker & CI/CD | Hardened multi-stage images, multi-arch builds, full GitHub Actions pipeline | Push to main → images in ECR |
 | 17 | Cloud deployment | Terraform A (EC2) + B (ECS), HTTPS, backups, deploy + rollback runbook | Public demo URL; rollback performed once; restore drill performed once |
