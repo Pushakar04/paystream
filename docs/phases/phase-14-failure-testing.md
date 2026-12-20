@@ -55,6 +55,8 @@ Blueprint §19.2 says "chaos scenarios for all 10 flows" and "all 10 scenarios a
 | F11 | Poison message | Phase 6, 7 ITs (DLT) | a real malformed record on a real topic; the partition keeps moving |
 | F12 | Retry storm against a degraded acquirer | Phase 11 E2E: bank **stopped** (connection refused) | a bank that **answers 503**; the breaker cuts the call rate, measured at the bank |
 
+**First finding, before any Phase 14 code (PR #52).** This design PR's own CI went red on `LedgerFaultIT`. The cause was a timing race in the test: the reset could fire before the consumer had its partitions. Fixing the same race in `ReportingFaultIT` exposed a real bug in every consumer. When the database connection breaks **during COMMIT**, Spring throws the failed *rollback* with no trace of the commit failure, and the classifier dead-lettered a good event (seen: a ledger event missing between offsets 1 and 3). Fixed in `TemporaryFailures`, test first. It's exactly the kind of failure this phase exists for: each component "worked" in its own tests, and only the question "is every event accounted for?" found it.
+
 The existing phase scripts stay as they are: they're each phase's evidence, and rewriting them would change what was proven (P14-9).
 
 ### 2.3 Global invariants: the question after every scenario
