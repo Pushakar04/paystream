@@ -76,6 +76,14 @@ class ReportingFaultIT extends AbstractReportingKafkaIT {
         TestPayment p = new TestPayment(5_000, Instant.parse("2026-12-01T10:00:00Z"));
         List<EventEnvelope> events = p.capturedWithRefunds(100, 2_000);
 
+        // Warm-up: wait until the consumers have their partitions and have applied events. Without
+        // this the timed reset below races the consumers' start-up on a busy CI runner and hits
+        // only idle connections (seen on CI for the same test in ledger-service).
+        TestPayment warmUp = new TestPayment(1_000, Instant.parse("2026-12-01T09:00:00Z"));
+        List<EventEnvelope> warmUpEvents = warmUp.capturedWithRefunds(10, 100);
+        publish(warmUpEvents);
+        await("warm-up applied", () -> archived(warmUp.payment) == warmUpEvents.size());
+
         // every round trip 150 ms late: each event's transaction takes about a second
         DB.latency(Duration.ofMillis(150));
         publish(events);
@@ -99,8 +107,8 @@ class ReportingFaultIT extends AbstractReportingKafkaIT {
                         sum(
                                 "SELECT SUM(captured_amount) + SUM(refunded_amount) +"
                                         + " SUM(fee_amount) FROM merchant_stats_15m"))
-                .as("each counter added once")
-                .isEqualTo(5_000 + 2_000 + 100);
+                .as("each counter added once (warm-up payment included)")
+                .isEqualTo(5_000 + 2_000 + 100 + 1_000 + 100 + 10);
         assertThat(meters.counter("paystream.consumer.dlt", "group", ReportingTopics.GROUP).count())
                 .as("nothing parked: a reset connection is not a bad event")
                 .isEqualTo(parked);

@@ -18,6 +18,12 @@ import java.util.Set;
  * original failure is kept in {@code TransactionSystemException.getApplicationException()}, so that
  * is judged too. Found by the F11-n fault test.
  *
+ * <p>When the connection breaks during COMMIT instead, the work had succeeded, the rollback fails
+ * the same way, and Spring throws the rollback failure <em>without</em> an application exception
+ * (it only logs "Commit exception overridden by rollback exception"). A {@code
+ * TransactionSystemException} with no application exception is therefore temporary: nothing in the
+ * work failed. Found in Phase 14 while making the fault ITs reliable.
+ *
  * <p>{@link SQLException}s are also judged by their SQLState: class {@code 08} is the SQL
  * standard's "connection exception" (08S01 communication link failure, 08003 connection does not
  * exist, 08001 unable to connect), for driver exceptions that reach here untranslated.
@@ -63,11 +69,21 @@ public final class TemporaryFailures {
                     return t;
                 }
             }
-            Throwable original = applicationException(t);
-            if (original != null && original != t) {
-                Throwable found = cause(original);
-                if (found != null) {
-                    return found;
+            if (isTransactionSystemException(t)) {
+                Throwable original = applicationException(t);
+                if (original == null) {
+                    // No application exception: the work itself succeeded and the transaction
+                    // machinery failed (COMMIT broke, then the rollback failed on the closed
+                    // connection; Spring only logs the commit failure). Phase 14 finding. The
+                    // record is fine; if the commit did reach the database, the retry is
+                    // de-duplicated by the consumer's inbox.
+                    return t;
+                }
+                if (original != t) {
+                    Throwable found = cause(original);
+                    if (found != null) {
+                        return found;
+                    }
                 }
             }
             if (t.getCause() == t) {
@@ -77,14 +93,21 @@ public final class TemporaryFailures {
         return null;
     }
 
+    /** Spring's {@code TransactionSystemException} or a subclass, by name. */
+    private static boolean isTransactionSystemException(Throwable t) {
+        for (Class<?> c = t.getClass(); c != null; c = c.getSuperclass()) {
+            if (c.getName().equals(TRANSACTION_SYSTEM_EXCEPTION)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
-     * The exception a failed rollback replaced (Spring's {@code TransactionSystemException}), or
-     * null. By name and reflection: this module has no Spring dependency.
+     * The exception a failed rollback replaced ({@code getApplicationException()}), or null. By
+     * reflection: this module has no Spring dependency.
      */
     private static Throwable applicationException(Throwable t) {
-        if (!t.getClass().getName().equals(TRANSACTION_SYSTEM_EXCEPTION)) {
-            return null;
-        }
         try {
             return (Throwable) t.getClass().getMethod("getApplicationException").invoke(t);
         } catch (ReflectiveOperationException | ClassCastException e) {
