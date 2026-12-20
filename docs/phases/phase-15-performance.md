@@ -415,3 +415,33 @@ The cause: the MySQL container's **1 GiB limit**. mysqld's memory grows with tem
 
 Fixed in Compose (P15-14). The harness now reads each container's major page faults over the window and calls such a run **INVALID** (P15-15). A first attempt judged memory % instead. It fired on Kafka (one sample at 99.9 %) although Kafka was faulting ~0/s: Kafka fills its limit with page cache by design. The fault rate is the signal; memory % is reported only.
 
+### 12.6 The authorization fix, measured (P15-13)
+
+**One change:** authorization-service `consumer.concurrency` 4 → 12 (the command topic's partitions) and the inquiry bulkhead 2 → 6, keeping P11-5's share: inquiries take at most half. `ThreadBudget` now refuses at startup a bulkhead that could take every thread. A test pins the shipped budget: operations keep at least half, and there are no more threads than partitions. Nothing else moved: same machine, same profile, same harness, three runs each.
+
+**Hypothesis, written before the runs:** capacity ≈ 12 / 0.45 s ≈ 27 calls/s against ~11 needed, so the authorization lag stays flat and time-to-terminal falls to the bank's latency plus the saga hops, about 1–3 s.
+
+| T1, median (min–max) of 3 | Before (4 threads) | After (12 threads) | Target |
+|---|---|---|---|
+| Verdict | MISSED ×3 | **PASS ×3** | |
+| confirm → AUTHORIZED/DECLINED p95, normal paths | 308 s (302–367) | **2.52 s** (2.46–2.58) | < 3 s ✅ |
+| … p50 · p99 | 151 s · 342 s | 0.86 s · 3.52 s | |
+| injected-timeout path (UNKNOWN → inquiry) p95 | 512 s | 9.0 s (8.6–9.4) | (reported) |
+| create → terminal as a polling merchant sees it, p95 | none reached it (pollers gave up) | 3.6 s | |
+| authorization consumer lag, max | 2,034–2,377, growing | 45–60, flat | |
+| captures · refunds in the window | 0 · 0 | ~1,090 · ~170 | |
+| POST /v1/payments p99, k6 | 53.6 ms (49.7–56.0) | 81.5 ms (68.9–95.1) | < 300 ms ✅ |
+| GET /v1/payments/{id} p99, k6 | 26.7 ms (25.5–27.4) | 41.0 ms (31.8–52.1) | < 100 ms ✅ |
+| ledger p99 · read model p99 · first webhook p95 | 142 · 155 · 150 ms | 154 · 184 · 166 ms | ✅ |
+| host CPU · authorization JVM · MySQL (avg) | 52 % · 9 % · 38 % | 59 % · 14 % · 50 % | |
+| payment-service Hikari pending, max | 0 (light workload) | 3–36 | |
+| invariants I1–I9 | 9/9 ×3 | 9/9 ×3 | |
+
+Runs: before `20261220T123406Z`, `…130114Z`, `…132658Z`; after `20261220T141122Z`, `…143158Z`, `…145339Z` (all `-t1`).
+
+**Reading it honestly:**
+- **The hypothesis held.** Lag stays flat; terminal p95 dropped by two orders of magnitude, well outside the spread. The finding is fixed at T1.
+- **The margin is thin:** p95 2.5 s against 3 s, p99 3.5 s. Most of it is the simulator's 100–800 ms per bank call plus the saga's Kafka hops. T2 (10× the rate) needs ~110 calls/s, beyond 27. Synchronous calls on consumer threads won't get there by adding threads alone (partitions cap them). That's 15b's question.
+- **HTTP latency rose: 54 → 82 ms POST p99, 27 → 41 ms GET.** That's *not* a regression of this change. Before, payments never reached terminal, so the workload never captured or refunded (0 of each), and ~1,100 captures, ~170 refunds and their events now run in the same window. The two columns are different amounts of work. Both are inside their targets, with the after-column the honest T1 number.
+- **New signal for 15b:** payment-service's Hikari pool (10) had up to 36 threads waiting for a connection in one run. Nothing failed and nothing timed out, but it's the next candidate resource.
+
