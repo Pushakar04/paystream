@@ -239,6 +239,89 @@ class AcquirerSimulatorIT {
         assertThat(send("GET", "/status/pay_h:authorize:1", null, KEY).statusCode()).isEqualTo(200);
     }
 
+    /**
+     * Phase 14 F12: with the bank down, every operation answers 503 before anything is recorded, so
+     * a 503 means "not processed" and a retry is safe; the counters show what reached the bank.
+     */
+    @Test
+    void anOutageRejectsEveryOperationAndRecordsNothing() throws Exception {
+        send("POST", "/authorize", authorize("pay_o:authorize:1", "tok_visa"), KEY);
+        assertThat(outage("{\"enabled\":true}").statusCode()).isEqualTo(200);
+
+        assertThat(
+                        send("POST", "/authorize", authorize("pay_p:authorize:1", "tok_visa"), KEY)
+                                .statusCode())
+                .isEqualTo(503);
+        assertThat(
+                        send(
+                                        "POST",
+                                        "/capture",
+                                        capture("pay_o:capture:1", "pay_o:authorize:1", 1000),
+                                        KEY)
+                                .statusCode())
+                .isEqualTo(503);
+        assertThat(
+                        send("POST", "/void", voidBody("pay_o:void:1", "pay_o:authorize:1"), KEY)
+                                .statusCode())
+                .isEqualTo(503);
+        assertThat(
+                        send(
+                                        "POST",
+                                        "/refund",
+                                        "{\"request_id\":\"pay_o:refund:1\",\"capture_request_id\":\"pay_o:capture:1\",\"amount\":10,\"currency\":\"INR\"}",
+                                        KEY)
+                                .statusCode())
+                .isEqualTo(503);
+        assertThat(send("GET", "/status/pay_o:authorize:1", null, KEY).statusCode()).isEqualTo(503);
+
+        JsonNode stats = json.readTree(send("GET", "/_sim/stats", null, KEY).body());
+        assertThat(stats.path("authorize").asInt()).isEqualTo(2);
+        assertThat(stats.path("capture").asInt()).isEqualTo(1);
+        assertThat(stats.path("void").asInt()).isEqualTo(1);
+        assertThat(stats.path("refund").asInt()).isEqualTo(1);
+        assertThat(stats.path("status").asInt()).isEqualTo(1);
+        assertThat(stats.path("rejected_503").asInt()).isEqualTo(5);
+
+        assertThat(outage("{\"enabled\":false}").statusCode()).isEqualTo(200);
+        assertThat(calls("pay_p:authorize:1")).isZero();
+        assertThat(send("GET", "/status/pay_p:authorize:1", null, KEY).statusCode()).isEqualTo(404);
+        assertThat(send("GET", "/status/pay_o:capture:1", null, KEY).statusCode()).isEqualTo(404);
+        assertThat(send("GET", "/status/pay_o:authorize:1", null, KEY).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void resetClearsTheOutageAndTheCounters() throws Exception {
+        outage("{\"enabled\":true}");
+        send("POST", "/authorize", authorize("pay_q:authorize:1", "tok_visa"), KEY);
+
+        assertThat(send("POST", "/_sim/reset", null, KEY).statusCode()).isEqualTo(204);
+
+        assertThat(
+                        send("POST", "/authorize", authorize("pay_q:authorize:1", "tok_visa"), KEY)
+                                .statusCode())
+                .isEqualTo(200);
+        JsonNode stats = json.readTree(send("GET", "/_sim/stats", null, KEY).body());
+        assertThat(stats.path("authorize").asInt()).isEqualTo(1);
+        assertThat(stats.path("rejected_503").asInt()).isZero();
+    }
+
+    @Test
+    void theOutageSwitchNeedsTheKeyAndAClearValue() throws Exception {
+        assertThat(send("POST", "/_sim/outage", "{\"enabled\":true}", null).statusCode())
+                .isEqualTo(401);
+        assertThat(send("GET", "/_sim/stats", null, null).statusCode()).isEqualTo(401);
+        assertThat(outage("{}").statusCode()).isEqualTo(400);
+        assertThat(outage("{\"enabled\":\"yes\"}").statusCode()).isEqualTo(400);
+        assertThat(
+                        send("POST", "/authorize", authorize("pay_r:authorize:1", "tok_visa"), KEY)
+                                .statusCode())
+                .isEqualTo(200);
+    }
+
+    private java.net.http.HttpResponse<String> outage(String body) throws Exception {
+        return send("POST", "/_sim/outage", body, KEY);
+    }
+
     @Test
     void invalidRequestsAre400() throws Exception {
         assertThat(

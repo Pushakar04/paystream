@@ -33,7 +33,7 @@ scenario_f9() {
   check '[[ $(grep -c . <<<"$ids") == 1 ]]' "every successful answer names the same payment" "$ids"
   check '[[ $(sql "SELECT COUNT(*) FROM payment_db.payments WHERE merchant_id = UNHEX('"'"'$MER_HEX'"'"')") == 1 ]]' \
     "exactly one payment (MySQL's unique idempotency key, no Redis)"
-  check '! f9_codes | grep -vqE "^(201|202|409)$"' "every answer is 201/202 or 409 REQUEST_IN_PROGRESS" "$codes"
+  check '! grep -vqE "^(201|202|409)$" <<<"$(f9_codes)"' "every answer is 201/202 or 409 REQUEST_IN_PROGRESS" "$codes"
   local pay; pay=$(cut -d'"' -f4 <<<"$ids" | head -1); ack "$pay" CAPTURED
   wait_until 30 '[[ $(db_status "$pay") == CAPTURED ]]'
   check '[[ $(db_status "$pay") == CAPTURED ]]' "the payment is CAPTURED with Redis down"

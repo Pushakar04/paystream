@@ -1,0 +1,83 @@
+# Phase 14 (P14-6): the full-stack failure suite, F1-F12 against all nine services on Compose, each
+# scenario followed by the global invariants I1-I9 (docs/phases/phase-14-failure-testing.md).
+# Manual, weekly on main, and on PRs to main while it stays under 25 minutes on a hosted runner
+# (measured in PR 14b; if it grows past that, PRs drop out and it stays weekly + manual).
+name: full-stack
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 0"        # Sundays 03:17 UTC
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-stack-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    name: Failure scenarios F1-F12 + invariants
+    runs-on: ubuntu-24.04          # 4 vCPU, 16 GB: Compose lite + 11 JVMs at 384 MB each
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Cache Maven wrapper distribution
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install Maven via wrapper (with retries)
+        run: |
+          for attempt in 1 2 3 4; do
+            if ./mvnw -B -v; then exit 0; fi
+            echo "Maven download failed (attempt $attempt), retrying in $((attempt * 10))s..."
+            sleep $((attempt * 10))
+          done
+          exit 1
+
+      # The tests already ran in ci.yml for this commit; here only the jars are needed.
+      - name: Build the service jars
+        run: ./mvnw -B -ntp -DskipTests -DskipITs install
+
+      # .env.example holds LOCAL DEVELOPMENT ONLY values (it is committed for that reason); the
+      # runner is thrown away after the job.
+      - name: Start infrastructure (Compose, 1 Kafka broker)
+        run: |
+          cp deploy/docker-compose/.env.example deploy/docker-compose/.env
+          docker compose --project-directory deploy/docker-compose -f deploy/docker-compose/compose.yml up -d
+          for i in $(seq 1 60); do
+            n=$(docker ps --filter health=healthy --format '{{.Names}}' | grep -cE 'paystream-(mysql|kafka-1|redis)$' || true)
+            [ "$n" = 3 ] && exit 0
+            sleep 5
+          done
+          docker ps; exit 1
+
+      - name: Invariant self-test (the checks can fail)
+        run: bash scripts/e2e/full/selftest.sh
+
+      - name: Full-stack suite
+        run: bash scripts/e2e/full/run.sh
+
+      - name: Upload the report and service logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: full-stack-report
+          path: |
+            var/e2e-report/*/report.md
+            var/e2e-report/*/report.json
+            var/e2e-report/*/results.txt
+            var/e2e-report/*/logs/
+          retention-days: 14

@@ -94,6 +94,17 @@ hexid() {
   local hex=""; for ((i = 0; i < 128; i += 4)); do printf -v d '%X' "$((2#${bits:i:4}))"; hex+=$d; done
   echo "$hex"
 }
+# pubid PREFIX HEX -> the public id (pay_, whd_, ...) of a BINARY(16) read as HEX(): hexid's inverse
+pubid() {
+  local hex=$2 alphabet="0123456789ABCDEFGHJKMNPQRSTVWXYZ" bits="00" i v b out=""
+  hex=$(tr 'a-f' 'A-F' <<<"$hex")
+  for ((i = 0; i < 32; i++)); do
+    v=$((16#${hex:i:1})); b=""; for _ in 1 2 3 4; do b="$((v % 2))$b"; v=$((v / 2)); done
+    bits+=$b
+  done
+  for ((i = 0; i < 130; i += 5)); do out+=${alphabet:$((2#${bits:i:5})):1}; done
+  echo "${1}_$out"
+}
 uuid() { echo "UNHEX('$(hexid "$1")')"; }   # SQL expression for the BINARY(16) behind a public id
 
 # -- merchants. new_merchant LABEL -> KEY (test API key), ACCESS, MER (mer_), MER_HEX; recorded in
@@ -158,6 +169,16 @@ db_status() { sql "SELECT status FROM payment_db.payments WHERE id = $(uuid "$1"
 
 # -- Kafka
 kafka() { docker exec "$K1" /opt/kafka/bin/"$@" --bootstrap-server "$KBOOT" 2>/dev/null; }
+# kafka_produce TOPIC < "headers<TAB>key<TAB>value" lines (the format kafka_read prints)
+kafka_produce() {
+  docker exec -i "$K1" /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server "$KBOOT" --topic "$1" \
+    --property parse.key=true --property parse.headers=true 2>/dev/null
+}
+# kafka_read TOPIC -> every record from the beginning as "headers<TAB>key<TAB>value", one per line
+kafka_read() {
+  kafka kafka-console-consumer.sh --topic "$1" --from-beginning --timeout-ms 8000 \
+    --property print.key=true --property print.headers=true
+}
 # group_lag GROUP -> total lag of a consumer group over every topic it reads ("" if unknown)
 group_lag() {
   kafka kafka-consumer-groups.sh --describe --group "$1" | awk '$6 ~ /^[0-9]+$/ { lag += $6; n++ } END { if (n) print lag; else print "" }'

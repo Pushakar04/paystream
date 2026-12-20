@@ -152,6 +152,13 @@ expect I8 fail "2 of 3 told" "a captured payment nobody acknowledged (answer los
 clean; echo "ledger " >"$DOWN"
 expect I9 fail "ledger" "a service still down"
 
+# the id helpers the scenarios use to read rows back as public ids
+RT=$(pubid pay "$(hexid pay_01MA8XA0WSEK9VWZ2CSDARD46M)")
+check '[[ $RT == pay_01MA8XA0WSEK9VWZ2CSDARD46M && $(pubid whd 0123456789ABCDEF0123456789ABCDEF) == whd_* ]]' \
+  "pubid is hexid's inverse (round trip of a real payment id)" "$RT"
+RT=$(hexid "$(pubid whd 3FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF)")
+check '[[ $RT == 3FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF ]]' "  and the reverse round trip, high bits included" "$RT"
+
 check '[[ ! -s $OUT/sql-errors ]]' "no query failed during the self-test" "$(head -2 "$OUT/sql-errors" 2>/dev/null)"
 
 echo

@@ -58,7 +58,9 @@ start_svc() {
   echo $! >"$STATE/pids/$name"
 }
 pid_of() { cat "$STATE/pids/$1" 2>/dev/null; }
-is_up() { curl -sf -m 3 "$(health_of "$1")" 2>/dev/null | grep -q '"UP"'; }
+# Output captured first, then matched: under pipefail, "producer | grep -q" can fail when grep stops
+# reading at its first match and the producer dies of SIGPIPE (a false result, true under "!").
+is_up() { [[ $(curl -sf -m 3 "$(health_of "$1")" 2>/dev/null) == *'"UP"'* ]]; }
 wait_up() { wait_until "${2:-120}" "is_up $1"; }
 # stop_svc NAME [SIGNAL] -> stops it and waits until the process is gone (default TERM; KILL = crash)
 stop_svc() {
