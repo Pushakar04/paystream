@@ -1,5 +1,6 @@
 package com.paystream.authorization.infrastructure;
 
+import com.paystream.authorization.acquirer.ResilienceProperties;
 import com.paystream.authorization.application.CommandHandler;
 import com.paystream.common.error.TemporaryFailures;
 import com.paystream.events.EventCodec;
@@ -52,7 +53,9 @@ public class KafkaConfig {
             EventCodec codec,
             CommandHandler handler,
             ConsumerProperties properties,
+            ResilienceProperties resilience,
             MeterRegistry meters) {
+        ThreadBudget.check(properties, resilience);
         ContainerProperties container = new ContainerProperties(CommandTopics.SOURCE.name());
         container.setGroupId(CommandTopics.GROUP);
         container.setAckMode(AckMode.RECORD); // commit each command once its reply is in the outbox

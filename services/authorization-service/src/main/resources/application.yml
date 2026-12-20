@@ -82,7 +82,11 @@ paystream:
   authorization:
     consumer:
       enabled: ${COMMAND_CONSUMER_ENABLED:true}
-      concurrency: 4               # consumer threads; 12 partitions are spread over instances x 4
+      # Consumer threads = bank calls in flight: each thread holds its thread for the whole call.
+      # Capacity ~ threads / call time (Little's law): 4 x ~450 ms = ~8.9 calls/s was below the
+      # ~11 calls/s of T1 (Phase 15 §12.4, P15-13). 12 = the topic's partitions, so every thread
+      # of one instance gets work; with more instances Kafka spreads the 12 and extras idle.
+      concurrency: 12
       retry-initial: 200ms         # transient DB errors only (P7-8): 200 ms, 400 ms, ... 5 s, unbounded
       retry-max: 5s
   acquirer:
@@ -109,7 +113,7 @@ paystream:
         slow-call-rate: 80
         open-for: 30s
         half-open-calls: 5
-      inquiry-bulkhead: 2          # of the consumer's 4 threads: operations always keep 2 (P11-5)
+      inquiry-bulkhead: 6          # of the consumer's 12 threads: operations always keep 6 (P11-5)
       connect-retries: 1           # refused connection = nothing sent: one more try, 50-150 ms later
 
 # Actuator on its own port (8183), like every service.
