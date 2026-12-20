@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Complete** (pending the PR 14b merge): design #51, first finding fixed #52, 14a #53, second finding fixed #54 (P14-11), 14b: F5–F8, F11, F12, CI job (§12.5). **Exit criterion met: 12/12 green on two consecutive runs.** Decisions P14-1..10 (§11) taken with the recommended option under the standing instruction to continue autonomously; each can be overruled |
+| **Status** | **Complete**: design #51, first finding fixed #52, 14a #53, second finding fixed #54 (P14-11), 14b #55: F5–F8, F11, F12, CI job (§12.5). **Exit criterion met: 12/12 green on two consecutive runs.** Decisions P14-1..10 (§11) taken with the recommended option under the standing instruction to continue autonomously; each can be overruled |
 | **Branch** | `phase/14-failure-testing` (design), then `phase/14a-full-stack-suite`, `phase/14b-remaining-scenarios` |
 | **Blueprint sections** | §2.2 NFR "Correctness", §2.4 failure scenarios F1–F12, §19.2 row 14 |
 | **Exit criteria (blueprint §19.2)** | "All 10 scenarios automated and green". **Corrected (§2.1): §2.4 lists twelve (F1–F12); all twelve**, on one full stack, each followed by the global invariant check, green on two consecutive runs |
@@ -323,11 +323,11 @@ Everything §12.4 listed in 14a is now built; see §12.5.
 | T14-a, twelve scenarios, two consecutive runs | **green**: `20261220T070859Z-3239` and `20261220T072116Z-6880` (on commit 018377e, the 14b code), about 11 min each, 0 failed checks, every invariant OK after every scenario |
 | T14-b self-test | 35/35 |
 | T14-d simulator | `AcquirerSimulatorIT` +3 tests; module 28 unit + 15 IT |
-| T14-e CI | `.github/workflows/full-stack.yml`, duration measured on PR 14b (§12.6) |
+| T14-e CI | `.github/workflows/full-stack.yml` green on PR #55, 13 min 32 s; it stays on every PR (§12.6) |
 | Second finding | P14-11, PR #54: F12 resolution from 74–1,622 s down to 95–115 s |
 
 ### 12.6 Second run and CI
 
 - **Run #2**, `20261220T072116Z-6880`, on the 14b code: 12/12 pass, 96 checks, every invariant OK after every scenario. F12 took 148 s; during the outage 10 FAILED + 10 OUTCOME_UNKNOWN; afterwards 10 DECLINED + 10 FAILED, a new payment CAPTURED 1 s after the outage ended. The 2 runs are consecutive, which meets the exit criterion.
-- **CI:** `full-stack.yml` on PR 14b. Its measured duration is below (P14-6: keep the pull_request trigger only if under 25 min).
+- **CI:** `full-stack.yml` on PR #55 (run 50597047633), green: **13 min 32 s** in total (jars 25 s, Compose 41 s, self-test 8 s, 12 scenarios 12 min 3 s). That is under the 25 min limit, so P14-6 keeps the pull_request trigger alongside the weekly run and the manual one.
 
