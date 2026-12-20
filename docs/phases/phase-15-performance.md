@@ -320,9 +320,98 @@ services/api-gateway, payment-service: percentiles-histogram on http.server.requ
 | P15-10 | **Durability, idempotency, outbox, signing, audit and timeouts are not tuning knobs** (§2.9) | "whatever gives the best number" |
 | P15-11 | **Simulator at the blueprint's 100–800 ms** for load runs (§2.3) | the E2E suite's 10–50 ms (would flatter time-to-terminal) |
 | P15-12 | **k6 from the official image, pinned by digest, CPU-capped** (§3) | a downloaded binary; Gatling/JMeter |
+| P15-13 | *(15a)* **The authorization-service concurrency fix ships in its own PR right after 15a**, with T1 ×3 before (this baseline) and after. 15a measures; it does not tune (§12.4) | fix it inside 15a (the harness PR would carry a behaviour change nobody measured in isolation) |
+| P15-14 | *(15a)* **MySQL container: limit 1536M, `temptable_max_ram` 128M** (was 1G and the 1 GiB default), buffer pool unchanged at 512M so runs stay comparable (§12.5) | keep 1G (the database thrashes under the invariants' GROUP BYs); a larger buffer pool (changes what is measured) |
+| P15-15 | *(15a)* **A run with a thrashing container is INVALID**: ≥ 200 major page faults/s over the window, read from the container's own cgroup. Memory % alone is reported, not judged (§12.5) | "≥ 95 % of the memory limit" (tried: it fired on Kafka, which keeps its limit full of page cache by design, while faulting ~0/s) |
 
 ---
 
 ## 12. Built
 
-(Filled in by 15a, 15b and 15c.)
+### 12.1 15a: the harness
+
+| Piece | Where |
+|---|---|
+| k6 workload: create+confirm, polling, 30 % manual capture, 5 % refunds, 85/10/5 card mix, dashboard reads; `SHAPE` constant/step/spike/noisy; warm-up and measure as separate tagged scenarios | `load-tests/k6/paystream.js` |
+| Runner: profiles smoke/t1/t2/step/spike/noisy/soak, stack in load mode, 50 merchants, samplers, k6 in Docker, invariants, report | `load-tests/run.sh`, `load-tests/lib.sh` |
+| Report and verdict (INVALID → FAIL → MISSED → PASS) | `load-tests/report.sh` → `var/load-report/<run>/report.md` + `report.json` |
+| Self-test of the harness (§8) | `load-tests/selftest.sh` |
+| Grafana dashboard fed by k6 remote write | `observability/grafana/dashboards/load-test.json` |
+| Usage | `load-tests/README.md` |
+
+### 12.2 Corrections to the design, found while building
+
+| Design said | Built | Why |
+|---|---|---|
+| enable `percentiles-histogram` on `http.server.requests` in the gateway and payment-service (§2.7) | payment-service already had it; the gateway needed **`spring.cloud.gateway.requests`** instead | proxied requests show up as `uri="UNKNOWN"` in the gateway's `http.server.requests`: the route is the only useful tag |
+| NFR latency judged server-side | judged on **k6's client-side number**, server-side shown beside it | on one host there is no network between k6 and the gateway, so client ≥ server: the stricter reading of the same NFR |
+| time-to-terminal over all payments | over the **normal paths**; the injected-timeout card (UNKNOWN → inquiry) reported on its own row | the UNKNOWN path waits for the inquiry schedule by design; mixing it in would make the NFR measure the schedule |
+| merchants created through the gateway | registered and logged in **directly at merchant-service**, API key and endpoint through the gateway | the gateway's per-IP sign-up limit (Phase 13) is right; a seed step is not a sign-up flood. The limit is not loosened |
+| VUs created on demand | the **whole VU pool preallocated** | lazy VU creation dropped 14 iterations in the first warm-up: an INVALID run |
+| Kafka lag "per group" | sampled every 15 s into `lags.csv` | the first T1 run showed why: every HTTP answer fast, one consumer group 2,000 messages behind |
+| invariants as written in Phase 14 | **I1, I3, I5, I8 rewritten as one-pass joins** (one query per side, joined in awk) | per-payment queries took minutes at 5,000 payments; failure messages unchanged; Phase 14 self-test 36/36, 5 mutants caught |
+| reporting verify with the E2E 120 s timeout | `VERIFY_TIMEOUT_S` (1800 s in load mode) | verify of 77,565 events took 131 s: about 1.7 ms per event, linear. The assertion is unchanged; only the wait. (A finding for 15c: verify cost grows with the archive) |
+| JVM flags | recorded in every report, including the **`_JAVA_OPTIONS` this machine sets** for every JVM | it changes what runs; a reader of the numbers has to know |
+
+### 12.3 Self-test (§8)
+
+`bash load-tests/selftest.sh`: **13/13**.
+- Offline (11): nearest-rank percentiles, "no data" is not 0 ms, histogram percentiles from bucket deltas summed across series and interpolated, and the verdict on synthetic inputs (PASS, MISSED, FAIL ×2, INVALID ×3, thrashing → INVALID, near the limit but not faulting → PASS).
+- On the stack (2): 1 VU for 5 payments/s → **INVALID, exit 1**; a planted lost acknowledgement → **I3 names `pay_00000000000000000000000000:missing`, FAIL, exit 1**.
+- **8 mutants, all caught**: dropped iterations ignored, error limit 5 %, NFR never missed, k6 saturation at 99 %, invariant failures uncounted, no interpolation, rank rounding, thrashing limit out of reach.
+
+Smoke (`20261220T093403Z-smoke`): PASS, 91 payments, every invariant OK.
+
+### 12.4 T1 baseline and the first finding: authorization can't keep up
+
+**T1 ×3** (7 payments/s, 2 min warm-up, 10 min measured; runs `20261220T123406Z-t1`, `20261220T130114Z-t1`, `20261220T132658Z-t1`; single host, k6 on 1 CPU; commit `bc22981` plus this PR's changes). Median (min–max) of the three runs, P15-7:
+
+| | Median (min–max) | Target | |
+|---|---|---|---|
+| Payments acknowledged in the window | 4,201 each (7.0/s) | | |
+| Request failure rate · dropped iterations | 0 % · 0 in every run | < 1 % · 0 | ✅ |
+| Invariants I1–I9 after the load | 9/9 in every run | all | ✅ |
+| POST /v1/payments p99, k6 | **53.6 ms** (49.7–56.0) | < 300 ms | met |
+| … payment-service alone (server histogram) | 40.6 ms (40.0–42.0) | | |
+| GET /v1/payments/{id} p99, k6 | **26.7 ms** (25.5–27.4) | < 100 ms | met |
+| … payment-service alone | 15.2 ms (14.9–16.0) | | |
+| confirm → AUTHORIZED/DECLINED p95, normal paths | **308 s** (302–367) | < 3 s | **missed** |
+| … p50 | 151 s (146–190) | | |
+| … injected bank timeout path (UNKNOWN → inquiry), p95 | 512 s (505–597) | | (reported, not judged) |
+| ledger lag p99 | 142 ms (139–144) | < 5 s | met |
+| read-model lag p99 | 155 ms (154–155) | < 10 s | met |
+| first webhook attempt p95 | 150 ms (149–153) | < 5 s | met |
+| host CPU avg · authorization JVM · MySQL container | 52 % · 9 % · 38 % | | |
+| authorization consumer lag at the end of the window | 2,034 (2,025–2,377) messages, growing all window | | |
+| every other consumer group, max lag | ≤ 11 messages | | |
+| major page faults/s (MySQL · Kafka) | 0.0 · ≤ 3.5 | < 200 | valid |
+
+Verdict of each run: **MISSED** (exit 2): correct, one NFR target missed, recorded as a finding. The runs shared one database, growing from 23,253 to 33,337 payments; nothing drifted with it. (The "MB in all schemas" figure in these three reports is stale: `information_schema` caches table statistics for 24 h. The harness now reads them fresh: 805 MB after the runs, larger than the 512 MB buffer pool, a fact for the soak test.)
+
+Earlier attempts, kept for the record:
+- `20261220T100722Z-t1` INVALID: 14 dropped iterations in the warm-up (lazy VUs; fixed by preallocating);
+- `20261220T103147Z-t1` MISSED with the same picture (terminal p95 318 s);
+- `20261220T105454Z-t1` FAIL on I7 only: verify took 131 s against a 120 s wait (data correct; `VERIFY_TIMEOUT_S`);
+- `20261220T111846Z-t1` broken by the database thrashing (§12.5).
+
+**The finding.** Every HTTP answer is fast and every invariant holds, but a confirmed payment takes **minutes** to reach AUTHORIZED: the NFR is 3 s. The resource view says why:
+- authorization-service JVM ~9 % CPU, host CPU ~55 %, MySQL ~40 %: nothing is saturated;
+- the authorization consumer group's lag grows for the whole window (2,068 messages at the end of the first run) and drains for ~7 minutes after the load stops.
+
+**Little's law.** Concurrency = throughput × time per call. The consumer has **4 threads** (`concurrency: 4`) and each holds its thread for the bank call: 100–800 ms, ~450 ms average. So its capacity is 4 / 0.45 s ≈ **8.9 calls/s**. T1 needs ~11 bank calls/s (7 authorizations, ~2 captures, ~0.4 refunds, plus inquiries). A queue that receives more than it can serve grows without bound, however fast each answer is.
+
+This contradicts blueprint §13.6, which predicted MySQL as the first bottleneck. It's neither CPU nor the database: a **thread budget** sized below the arrival rate. The topic has 12 partitions, so 12 threads fit without any other change. That's P15-13: its own PR, measured before and after.
+
+### 12.5 A second finding: the database container was too small (run 3 of the first baseline)
+
+The third run of the first baseline broke: all 4,201 creates in its window refused. Evidence:
+- merchant-service: `Connection is not available, request timed out after 2000ms (total=10, active=10, idle=0, waiting=12)`, then 503s; the gateway's API-key checks timed out, so every create was refused;
+- payment-service: every scheduler and consumer failing to get a connection;
+- MySQL at 80–105 % CPU (runs 1 and 2: ~40 %), and even `SET autocommit` piling up hundreds of seconds of wait: every statement was queueing;
+- **load average 28 on 4 CPUs, IO pressure 95 %, ~500 MB/s of disk reads, mysqld the only process in D state**;
+- but InnoDB served almost everything from memory (1,707 disk reads of 45 M), and all data is 366 MB, well inside the 512 MB buffer pool.
+
+The cause: the MySQL container's **1 GiB limit**. mysqld's memory grows with temp tables (the invariants' GROUP BYs; `temptable_max_ram` defaults to 1 GiB on its own), ~200 pooled connections and performance_schema, and it doesn't give memory back. It went 844 MB (run 1) → 1,019 MB (end of run 2) → 1,020 of 1,024 MiB. At the limit the kernel keeps evicting mysqld's file pages and mysqld reads them straight back. **A database at its memory limit doesn't fail: it thrashes**, and everything above it times out.
+
+Fixed in Compose (P15-14). The harness now reads each container's major page faults over the window and calls such a run **INVALID** (P15-15). A first attempt judged memory % instead. It fired on Kafka (one sample at 99.9 %) although Kafka was faulting ~0/s: Kafka fills its limit with page cache by design. The fault rate is the signal; memory % is reported only.
+

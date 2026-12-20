@@ -19,7 +19,10 @@ CONSUMER_GROUPS="${CONSUMER_GROUPS:-authorization-service ledger-service notific
 activity_lines() { cat "$FILES_DIR"/activity-*.csv* 2>/dev/null | grep -v '^request_id,\|^TRAILER,'; }
 ledger_metrics() { curl -s -m 5 "$LEDGER_MGMT/actuator/prometheus"; }
 reporting_verify() {
-  curl -s -m 120 -X POST "$REPORTING_MGMT/actuator/projections" -H "Authorization: Bearer $OPS_TOKEN" \
+  # The rebuild check replays the whole event log (~1.7 ms per event here): 120 s suits the Phase 14
+  # suite; a load run's tens of thousands of events need more (load-tests/run.sh sets 1800). The
+  # verdict ("ok", 0 differences) is the same either way; only the wait for it changes.
+  curl -s -m "${VERIFY_TIMEOUT_S:-120}" -X POST "$REPORTING_MGMT/actuator/projections" -H "Authorization: Bearer $OPS_TOKEN" \
     -H 'Content-Type: application/json' -d '{"action":"verify"}'
 }
 unhealthy() { health_report; }
@@ -69,19 +72,20 @@ quiesce() {
 
 # I1 no duplicate capture; the bank and payment_db agree (the bank's own activity file)
 inv_I1() {
-  local bank bad
+  local bad
   # per payment (request ids start with pay_...): approved authorizations, successful captures, captured sum
-  bank=$(activity_lines | awk -F, '{ split($1, r, ":"); p = r[1] }
-    $2 == "authorize" && $3 == "APPROVED" { a[p]++; seen[p] = 1 }
-    $2 == "capture" && $3 == "SUCCEEDED" { c[p]++; s[p] += $4; seen[p] = 1 }
-    END { for (p in seen) print p, a[p] + 0, c[p] + 0, s[p] + 0 }' \
-    | while read -r p a c s; do [[ -n $p ]] && echo "$(hexid "$p") $a $c $s"; done)
-  bad=$(scope_payments | awk -F'\t' -v bank="$bank" '
-    BEGIN { n = split(bank, l, "\n"); for (i = 1; i <= n; i++) { split(l[i], f, " "); A[f[1]] = f[2]; C[f[1]] = f[3]; S[f[1]] = f[4] } }
+  # Joined in one awk pass from two streams (file arguments, not -v strings: a load run has tens of
+  # thousands of payments, more than a command line holds). The first stream always has a line.
+  bad=$(awk -F'\t' 'FNR == NR { split($0, f, " "); A[f[1]] = f[3]; C[f[1]] = f[4]; S[f[1]] = f[5]; next }
     NF { if (C[$1] + 0 > 1) printf " %s:%d-captures-at-bank", $1, C[$1]
          if (A[$1] + 0 > 1) printf " %s:%d-authorizations-at-bank", $1, A[$1]
          if (S[$1] + 0 != $4) printf " %s:bank-captured-%d-vs-payment-%d", $1, S[$1] + 0, $4
-         if ($4 > $3) printf " %s:captured-%d>authorized-%d", $1, $4, $3 }')
+         if ($4 > $3) printf " %s:captured-%d>authorized-%d", $1, $4, $3 }' \
+    <(activity_lines | awk -F, '{ split($1, r, ":"); p = r[1] }
+        $2 == "authorize" && $3 == "APPROVED" { a[p]++; seen[p] = 1 }
+        $2 == "capture" && $3 == "SUCCEEDED" { c[p]++; s[p] += $4; seen[p] = 1 }
+        END { for (p in seen) print p, a[p] + 0, c[p] + 0, s[p] + 0 }' | hexids; echo) \
+    <(scope_payments))
   if [[ -z $bad ]]; then inv I1 pass "(bank file and payment_db agree; at most one capture per payment)"
   else inv I1 fail "$bad"; fi
 }
@@ -100,14 +104,16 @@ inv_I2() {
 
 # I3 no acknowledged payment lost: each one exists and ended where it must
 inv_I3() {
-  local bad="" n=0 p want sc got
-  while read -r p want sc; do
-    [[ $sc == "$SCENARIO" && -n $p ]] || continue; n=$((n + 1))
-    got=$(sql "SELECT status FROM $PDB.payments WHERE id = $(uuid "$p")")
-    if [[ -z $got ]]; then bad+=" $p:missing"
-    elif [[ $want == TERMINAL ]]; then [[ $got =~ $TERMINAL_RE ]] || bad+=" $p:$got"
-    elif [[ $got != "$want" ]]; then bad+=" $p:$got(want-$want)"; fi
-  done <"$STATE/acked"
+  local bad n
+  n=$(awk -v s="$SCENARIO" '$3 == s && $1 != ""' "$STATE/acked" 2>/dev/null | grep -c .)
+  # one query for the scope's statuses, joined with the acknowledgements (HEX pub_id expected)
+  bad=$(awk -F'\t' -v re="$TERMINAL_RE" 'FNR == NR { st[$1] = $2; next }
+      { split($0, f, " "); p = f[2]; want = f[3]; got = st[f[1]]
+        if (got == "") printf " %s:missing", p
+        else if (want == "TERMINAL") { if (got !~ re) printf " %s:%s", p, got }
+        else if (got != want) printf " %s:%s(want-%s)", p, got, want }' \
+    <(sql "SELECT HEX(id), status FROM $PDB.payments WHERE merchant_id IN ($MERS)"; echo) \
+    <(awk -v s="$SCENARIO" '$3 == s && $1 != "" { print $1, $2 }' "$STATE/acked" 2>/dev/null | hexids))
   if [[ -z $bad ]]; then inv I3 pass "($n acknowledged, all present and where they must be)"
   else inv I3 fail "$bad"; fi
 }
@@ -136,16 +142,16 @@ inv_I4() {
 
 # I5 refunded <= captured; refunds agree with the payment and with the bank
 inv_I5() {
-  local rows bad bankref
-  rows=$(sql "SELECT HEX(p.id), p.amount_captured, p.amount_refunded,
-      (SELECT COALESCE(SUM(r.amount), 0) FROM $PDB.refunds r WHERE r.payment_id = p.id AND r.status = 'SUCCEEDED')
-      FROM $PDB.payments p WHERE p.merchant_id IN ($MERS)")
-  bankref=$(activity_lines | awk -F, '$2 == "refund" && $3 == "SUCCEEDED" { split($1, r, ":"); s[r[1]] += $4 } END { for (p in s) print p, s[p] }' \
-    | while read -r p s; do echo "$(hexid "$p") $s"; done)
-  bad=$(awk -F'\t' -v bank="$bankref" 'BEGIN { n = split(bank, l, "\n"); for (i = 1; i <= n; i++) { split(l[i], f, " "); b[f[1]] = f[2] } }
+  local bad
+  bad=$(awk -F'\t' 'FNR == NR { split($0, f, " "); b[f[1]] = f[3]; next }
       NF { if ($3 > $2) printf " %s:refunded-%d>captured-%d", $1, $3, $2
         if ($4 != $3) printf " %s:refunds-%d-vs-payment-%d", $1, $4, $3
-        if ((b[$1] + 0) != $3) printf " %s:bank-refunded-%d-vs-%d", $1, b[$1] + 0, $3 }' <<<"$rows")
+        if ((b[$1] + 0) != $3) printf " %s:bank-refunded-%d-vs-%d", $1, b[$1] + 0, $3 }' \
+    <(activity_lines | awk -F, '$2 == "refund" && $3 == "SUCCEEDED" { split($1, r, ":"); s[r[1]] += $4 }
+        END { for (p in s) print p, s[p] }' | hexids; echo) \
+    <(sql "SELECT HEX(p.id), p.amount_captured, p.amount_refunded,
+        (SELECT COALESCE(SUM(r.amount), 0) FROM $PDB.refunds r WHERE r.payment_id = p.id AND r.status = 'SUCCEEDED')
+        FROM $PDB.payments p WHERE p.merchant_id IN ($MERS)"))
   if [[ -z $bad ]]; then inv I5 pass "(refunds <= captures, agreeing with refunds table and bank)"
   else inv I5 fail "$bad"; fi
 }
@@ -186,24 +192,30 @@ inv_I7() {
 # payment.captured delivery to it. Counted from payment_db, not from what the client saw: a payment
 # whose answer was lost (F10) must still be notified. Acknowledged payments are also named one by one.
 inv_I8() {
-  local hexes bad="" n=0 h p captured told
+  local hexes inlist="" h bad n
   hexes=$(awk -v s="$SCENARIO" '$1 == s { print $2 }' "$STATE/endpoints" 2>/dev/null)
   if [[ -z $hexes ]]; then inv I8 pass "(n/a: no webhook endpoint in this scenario)"; return; fi
-  for h in $hexes; do
-    captured=$(sql "SELECT COUNT(*) FROM $PDB.payments WHERE merchant_id = UNHEX('$h') AND amount_captured > 0")
-    told=$(sql "SELECT COUNT(DISTINCT e.object_id) FROM $NDB.webhook_events e JOIN $NDB.webhook_deliveries d ON d.event_id = e.id
-                WHERE e.merchant_id = UNHEX('$h') AND e.type = 'payment.captured' AND d.status = 'SUCCEEDED'")
-    n=$((n + captured))
-    [[ $told == "$captured" ]] || bad+=" merchant $h: $told of $captured told;"
-    while IFS=$'\t' read -r p; do
-      [[ -z $p ]] && continue
-      [[ $(sql "SELECT COUNT(*) FROM $NDB.webhook_events e JOIN $NDB.webhook_deliveries d ON d.event_id = e.id
-                WHERE e.object_id = '$p' AND e.type = 'payment.captured' AND d.status = 'SUCCEEDED'") == 1 ]] \
-        || bad+=" $p"
-    done < <(awk -v s="$SCENARIO" '$3 == s { print $1 }' "$STATE/acked" | while read -r p; do
-               [[ $(sql "SELECT COUNT(*) FROM $PDB.payments WHERE id = $(uuid "$p") AND merchant_id = UNHEX('$h') AND amount_captured > 0") == 1 ]] && echo "$p"
-             done)
-  done
+  for h in $hexes; do inlist+="${inlist:+,}UNHEX('$h')"; done
+  # Grouped queries instead of one query per payment (Phase 15: thousands of payments per run).
+  # Streams: C captured per merchant, T told per merchant, P captured payment ids, D SUCCEEDED
+  # payment.captured deliveries per payment (public id), A the acknowledged payments of the scenario.
+  bad=$(awk -F'\t' -v hexes="$hexes" '
+      $1 == "C" { cap[$2] = $3 } $1 == "T" { told[$2] = $3 } $1 == "P" { captured[$2] = 1 }
+      $1 == "D" { del[$2] = $3 } $1 == "A" { split($2, f, " "); if (captured[f[1]] && del[f[2]] + 0 != 1) miss = miss " " f[2] }
+      END { n = split(hexes, hs, "\n")
+            for (i = 1; i <= n; i++) if (hs[i] != "" && told[hs[i]] + 0 != cap[hs[i]] + 0)
+              printf " merchant %s: %d of %d told;", hs[i], told[hs[i]], cap[hs[i]]
+            printf "%s", miss }' \
+    <(sql "SELECT 'C', HEX(merchant_id), COUNT(*) FROM $PDB.payments
+           WHERE merchant_id IN ($inlist) AND amount_captured > 0 GROUP BY merchant_id"
+      sql "SELECT 'T', HEX(e.merchant_id), COUNT(DISTINCT e.object_id) FROM $NDB.webhook_events e
+           JOIN $NDB.webhook_deliveries d ON d.event_id = e.id
+           WHERE e.merchant_id IN ($inlist) AND e.type = 'payment.captured' AND d.status = 'SUCCEEDED' GROUP BY e.merchant_id"
+      sql "SELECT 'P', HEX(id) FROM $PDB.payments WHERE merchant_id IN ($inlist) AND amount_captured > 0"
+      sql "SELECT 'D', e.object_id, COUNT(*) FROM $NDB.webhook_events e JOIN $NDB.webhook_deliveries d ON d.event_id = e.id
+           WHERE e.merchant_id IN ($inlist) AND e.type = 'payment.captured' AND d.status = 'SUCCEEDED' GROUP BY e.object_id"
+      awk -v s="$SCENARIO" '$3 == s && $1 != "" { print $1 }' "$STATE/acked" 2>/dev/null | hexids | awk '{ printf "A\t%s %s\n", $1, $2 }'))
+  n=$(sql "SELECT COUNT(*) FROM $PDB.payments WHERE merchant_id IN ($inlist) AND amount_captured > 0")
   if [[ -z $bad ]]; then inv I8 pass "($n captured payments, each with one SUCCEEDED payment.captured delivery)"
   else inv I8 fail "no SUCCEEDED delivery:$bad"; fi
 }

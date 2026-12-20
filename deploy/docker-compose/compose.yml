@@ -42,6 +42,9 @@ services:
       - --sync-binlog=1                            # durability: fsync binlog on every commit
       - --binlog-expire-logs-seconds=604800        # keep 7 days (point-in-time recovery, CDC later)
       - --innodb-buffer-pool-size=512M
+      # In-memory internal temp tables (GROUP BY, DISTINCT) are capped here and spill to disk beyond
+      # it. The default cap is 1 GiB, the whole container limit on its own (Phase 15, T1 run 3).
+      - --temptable-max-ram=128M
       - --max-connections=300
       - --slow-query-log=ON
       - --long-query-time=0.1                      # log queries slower than 100 ms
@@ -57,7 +60,11 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1G
+          # Budget: buffer pool 512M + temp tables 128M + ~200 pooled connections' buffers +
+          # performance_schema + the server itself. At 1G mysqld reached its limit under the Phase 15
+          # T1 load and the kernel kept evicting its file pages: 500 MB/s of re-reads, every query
+          # waiting, pools exhausted, 503s. A database at its memory limit thrashes; it does not fail.
+          memory: 1536M
 
   redis:
     image: redis:7.4.7-alpine
@@ -144,6 +151,9 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.retention.time=7d
       - --web.enable-lifecycle
+      # Phase 15: k6 pushes its metrics here (remote write) for the load-test dashboard. Local only:
+      # this Prometheus listens on the laptop, like the rest of Compose.
+      - --web.enable-remote-write-receiver
     ports:
       - "${PROMETHEUS_HOST_PORT:-9090}:9090"
     volumes:
