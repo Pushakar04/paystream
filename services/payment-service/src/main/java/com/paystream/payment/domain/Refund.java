@@ -85,6 +85,9 @@ public class Refund extends BaseEntity {
     @Column(name = "step_attempt", nullable = false)
     private int stepAttempt;
 
+    @Column(name = "inquiry_not_sent", nullable = false)
+    private int inquiryNotSent;
+
     @Enumerated(EnumType.STRING)
     @JdbcTypeCode(SqlTypes.VARCHAR)
     @Column(name = "next_action", length = 8)
@@ -207,6 +210,7 @@ public class Refund extends BaseEntity {
         requirePending("be inquired about");
         this.step = RefundStep.INQUIRE;
         this.stepAttempt = 0;
+        this.inquiryNotSent = 0;
         sendAt(firstInquiryAt, now);
     }
 
@@ -216,6 +220,15 @@ public class Refund extends BaseEntity {
         this.nextAction = NextAction.SEND;
         this.nextActionAt = Objects.requireNonNull(at, "at");
         this.updatedAt = now;
+    }
+
+    /** P14-11: the last inquiry never reached the bank; ask again at {@code at}, budget intact. */
+    public void inquiryNotSent(Instant at, Instant now) {
+        if (step != RefundStep.INQUIRE) {
+            throw new IllegalStateException("Refund " + publicId() + " is not inquiring");
+        }
+        this.inquiryNotSent++;
+        sendAt(at, now);
     }
 
     /** An inquiry was sent: only the command id is new; the bank request id never changes. */
@@ -340,6 +353,10 @@ public class Refund extends BaseEntity {
 
     public UUID currentCommandId() {
         return currentCommandId;
+    }
+
+    public int inquiryNotSent() {
+        return inquiryNotSent;
     }
 
     public int stepAttempt() {

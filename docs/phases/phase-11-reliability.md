@@ -140,6 +140,7 @@ The real risk is different. Commands and inquiries share the same 4 threads. Whe
 
 **Decision (P11-5).**
 - **Inquiry bulkhead = 2** of the 4 consumer threads (a semaphore, no wait). An inquiry that finds the bulkhead full answers `Unknown(ACQUIRER_UNREACHABLE)` at once, and the saga's backoff tries again later. Operations always keep ≥ 2 threads.
+  - **Corrected in Phase 14 (P14-11).** "The saga's backoff tries again later" was the flaw: a refused inquiry spent a whole backoff step (2 s → 10 s → 60 s → 5 m) without asking the bank. After a bank outage the inquiries fall due together, the bulkhead refuses most of them, and payments slid to the 5-minute step or STUCK (F12, `docs/phases/phase-14-failure-testing.md`). Now an inquiry answered `acquirer_unreachable` (never sent) is asked again after 5 s ±50 % and spends no step, at most 30 times per inquiry phase.
 - **No operations bulkhead**: the consumer concurrency already is one. It's documented as the bulkhead, with a test showing that 4 slow authorizations hold exactly 4 calls.
 
 ### 2.5 Challenge: retry at one layer only (P11-6)

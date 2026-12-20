@@ -68,6 +68,9 @@ public class SagaInstance implements Persistable<UUID> {
     @Column(name = "step_attempt", nullable = false)
     private int stepAttempt;
 
+    @Column(name = "inquiry_not_sent", nullable = false)
+    private int inquiryNotSent;
+
     @Enumerated(EnumType.STRING)
     @JdbcTypeCode(SqlTypes.VARCHAR)
     @Column(name = "next_action", length = 8)
@@ -129,6 +132,7 @@ public class SagaInstance implements Persistable<UUID> {
         this.step = SagaStep.INQUIRE;
         this.inquiryOperation = operation;
         this.stepAttempt = 0;
+        this.inquiryNotSent = 0;
         this.nextAction = NextAction.SEND;
         this.nextActionAt = firstInquiryAt;
         this.updatedAt = now;
@@ -140,6 +144,15 @@ public class SagaInstance implements Persistable<UUID> {
         this.nextAction = NextAction.SEND;
         this.nextActionAt = at;
         this.updatedAt = now;
+    }
+
+    /**
+     * P14-11: the last inquiry never reached the bank; ask again at {@code at}. Counted so that the
+     * backoff skips it and the allowance is bounded.
+     */
+    void inquiryNotSent(Instant at, Instant now) {
+        this.inquiryNotSent++;
+        sendAt(at, now);
     }
 
     /** The step's next command was sent. Same operation, same key: only the command id is new. */
@@ -248,6 +261,10 @@ public class SagaInstance implements Persistable<UUID> {
 
     public Long captureAmount() {
         return captureAmount;
+    }
+
+    public int inquiryNotSent() {
+        return inquiryNotSent;
     }
 
     public int stepAttempt() {

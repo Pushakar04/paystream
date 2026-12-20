@@ -131,6 +131,11 @@ paystream:
     # expires, a refund for refund-retry-for.
     never-sent-backoff: 1s, 2s, 5s, 10s, 30s, 60s
     refund-retry-for: 1h
+    # Phase 14 (P14-11): an inquiry authorization-service never sent (breaker open, bulkhead full)
+    # spends no step of inquiry-backoff: asked again after delay ±50 %, at most limit times per phase.
+    inquiry-not-sent:
+      delay: 5s
+      limit: 30
     scheduler:
       enabled: ${SAGA_SCHEDULER_ENABLED:true}
       interval: 1s
