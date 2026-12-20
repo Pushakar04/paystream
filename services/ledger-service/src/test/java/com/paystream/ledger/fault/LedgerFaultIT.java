@@ -72,6 +72,13 @@ class LedgerFaultIT extends AbstractLedgerKafkaIT {
         String merchant = PublicIds.newId(IdPrefix.MERCHANT);
         String payment = PublicIds.newId(IdPrefix.PAYMENT);
 
+        // Warm-up: wait until the consumer has its partitions and has booked one event. Without
+        // this the timed reset below races the consumer's start-up (several seconds on a busy CI
+        // runner): the reset then hits only idle connections and the test proves nothing.
+        String warmUp = PublicIds.newId(IdPrefix.PAYMENT);
+        publish(captured(merchant, warmUp, 1_000));
+        await("warm-up booked", () -> entriesFor(warmUp) == 1);
+
         // every round trip 150 ms late: the posting transaction takes about a second
         DB.latency(Duration.ofMillis(150));
         publish(captured(merchant, payment, 125_000));

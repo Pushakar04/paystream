@@ -78,11 +78,17 @@ class ErrorHandlerTest {
                         "JDBC rollback failed", new SQLException("Connection is closed"));
         rollbackFailed.initApplicationException(
                 new RecoverableDataAccessException("Communications link failure"));
+        // Phase 14: COMMIT broke, then the rollback failed; Spring attaches no application
+        // exception
+        TransactionSystemException commitThenRollbackFailed =
+                new TransactionSystemException(
+                        "JDBC rollback failed", new SQLException("Connection is closed"));
         for (RuntimeException e :
                 new RuntimeException[] {
                     new CannotAcquireLockException("lock wait timeout"),
                     new RecoverableDataAccessException("Communications link failure"),
                     rollbackFailed,
+                    commitThenRollbackFailed,
                 }) {
             for (int attempt = 0; attempt < 20; attempt++) { // unbounded: it never gives up
                 assertThat(handle(e)).as(e.getClass().getSimpleName()).isFalse();
