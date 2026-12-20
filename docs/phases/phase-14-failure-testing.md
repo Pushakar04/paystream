@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design merged (PR #51). **14a built** (§12): the suite, invariants I1–I9 with their self-test, scenarios F1–F4, F9, F10. 14b next. Decisions P14-1..10 (§11) taken with the recommended option under the standing instruction to continue autonomously; each can be overruled |
+| **Status** | **Complete** (pending the PR 14b merge): design #51, first finding fixed #52, 14a #53, second finding fixed #54 (P14-11), 14b: F5–F8, F11, F12, CI job (§12.5). **Exit criterion met: 12/12 green on two consecutive runs.** Decisions P14-1..10 (§11) taken with the recommended option under the standing instruction to continue autonomously; each can be overruled |
 | **Branch** | `phase/14-failure-testing` (design), then `phase/14a-full-stack-suite`, `phase/14b-remaining-scenarios` |
 | **Blueprint sections** | §2.2 NFR "Correctness", §2.4 failure scenarios F1–F12, §19.2 row 14 |
 | **Exit criteria (blueprint §19.2)** | "All 10 scenarios automated and green". **Corrected (§2.1): §2.4 lists twelve (F1–F12); all twelve**, on one full stack, each followed by the global invariant check, green on two consecutive runs |
@@ -295,7 +295,39 @@ None of these was a product bug. They are listed because a suite that is green t
 | I8 passed with "0 captured payments" in F10 | I8 started from the client's acknowledged list, so a payment whose answer was lost (exactly F10's case) would never be checked | I8 now counts every captured payment of the merchant in payment_db, keeps the per-payment check, and has a new planted violation (the 33rd self-test case) |
 | The first run hung after F2's race | A bare `wait` also waited for the service JVMs this shell had started | Each race waits for its own request pids; `finish` ignores a second Ctrl-C so the stack is always stopped |
 
-### 12.4 Still to do (14b)
+### 12.4 Built in 14a, finished in 14b
 
-F5, F6, F7, F8, F11 and F12; the simulator's `/_sim/outage` and `/_sim/stats`; the CI job (with its measured duration); the learning doc; and the exit criterion itself: twelve of twelve, twice in a row.
+Everything §12.4 listed in 14a is now built; see §12.5.
+
+### 12.5 Built in 14b
+
+| Scenario | What it injects | What it proved (the run's own numbers) |
+|---|---|---|
+| F5 bank timeout | `tok_timeout_then_success`: approved, answer after the 2 s read timeout | AUTHORIZATION_PENDING → OUTCOME_UNKNOWN → CAPTURED in about 6 s; the bank saw `:authorize:1` once and never `:authorize:2` |
+| F6 duplicates, out of order | every event of a captured payment read back and **published again, newest first** | ledger, notification, reconciliation, reporting all read the copies (lag 0); one booking, one webhook per event, the same reporting row (checksum) |
+| F7 ledger down | ledger-service stopped, 5 payments captured | captures don't wait for the books; restarted, 5 bookings, one each; no refund or cancel to "compensate" |
+| F8 receiver down | the sample receiver stopped | every delivery DEAD after 4 attempts (`schedule_exhausted`); redelivered → all SUCCEEDED, every signature verified |
+| F11 poison message | a malformed `payment.captured` on the payment's own partition, ahead of its next events | each of the 4 consumers dead-lettered it exactly once (`<topic>.<group>.dlt`); the payment behind it captured and booked; I6 accepts exactly these 4 dead letters |
+| F12 bank 503s | `/_sim/outage`: every operation 503, before anything is recorded | the breaker opened after 10 calls, so **10 of 20** authorizations reached the bank (measured at the bank, `/_sim/stats`); 10 FAILED at once (never sent), 10 UNKNOWN resolved DECLINED within 115 s (P14-11); no authorization sent again; the breaker closed after its probes |
+
+**Simulator:** `POST /_sim/outage {"enabled":true|false}` and `GET /_sim/stats` (§5), test first, two mutants caught (the outage left on by reset; a call recorded before the 503).
+
+**Suite fixes found on the way:**
+- **A false pass in the tooling.** Under `set -o pipefail`, `! producer | grep -q x` is *true* when `x` is present: grep stops at its first match and the producer dies of SIGPIPE. It made F12's "wait until resolved" return at once. Every such pipeline now captures the output first, then matches (§12.3 lists the 14a ones).
+- `pubid` (hexid's inverse) to turn rows back into public ids, with a round-trip self-test (35/35).
+
+**Evidence**
+
+| Test | Result |
+|---|---|
+| T14-a, twelve scenarios, two consecutive runs | **green**: `20261220T070859Z-3239` and `20261220T072116Z-6880` (on commit 018377e, the 14b code), about 11 min each, 0 failed checks, every invariant OK after every scenario |
+| T14-b self-test | 35/35 |
+| T14-d simulator | `AcquirerSimulatorIT` +3 tests; module 28 unit + 15 IT |
+| T14-e CI | `.github/workflows/full-stack.yml`, duration measured on PR 14b (§12.6) |
+| Second finding | P14-11, PR #54: F12 resolution from 74–1,622 s down to 95–115 s |
+
+### 12.6 Second run and CI
+
+- **Run #2**, `20261220T072116Z-6880`, on the 14b code: 12/12 pass, 96 checks, every invariant OK after every scenario. F12 took 148 s; during the outage 10 FAILED + 10 OUTCOME_UNKNOWN; afterwards 10 DECLINED + 10 FAILED, a new payment CAPTURED 1 s after the outage ended. The 2 runs are consecutive, which meets the exit criterion.
+- **CI:** `full-stack.yml` on PR 14b. Its measured duration is below (P14-6: keep the pull_request trigger only if under 25 min).
 
