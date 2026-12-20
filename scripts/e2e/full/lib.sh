@@ -105,7 +105,24 @@ pubid() {
   for ((i = 0; i < 130; i += 5)); do out+=${alphabet:$((2#${bits:i:5})):1}; done
   echo "${1}_$out"
 }
-uuid() { echo "UNHEX('$(hexid "$1")')"; }   # SQL expression for the BINARY(16) behind a public id
+uuid() { echo "UNHEX('$(hexid "$1")')"; }
+# hexids -> reads lines whose first field is a public id and prints each line prefixed with that
+# id's hex: "HEX <line>". hexid in awk, so the invariants handle tens of thousands of payments
+# (Phase 15 load runs) in one pass instead of one bash call per payment.
+AWK_HEXID='function b32hex(s,   a, i, j, v, bits, hex, n) {
+    sub(/^[^_]*_/, "", s); s = toupper(s); a = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"; bits = ""
+    for (i = 1; i <= length(s); i++) {
+      v = index(a, substr(s, i, 1)) - 1
+      for (j = 4; j >= 0; j--) bits = bits (int(v / 2 ^ j) % 2)
+    }
+    bits = substr(bits, 3); hex = ""
+    for (i = 1; i <= 128; i += 4) {
+      n = 0; for (j = 0; j < 4; j++) n = n * 2 + substr(bits, i + j, 1)
+      hex = hex substr("0123456789ABCDEF", n + 1, 1)
+    }
+    return hex
+  }'
+hexids() { awk "$AWK_HEXID"' NF { print b32hex($1), $0 }'; }   # SQL expression for the BINARY(16) behind a public id
 
 # -- merchants. new_merchant LABEL -> KEY (test API key), ACCESS, MER (mer_), MER_HEX; recorded in
 # $STATE/merchants (one line per scenario merchant: scenario, mer_, UUID hex, email).

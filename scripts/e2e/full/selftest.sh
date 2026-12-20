@@ -158,6 +158,9 @@ check '[[ $RT == pay_01MA8XA0WSEK9VWZ2CSDARD46M && $(pubid whd 0123456789ABCDEF0
   "pubid is hexid's inverse (round trip of a real payment id)" "$RT"
 RT=$(hexid "$(pubid whd 3FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF)")
 check '[[ $RT == 3FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF ]]' "  and the reverse round trip, high bits included" "$RT"
+RT=$(printf '%s x\n' pay_01MA8XA0WSEK9VWZ2CSDARD46M "$(pubid whd 3FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF)" | hexids | cut -d' ' -f1 | paste -sd' ')
+check '[[ $RT == "$(hexid pay_01MA8XA0WSEK9VWZ2CSDARD46M) 3FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF" ]]' \
+  "hexids (the invariants' awk decoder) agrees with hexid" "$RT"
 
 check '[[ ! -s $OUT/sql-errors ]]' "no query failed during the self-test" "$(head -2 "$OUT/sql-errors" 2>/dev/null)"
 

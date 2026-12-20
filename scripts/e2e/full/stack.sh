@@ -6,6 +6,11 @@
 #   stuck outbox instead of 5 min; the ledger's invariant check every 5 s instead of 60 s.
 # F2 adds a second payment-service (8092) and a second gateway (8070) in front of it.
 # Sourced by run.sh after lib.sh.
+#
+# STACK_MODE=load (Phase 15, load-tests/run.sh): none of the shorter timers, and the simulator at its
+# configured latency (blueprint: 100-800 ms). JVM options come from E2E_JVM_OPTS either way.
+STACK_MODE="${STACK_MODE:-e2e}"
+STACK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # JVM options for every service: small heaps so 11 JVMs fit a 16 GB laptop or a CI runner.
 JVM_OPTS=(${E2E_JVM_OPTS:--Xmx384m -XX:+UseSerialGC -XX:TieredStopAtLevel=1})
@@ -37,12 +42,14 @@ health_of() {
   esac
 }
 PAYMENT_ARGS=(--paystream.shedding.outbox-age=20s --paystream.shedding.check-interval=1s)
+[[ $STACK_MODE == load ]] && PAYMENT_ARGS=()
 # start_svc NAME [EXTRA_ARGS...] -> launches the jar in the background; pid in $STATE/pids/NAME
 start_svc() {
   local name=$1; shift
   local args=() envs=()
   case $name in
-    simulator) envs=(ACQUIRER_FILES_DIR="$FILES_DIR" ACQUIRER_LATENCY_MIN=10ms ACQUIRER_LATENCY_MAX=50ms) ;;
+    simulator) envs=(ACQUIRER_FILES_DIR="$FILES_DIR")
+               [[ $STACK_MODE == load ]] || envs+=(ACQUIRER_LATENCY_MIN=10ms ACQUIRER_LATENCY_MAX=50ms) ;;
     payment) args=("${PAYMENT_ARGS[@]}" --paystream.outbox.instance-id="full-a-$RUN") ;;
     payment-b) envs=(SERVER_PORT=8092); args=("${PAYMENT_ARGS[@]}" --paystream.outbox.instance-id="full-b-$RUN") ;;
     ledger) args=(--paystream.ledger.invariants.interval=5s) ;;
@@ -53,6 +60,8 @@ start_svc() {
     gateway-b) envs=(PASSPORT_SIGNING_JWK="$(cat "$STATE/passport.jwk")"
                      SERVER_PORT=8070 MANAGEMENT_PORT=8170 PAYMENT_SERVICE_URL="$PAYMENT_B_URL") ;;
   esac
+  # load mode: the configured timers (only the instance id and the passport key stay)
+  [[ $STACK_MODE == load && $name =~ ^(ledger|notification)$ ]] && args=()
   env ${envs[@]+"${envs[@]}"} java "${JVM_OPTS[@]}" -jar "$(jar_of "$name")" --spring.profiles.active=local \
     ${args[@]+"${args[@]}"} "$@" >>"$LOGS/$name.log" 2>&1 &
   echo $! >"$STATE/pids/$name"
@@ -105,7 +114,7 @@ stack_up() {
   mkdir -p "$FILES_DIR"; : >"$STATE/webhook-secrets"
   # One passport signing key for both gateways, as every gateway instance shares one in a deployment
   # (F2 runs two). LOCAL-ONLY, made for this run, under var/ (git-ignored).
-  (umask 077; java "$HERE/PassportKey.java" >"$STATE/passport.jwk") || { fail "could not make the passport key"; return 1; }
+  (umask 077; java "$STACK_DIR/PassportKey.java" >"$STATE/passport.jwk") || { fail "could not make the passport key"; return 1; }
   local name start; start=$(date +%s)
   for name in "${SERVICES[@]}"; do start_svc "$name"; done
   for name in "${SERVICES[@]}"; do
