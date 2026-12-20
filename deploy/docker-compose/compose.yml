@@ -144,6 +144,9 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.retention.time=7d
       - --web.enable-lifecycle
+      # Phase 15: k6 pushes its metrics here (remote write) for the load-test dashboard. Local only:
+      # this Prometheus listens on the laptop, like the rest of Compose.
+      - --web.enable-remote-write-receiver
     ports:
       - "${PROMETHEUS_HOST_PORT:-9090}:9090"
     volumes:

@@ -71,6 +71,9 @@ management:
     distribution:
       percentiles-histogram:
         http.server.requests: true
+        # Proxied requests show as uri="UNKNOWN" in http.server.requests; the gateway's own timer is
+        # tagged with routeId and method, so its buckets give per-route latency at the edge (Phase 15).
+        spring.cloud.gateway.requests: true
 
 paystream:
   # Graceful shutdown (P11-11): once readiness is DOWN, keep serving this long so the load balancer
