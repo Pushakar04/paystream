@@ -3,7 +3,7 @@
 COMPOSE      = docker compose --project-directory deploy/docker-compose -f deploy/docker-compose/compose.yml
 COMPOSE_FULL = $(COMPOSE) -f deploy/docker-compose/compose.kafka-cluster.yml
 
-.PHONY: help up up-lite down reset ps logs build test fmt run-merchant run-payment run-gateway run-acquirer run-authorization run-ledger run-recon run-notification run-reporting db-grants e2e e2e-12 e2e-11 e2e-10 e2e-09 e2e-08 e2e-07 e2e-06 e2e-05 e2e-04 e2e-03 e2e-02
+.PHONY: help up up-lite down reset ps logs build test fmt run-merchant run-payment run-gateway run-acquirer run-authorization run-ledger run-recon run-notification run-reporting db-grants e2e e2e-full e2e-full-selftest e2e-12 e2e-11 e2e-10 e2e-09 e2e-08 e2e-07 e2e-06 e2e-05 e2e-04 e2e-03 e2e-02
 
 help:           ## Show targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -79,6 +79,12 @@ run-reporting:  ## Run reporting-service against local infra (CQRS read models, 
 
 e2e:            ## End-to-end check of the latest phase: security hardening, operator tokens on the management port, masked JSON logs, the local-profile guard, gateway headers + 413/431, audit rows and append-only grants on the live MySQL (starts its own notification- and reporting-service; make up-lite + db-grants + merchant + gateway)
 	bash scripts/e2e/phase-13.sh
+
+e2e-full:       ## Phase 14 full-stack failure suite: starts all nine services + the sample receiver, breaks one thing per scenario (stops Kafka, Redis, MySQL on purpose and restores them), checks invariants I1-I9 after each; report in var/e2e-report/ (make up-lite + install; nothing else on the service ports)
+	bash scripts/e2e/full/run.sh
+
+e2e-full-selftest: ## Phase 14: proves each invariant check can fail (planted violations in throwaway schemas; needs only MySQL)
+	bash scripts/e2e/full/selftest.sh
 
 e2e-12:         ## End-to-end check of Phase 12: CQRS reporting, the list and the summary through the gateway, lag metrics, verify/rebuild, reporting down and catching up (starts its own simulator, authorization-, payment-, ledger- and reporting-service; make up-lite + merchant + gateway)
 	bash scripts/e2e/phase-12.sh

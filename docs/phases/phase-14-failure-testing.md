@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design (this document). Decisions P14-1..10 (§11) taken with the recommended option under the standing instruction to continue autonomously; each can be overruled |
+| **Status** | Design merged (PR #51). **14a built** (§12): the suite, invariants I1–I9 with their self-test, scenarios F1–F4, F9, F10. 14b next. Decisions P14-1..10 (§11) taken with the recommended option under the standing instruction to continue autonomously; each can be overruled |
 | **Branch** | `phase/14-failure-testing` (design), then `phase/14a-full-stack-suite`, `phase/14b-remaining-scenarios` |
 | **Blueprint sections** | §2.2 NFR "Correctness", §2.4 failure scenarios F1–F12, §19.2 row 14 |
 | **Exit criteria (blueprint §19.2)** | "All 10 scenarios automated and green". **Corrected (§2.1): §2.4 lists twelve (F1–F12); all twelve**, on one full stack, each followed by the global invariant check, green on two consecutive runs |
@@ -191,11 +191,14 @@ Each scenario: **fault → traffic → expected behaviour → restore**, then I1
 
 ```
 scripts/e2e/full/
-  run.sh             entry point: run.sh [F1 F2 …]; writes the report
-  lib.sh             shared helpers (call, check, sql, kafka, wait_until, report)
+  run.sh             entry point: run.sh [F1 F2 …]; restores what a scenario broke, then I1..I9
+  lib.sh             shared helpers (call, check, sql, hexid, kafka, docker_stop/start, wait_until)
   stack.sh           start/stop the nine services + receiver (+ second gateway/payment for F2)
-  invariants.sh      I1..I9
-  scenarios/f01-retries.sh … f12-retry-storm.sh
+  PassportKey.java   one LOCAL-ONLY passport signing key per run, shared by both gateways (§12.3)
+  invariants.sh      I1..I9, plus quiescence (when is the system "done"?)
+  selftest.sh        T14-b: every invariant against planted violations in throwaway schemas
+  report.sh          report.md + report.json under var/e2e-report/<run>/
+  scenarios/f01-retries.sh … f12-…
 simulators/acquirer-simulator/…/AcquirerController   /_sim/outage, /_sim/stats (14b)
 .github/workflows/full-stack.yml                       (14b)
 ```
@@ -248,3 +251,48 @@ Invariants vs examples (why "check the books" beats "check this response") · fa
 | P14-8 | **F10 as a MySQL restart**, labelled as such; failover drill in Phase 17 (§2.6) | skip F10 locally |
 | P14-9 | **Existing phase scripts unchanged** (§2.2) | refactor them onto the new library |
 | P14-10 | **F2 with a second gateway + payment-service** (§2.7) | one instance (not what F2 says) |
+
+---
+
+## 12. Built in 14a
+
+### 12.1 How to run it
+
+```bash
+make up-lite                                   # or make up (3 brokers)
+./mvnw -B -DskipTests install                  # every jar from this branch
+bash scripts/e2e/full/selftest.sh              # T14-b: the invariants can fail (about 10 s)
+bash scripts/e2e/full/run.sh                   # all scenarios; or run.sh F3 F10
+```
+
+Nothing else may run on the services' ports: the suite starts its own stack (about 20 s) and refuses to start beside another one. The report is written to `var/e2e-report/<run>/report.md` (and `.json`), along with every service's log.
+
+### 12.2 Evidence
+
+| Test | Result |
+|---|---|
+| T14-b invariant self-test | **33/33 as expected**: nine passes on clean data, 23 planted violations each reported as FAIL naming the offender, and no query failed |
+| T14-b, the checker's own mutants | 7 deliberate bugs in `invariants.sh` (I1 ignores a duplicate capture; I2 reads a missing gauge as 0; I3 skips missing payments; I4 compares counts only; I6 ignores the DLT delta; I7 skips verify; I8 accepts any delivery status): **7/7 caught** by the self-test |
+| T14-a, six scenarios, existing volume | **two consecutive green runs**: `20261220T050856Z-32335`, then `20261220T051550Z-1634` on the PR's commit; 55 scenario checks plus 54 invariant checks per run, about 5.5 min |
+| T14-a, fresh volume | **green**: `20261220T052304Z-8786`, right after `docker compose down -v` and `up` (Flyway built every schema from nothing) |
+| T14-c restore after failure | exercised for real: the first runs failed checks in F2, F3, F4, F9 and F10, and every following scenario still started healthy (I9) |
+
+Measured on this run's machine (Linux, 4 CPUs, 15.7 GB, one Kafka broker). F2 showed both outcomes the design allows: `20 × 201` in one run, `19 × 201 + 1 × 409 REQUEST_IN_PROGRESS` in another, always one payment. F10 saw 38–39 answers of 503, every one with `Retry-After`, and no 500.
+
+### 12.3 What the first runs found
+
+None of these was a product bug. They are listed because a suite that is green the first time it runs has never been tested.
+
+| Found | Cause | Fix |
+|---|---|---|
+| F2: gateway B answered **401** to every request | In the local profile each gateway makes its own **ephemeral** passport signing key, and payment-service fetches the JWKS from gateway A only. In a deployment every gateway instance shares one configured key (`PASSPORT_SIGNING_JWK`) | The suite generates one LOCAL-ONLY key per run (`PassportKey.java`, under `var/`, never committed) and gives it to both gateways, as a deployment would |
+| F3: the events were published 350 ms after commit, so the relay was never off | `SVC_ENV=(…) start_svc`: bash ignores an array assignment as a prefix to a function call | The property is passed as an argument (`--paystream.outbox.enabled=false`), and the scenario now waits 3 s before checking, so a working relay would be caught |
+| F3: CAPTURED took about 76 s after the restart | **Expected Kafka behaviour, not a delay in Paystream.** The killed instance never left its consumer groups, so its partitions, the bank's answer included, stay assigned to it until `session.timeout.ms` (45 s) passes. The answer waits in Kafka and nothing is lost | The window is 120 s, with the reason written next to the check |
+| F4: "outbox drained" failed at second 68 | The outbox did drain, but the resumed sagas immediately wrote new events | The check now asks the real question: was every event written **during** the outage published (`created_at <=` the moment Kafka came back)? |
+| I8 passed with "0 captured payments" in F10 | I8 started from the client's acknowledged list, so a payment whose answer was lost (exactly F10's case) would never be checked | I8 now counts every captured payment of the merchant in payment_db, keeps the per-payment check, and has a new planted violation (the 33rd self-test case) |
+| The first run hung after F2's race | A bare `wait` also waited for the service JVMs this shell had started | Each race waits for its own request pids; `finish` ignores a second Ctrl-C so the stack is always stopped |
+
+### 12.4 Still to do (14b)
+
+F5, F6, F7, F8, F11 and F12; the simulator's `/_sim/outage` and `/_sim/stats`; the CI job (with its measured duration); the learning doc; and the exit criterion itself: twelve of twelve, twice in a row.
+
