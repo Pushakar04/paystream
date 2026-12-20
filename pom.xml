@@ -164,7 +164,7 @@
                 <!-- GHSA-gwq9-9ffj-mvrv, GHSA-q233-g92q-qxp6, GHSA-xqrx-qh46-34m7: fixed in 1.1.10.9 -->
                 <groupId>org.xerial.snappy</groupId>
                 <artifactId>snappy-java</artifactId>
-                <version>1.1.10.9</version>
+                <version>1.1.10.12</version>
             </dependency>
         </dependencies>
     </dependencyManagement>
