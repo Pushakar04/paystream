@@ -10,7 +10,7 @@ env_line() {
   docker=$(docker version --format '{{.Server.Version}}' 2>/dev/null || echo "?")
   java=$(java -version 2>&1 | grep -v '^Picked up' | head -1 | sed 's/"//g')
   commit=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo "?")
-  dirty=$(git -C "$ROOT" status --porcelain 2>/dev/null | grep -qv '^??' && echo " (uncommitted changes)")
+  dirty=""; [[ -n $(git -C "$ROOT" status --porcelain 2>/dev/null | grep -v '^??') ]] && dirty=" (uncommitted changes)"
   ENV_OS=$os; ENV_CPUS=$cpus; ENV_MEM=$mem; ENV_DOCKER=$docker; ENV_JAVA=$java; ENV_COMMIT="$commit$dirty"
   ENV_BROKERS=$(docker ps --format '{{.Names}}' | grep -c '^paystream-kafka-[0-9]$')
 }

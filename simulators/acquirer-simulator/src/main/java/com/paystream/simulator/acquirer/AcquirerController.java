@@ -26,7 +26,8 @@ import org.springframework.web.bind.annotation.RestController;
  * (Phase 9b), {@code GET /status/{requestId}}, plus {@code /_sim/*} for tests and E2E scripts:
  * {@code /_sim/files/close} seals a day's activity file now instead of after midnight, {@code
  * /_sim/status-outage} makes the inquiry endpoint answer 503 (Phase 9 §6.3: inquiries fail, the
- * file has to resolve the outcome).
+ * file has to resolve the outcome), {@code /_sim/outage} makes the whole bank answer 503 and {@code
+ * /_sim/stats} counts what reached it (Phase 14 F12).
  *
  * <p>The ledger decides; this class only validates, waits and answers. Every call waits a random
  * latency between {@code latency-min} and {@code latency-max}; slow tokens wait {@code slow-delay}
@@ -43,6 +44,8 @@ public class AcquirerController {
     private final SimulatorProperties properties;
     private final ActivityFiles files; // null: memory only
     private final AtomicBoolean statusOutage = new AtomicBoolean();
+    private final AtomicBoolean outage = new AtomicBoolean();
+    private final Stats stats = new Stats();
 
     public AcquirerController(
             Ledger ledger, SimulatorProperties properties, ObjectProvider<ActivityFiles> files) {
@@ -53,6 +56,9 @@ public class AcquirerController {
 
     @PostMapping("/authorize")
     public ResponseEntity<?> authorize(@RequestBody AuthorizeRequest r) {
+        if (down(Stats.Op.AUTHORIZE)) {
+            return outageAnswer();
+        }
         requestId(r.requestId(), "request_id");
         amount(r.amount());
         currency(r.currency());
@@ -64,6 +70,9 @@ public class AcquirerController {
 
     @PostMapping("/capture")
     public ResponseEntity<?> capture(@RequestBody CaptureRequest r) {
+        if (down(Stats.Op.CAPTURE)) {
+            return outageAnswer();
+        }
         requestId(r.requestId(), "request_id");
         requestId(r.authorizationRequestId(), "authorization_request_id");
         amount(r.amount());
@@ -73,6 +82,9 @@ public class AcquirerController {
 
     @PostMapping("/void")
     public ResponseEntity<?> voidAuthorization(@RequestBody VoidRequest r) {
+        if (down(Stats.Op.VOID)) {
+            return outageAnswer();
+        }
         requestId(r.requestId(), "request_id");
         requestId(r.authorizationRequestId(), "authorization_request_id");
         return answer(ledger.voidAuthorization(r));
@@ -80,6 +92,9 @@ public class AcquirerController {
 
     @PostMapping("/refund")
     public ResponseEntity<?> refund(@RequestBody Api.RefundRequest r) {
+        if (down(Stats.Op.REFUND)) {
+            return outageAnswer();
+        }
         requestId(r.requestId(), "request_id");
         requestId(r.captureRequestId(), "capture_request_id");
         amount(r.amount());
@@ -90,6 +105,9 @@ public class AcquirerController {
     /** The inquiry. Read-only, so it is never slow and never fails on purpose. */
     @GetMapping("/status/{requestId}")
     public ResponseEntity<?> status(@PathVariable String requestId) {
+        if (down(Stats.Op.STATUS)) {
+            return outageAnswer();
+        }
         requestId(requestId, "request_id");
         sleep(latency());
         if (statusOutage.get()) {
@@ -137,11 +155,48 @@ public class AcquirerController {
         return Map.of("status_outage", enabled);
     }
 
+    /**
+     * The whole bank down (Phase 14 F12): every operation answers 503 before it is validated or
+     * recorded, so a 503 means "not processed" and retrying it is safe.
+     */
+    @PostMapping("/_sim/outage")
+    public Map<String, Boolean> outage(@RequestBody tools.jackson.databind.JsonNode body) {
+        tools.jackson.databind.JsonNode enabled = body.get("enabled");
+        if (enabled == null || !enabled.isBoolean()) {
+            throw new BadRequest("enabled must be true or false");
+        }
+        outage.set(enabled.booleanValue());
+        return Map.of("outage", enabled.booleanValue());
+    }
+
+    /** What reached the bank since the last reset, per operation, rejected calls included. */
+    @GetMapping("/_sim/stats")
+    public Map<String, Long> stats() {
+        return stats.snapshot();
+    }
+
     @PostMapping("/_sim/reset")
     public ResponseEntity<Void> reset() {
         statusOutage.set(false);
+        outage.set(false);
+        stats.reset();
         ledger.reset();
         return ResponseEntity.noContent().build();
+    }
+
+    /** Counts the call; true when the bank is down and the call must be refused unprocessed. */
+    private boolean down(Stats.Op op) {
+        stats.received(op);
+        if (!outage.get()) {
+            return false;
+        }
+        stats.rejected();
+        return true;
+    }
+
+    private ResponseEntity<?> outageAnswer() {
+        sleep(latency());
+        return error(HttpStatus.SERVICE_UNAVAILABLE, "unavailable", "the acquirer is down");
     }
 
     private ResponseEntity<?> answer(Ledger.Decision d) {

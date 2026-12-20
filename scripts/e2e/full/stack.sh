@@ -58,7 +58,9 @@ start_svc() {
   echo $! >"$STATE/pids/$name"
 }
 pid_of() { cat "$STATE/pids/$1" 2>/dev/null; }
-is_up() { curl -sf -m 3 "$(health_of "$1")" 2>/dev/null | grep -q '"UP"'; }
+# Output captured first, then matched: under pipefail, "producer | grep -q" can fail when grep stops
+# reading at its first match and the producer dies of SIGPIPE (a false result, true under "!").
+is_up() { [[ $(curl -sf -m 3 "$(health_of "$1")" 2>/dev/null) == *'"UP"'* ]]; }
 wait_up() { wait_until "${2:-120}" "is_up $1"; }
 # stop_svc NAME [SIGNAL] -> stops it and waits until the process is gone (default TERM; KILL = crash)
 stop_svc() {
@@ -84,7 +86,7 @@ receiver_up() { curl -s -o /dev/null -m 2 "$RECEIVER/_control/received"; }
 stack_preflight() {
   local ok=0 name url
   for name in "${SERVICES[@]}"; do
-    [[ -f $(jar_of "$name") ]] || { echo "not built: $(jar_of "$name") (./mvnw -B -DskipTests install)"; ok=1; }
+    [[ -f $(jar_of "$name") ]] || { echo "not built: $(jar_of "$name") (./mvnw -B -DskipTests package)"; ok=1; }
   done
   for url in "$GW" "$GW2" "$PAYMENT_B_URL" "$RECEIVER"; do
     curl -s -o /dev/null -m 2 "$url" && { echo "already in use: $url (stop it: this suite runs its own stack)"; ok=1; }

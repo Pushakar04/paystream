@@ -7,7 +7,7 @@
 # notified (the invariants check), and the refused confirm succeeds on retry with its key.
 TITLE="Kafka down for 60 s"
 
-shedding() { curl -s -m 3 "$PAYMENT_URL/actuator/prometheus" | grep '^paystream_shedding_active' | awk '{print $2}' | grep -qE '^1(\.0)?$'; }
+shedding() { [[ $(curl -s -m 3 "$PAYMENT_URL/actuator/prometheus" | awk '/^paystream_shedding_active/ {v = $2} END {print v}') =~ ^1(\.0)?$ ]]; }
 
 scenario_f4() {
   new_merchant f4 || return; webhook_endpoint || return
