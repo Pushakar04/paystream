@@ -56,6 +56,8 @@ class PaymentSagaTest {
     private static final Duration OVERDUE = Duration.ofSeconds(30);
     private static final List<Duration> INQUIRY = durations(2, 10, 60);
     private static final List<Duration> NEVER_SENT = durations(1, 2, 5);
+    private static final SagaProperties.InquiryNotSent NOT_SENT =
+            new SagaProperties.InquiryNotSent(Duration.ofSeconds(5), 3);
     private static final List<Duration> VOID = durations(2, 10);
     private static final Duration VALIDITY = Duration.ofDays(7);
 
@@ -68,6 +70,7 @@ class PaymentSagaTest {
                             VALIDITY,
                             NEVER_SENT,
                             Duration.ofHours(1),
+                            NOT_SENT,
                             new SagaProperties.Scheduler(true, Duration.ofSeconds(1), 100),
                             new SagaProperties.Consumer(
                                     true, 1, Duration.ofMillis(200), Duration.ofSeconds(5))));
@@ -133,6 +136,12 @@ class PaymentSagaTest {
         OperationOutcomeUnknownV1 unknown(AcquirerOperation op) {
             return new OperationOutcomeUnknownV1(
                     p.publicId(), op, key(op), UnknownOutcomeReason.TIMEOUT);
+        }
+
+        /** An inquiry that authorization-service never sent (breaker open, bulkhead full). */
+        OperationOutcomeUnknownV1 notSent(AcquirerOperation op) {
+            return new OperationOutcomeUnknownV1(
+                    p.publicId(), op, key(op), UnknownOutcomeReason.ACQUIRER_UNREACHABLE);
         }
 
         OperationFailedV1 failed(AcquirerOperation op, OperationFailureCode code) {
@@ -368,6 +377,73 @@ class PaymentSagaTest {
             assertThat(r.s.nextActionAt()).isNull();
             assertThat(r.s.stepAttempt()).isEqualTo(INQUIRY.size());
             assertThat(r.p.getStatus()).isEqualTo(PaymentStatus.OUTCOME_UNKNOWN);
+        }
+
+        /**
+         * Phase 14 F12: an inquiry refused inside authorization-service (bulkhead full, breaker
+         * open) never reached the bank. It is asked again soon, with jitter, and spends no step of
+         * the backoff: "we didn't ask" is not "the bank couldn't say".
+         */
+        @Test
+        void anInquiryThatWasNeverSentSpendsNoBudgetAndComesBackSoonWithJitter() {
+            Run r = new Run(CaptureMethod.AUTOMATIC);
+            r.reply(r.unknown(AcquirerOperation.AUTHORIZE));
+            r.due(); // inquiry 1
+
+            r.reply(r.notSent(AcquirerOperation.AUTHORIZE));
+
+            assertThat(r.s.inquiryNotSent()).isEqualTo(1);
+            assertThat(r.s.nextAction()).isEqualTo(NextAction.SEND);
+            assertThat(r.s.nextActionAt())
+                    .isBetween(r.now.plusMillis(2_500), r.now.plusMillis(7_500));
+            r.due(); // inquiry 1, asked again
+            r.reply(r.unknown(AcquirerOperation.AUTHORIZE));
+            assertThat(r.s.nextActionAt()).isEqualTo(r.now.plus(INQUIRY.get(1))); // not get(2)
+            for (int i = 2; i < INQUIRY.size(); i++) {
+                r.due();
+                r.reply(r.unknown(AcquirerOperation.AUTHORIZE));
+                assertThat(r.s.nextActionAt()).isEqualTo(r.now.plus(INQUIRY.get(i)));
+            }
+            r.due();
+            r.reply(r.unknown(AcquirerOperation.AUTHORIZE));
+            assertThat(r.s.status()).isEqualTo(SagaStatus.STUCK); // after every real inquiry
+            assertThat(r.s.stepAttempt()).isEqualTo(INQUIRY.size() + 1);
+        }
+
+        @Test
+        void neverSentInquiriesAreBoundedSoAnUnreachableStatusApiStillGetsStuck() {
+            Run r = new Run(CaptureMethod.AUTOMATIC);
+            r.reply(r.unknown(AcquirerOperation.AUTHORIZE));
+            for (int i = 0; i < NOT_SENT.limit(); i++) {
+                r.due();
+                r.reply(r.notSent(AcquirerOperation.AUTHORIZE));
+            }
+            assertThat(r.s.inquiryNotSent()).isEqualTo(NOT_SENT.limit());
+
+            r.due();
+            r.reply(r.notSent(AcquirerOperation.AUTHORIZE)); // over the limit: counts as a try
+            assertThat(r.s.inquiryNotSent()).isEqualTo(NOT_SENT.limit());
+            assertThat(r.s.nextActionAt()).isEqualTo(r.now.plus(INQUIRY.get(1)));
+            for (int i = 2; i <= INQUIRY.size(); i++) {
+                r.due();
+                r.reply(r.notSent(AcquirerOperation.AUTHORIZE));
+            }
+            assertThat(r.s.status()).isEqualTo(SagaStatus.STUCK);
+            assertThat(r.s.stuckReason()).isEqualTo(PaymentSaga.INQUIRY_BUDGET_SPENT);
+        }
+
+        @Test
+        void eachInquiryPhaseStartsWithAFreshNeverSentAllowance() {
+            Run r = new Run(CaptureMethod.AUTOMATIC);
+            r.reply(r.unknown(AcquirerOperation.AUTHORIZE));
+            r.due();
+            r.reply(r.notSent(AcquirerOperation.AUTHORIZE));
+            r.due();
+            r.reply(r.approved()); // the inquiry found the approval: capture next
+            r.reply(r.unknown(AcquirerOperation.CAPTURE));
+
+            assertThat(r.s.inquiryOperation()).isEqualTo(AcquirerOperation.CAPTURE);
+            assertThat(r.s.inquiryNotSent()).isZero();
         }
 
         @Test

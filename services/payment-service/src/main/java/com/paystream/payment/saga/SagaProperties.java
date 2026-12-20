@@ -15,6 +15,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *     acquirer never received ({@code acquirer_unreachable}); the last value repeats
  * @param refundRetryFor a never-sent refund is tried again for this long after it was created, then
  *     FAILED as before (a capture is tried again while its authorization holds)
+ * @param inquiryNotSent Phase 14 (P14-11): how an inquiry that authorization-service never sent is
+ *     asked again; null means the defaults (5 s, 30)
  */
 @ConfigurationProperties("paystream.saga")
 public record SagaProperties(
@@ -24,6 +26,7 @@ public record SagaProperties(
         Duration authorizationValidity,
         List<Duration> neverSentBackoff,
         Duration refundRetryFor,
+        InquiryNotSent inquiryNotSent,
         Scheduler scheduler,
         Consumer consumer) {
 
@@ -45,9 +48,30 @@ public record SagaProperties(
             throw new IllegalStateException(
                     "paystream.saga.never-sent-backoff needs at least one value");
         }
+        if (inquiryNotSent == null) {
+            inquiryNotSent = new InquiryNotSent(null, null);
+        }
         inquiryBackoff = List.copyOf(inquiryBackoff);
         neverSentBackoff = List.copyOf(neverSentBackoff);
         voidBackoff = List.copyOf(voidBackoff);
+    }
+
+    /**
+     * An inquiry refused inside authorization-service (breaker open, bulkhead full, status API
+     * unreachable: reason {@code acquirer_unreachable}) never reached the bank, so it says nothing
+     * about the payment. It is asked again after {@code delay} with ±50 % jitter (the refused ones
+     * typically fell due together), spending no step of the backoff, at most {@code limit} times
+     * per inquiry phase; past that it counts as a try, so the payment still ends STUCK.
+     */
+    public record InquiryNotSent(Duration delay, Integer limit) {
+        public InquiryNotSent {
+            delay = delay == null ? Duration.ofSeconds(5) : delay;
+            limit = limit == null ? 30 : limit;
+            if (delay.isNegative() || delay.isZero() || limit < 0) {
+                throw new IllegalStateException(
+                        "paystream.saga.inquiry-not-sent needs a positive delay and limit >= 0");
+            }
+        }
     }
 
     /**

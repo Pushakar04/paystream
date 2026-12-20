@@ -64,6 +64,7 @@ class RefundProcessTest {
                             Duration.ofDays(7),
                             NEVER_SENT,
                             Duration.ofHours(1),
+                            new SagaProperties.InquiryNotSent(Duration.ofSeconds(5), 2),
                             new SagaProperties.Scheduler(true, Duration.ofSeconds(1), 100),
                             new SagaProperties.Consumer(
                                     true, 1, Duration.ofMillis(200), Duration.ofSeconds(5))));
@@ -99,6 +100,11 @@ class RefundProcessTest {
 
     private RefundSucceededReplyV1 succeeded(Via via) {
         return new RefundSucceededReplyV1(pay, key, 40_000, "INR", "acq_r1", via);
+    }
+
+    private OperationOutcomeUnknownV1 notSent() {
+        return new OperationOutcomeUnknownV1(
+                pay, AcquirerOperation.REFUND, key, UnknownOutcomeReason.ACQUIRER_UNREACHABLE);
     }
 
     private OperationOutcomeUnknownV1 unknown() {
@@ -164,6 +170,31 @@ class RefundProcessTest {
                         T0);
         assertThat(d.outcome())
                 .isEqualTo(new Failed("acquirer_not_processed", ResolvedVia.REQUEST));
+    }
+
+    /** Phase 14 F12: as for payments, a never-sent inquiry spends no budget, up to a limit. */
+    @Test
+    void aNeverSentInquirySpendsNoBudgetUpToTheLimit() {
+        start();
+        reply(unknown(), T0);
+        Instant now = r.nextActionAt();
+        last = process.onDue(p, r, captureKey, now);
+        reply(notSent(), now);
+        assertThat(r.inquiryNotSent()).isEqualTo(1);
+        assertThat(r.nextActionAt()).isBetween(now.plusMillis(2_500), now.plusMillis(7_500));
+
+        now = r.nextActionAt();
+        last = process.onDue(p, r, captureKey, now);
+        reply(unknown(), now);
+        assertThat(r.nextActionAt()).isEqualTo(now.plus(INQUIRY.get(1))); // the budget is intact
+
+        for (int i = 0; i < 2; i++) { // the second, then over the limit of 2
+            now = r.nextActionAt();
+            last = process.onDue(p, r, captureKey, now);
+            reply(notSent(), now);
+        }
+        assertThat(r.inquiryNotSent()).isEqualTo(2);
+        assertThat(r.nextActionAt()).isEqualTo(now.plus(INQUIRY.get(2))); // counted as a try
     }
 
     @Test

@@ -57,6 +57,8 @@ Blueprint §19.2 says "chaos scenarios for all 10 flows" and "all 10 scenarios a
 
 **First finding, before any Phase 14 code (PR #52).** This design PR's own CI went red on `LedgerFaultIT`. The cause was a timing race in the test: the reset could fire before the consumer had its partitions. Fixing the same race in `ReportingFaultIT` exposed a real bug in every consumer. When the database connection breaks **during COMMIT**, Spring throws the failed *rollback* with no trace of the commit failure, and the classifier dead-lettered a good event (seen: a ledger event missing between offsets 1 and 3). Fixed in `TemporaryFailures`, test first. It's exactly the kind of failure this phase exists for: each component "worked" in its own tests, and only the question "is every event accounted for?" found it.
 
+**Second finding, from F12 (PR 14b's first run).** After a bank outage the first unknown payments' inquiries all fell due within a second. authorization-service refused most of them **locally**: its inquiry bulkhead admits 2 at a time (P11-5), and before that its status breaker was open. Such an inquiry never reaches the bank, yet each one spent a step of the inquiry backoff (2 s, 10 s, 60 s, 5 m). In the run, 2 of 10 payments waited for the 5-minute step; if that one is refused too, the payment goes STUCK and only the end-of-day file resolves it. No money was at risk, since the bank is only ever asked and never charged again, but resolution slipped from about 75 s to minutes or a day, right after an outage. **Fix (P14-11, its own PR, test first):** an inquiry answered `acquirer_unreachable` (for an inquiry, exactly "not sent") spends no step. It is asked again after 5 s ±50 % jitter, which also spreads the herd, at most 30 times per inquiry phase; past that it counts as a try, so a status API that stays unreachable still ends STUCK and reaches a person.
+
 The existing phase scripts stay as they are: they're each phase's evidence, and rewriting them would change what was proven (P14-9).
 
 ### 2.3 Global invariants: the question after every scenario
@@ -251,6 +253,7 @@ Invariants vs examples (why "check the books" beats "check this response") · fa
 | P14-8 | **F10 as a MySQL restart**, labelled as such; failover drill in Phase 17 (§2.6) | skip F10 locally |
 | P14-9 | **Existing phase scripts unchanged** (§2.2) | refactor them onto the new library |
 | P14-10 | **F2 with a second gateway + payment-service** (§2.7) | one instance (not what F2 says) |
+| P14-11 | **A never-sent inquiry spends no backoff step** (second finding above): asked again after `inquiry-not-sent.delay` 5 s ±50 %, at most `limit` 30 per phase, then counted; same for refunds; counter `inquiry_not_sent` (V10) | jitter on the whole backoff (fixes the herd, not the wasted step); unlimited free retries (a dead status API would never reach STUCK); a reply contract change (not needed: `acquirer_unreachable` already means "not sent" for an inquiry) |
 
 ---
 

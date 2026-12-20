@@ -164,7 +164,7 @@ public final class RefundProcess {
                                         : ResolvedVia.INQUIRY));
             }
             case OperationOutcomeUnknownV1 u -> {
-                unknown(r, now);
+                unknown(r, u, now);
                 yield Decision.CONTINUES;
             }
             default -> throw new SagaViolationException("Not a refund reply: " + data.eventType());
@@ -269,13 +269,17 @@ public final class RefundProcess {
         return true;
     }
 
-    private void unknown(Refund r, Instant now) {
+    private void unknown(Refund r, OperationOutcomeUnknownV1 u, Instant now) {
         List<Duration> backoff = properties.inquiryBackoff();
         switch (r.step()) {
             case REFUND -> r.startInquiry(now.plus(backoff.getFirst()), now);
             case INQUIRE -> {
-                if (r.stepAttempt() < backoff.size()) {
-                    r.sendAt(now.plus(backoff.get(r.stepAttempt())), now);
+                int spent = r.stepAttempt() - r.inquiryNotSent();
+                if (PaymentSaga.neverSent(u)
+                        && r.inquiryNotSent() < properties.inquiryNotSent().limit()) {
+                    r.inquiryNotSent(now.plus(PaymentSaga.notSentDelay(properties)), now); // P14-11
+                } else if (spent < backoff.size()) {
+                    r.sendAt(now.plus(backoff.get(spent)), now);
                 } else {
                     r.stuck(INQUIRY_BUDGET_SPENT, now);
                 }

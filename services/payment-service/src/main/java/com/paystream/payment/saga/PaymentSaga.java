@@ -13,6 +13,7 @@ import com.paystream.events.authorization.CaptureSucceededV1;
 import com.paystream.events.authorization.OperationFailedV1;
 import com.paystream.events.authorization.OperationFailureCode;
 import com.paystream.events.authorization.OperationOutcomeUnknownV1;
+import com.paystream.events.authorization.UnknownOutcomeReason;
 import com.paystream.events.authorization.VoidSucceededV1;
 import com.paystream.payment.domain.CaptureMethod;
 import com.paystream.payment.domain.Currency;
@@ -33,6 +34,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * The payment saga as a pure decision function (design §2.2, P7-1): no Spring, no database, no
@@ -216,7 +218,7 @@ public final class PaymentSaga {
                     changes.add(new OutcomeUnknown());
                     s.startInquiry(AcquirerOperation.AUTHORIZE, firstInquiry(now), now);
                 } else {
-                    stillUnknown(s, now);
+                    stillUnknown(s, u, now);
                 }
             }
             default -> throw violation(s, data);
@@ -243,7 +245,7 @@ public final class PaymentSaga {
                     changes.add(new CaptureUnknown(s.captureAmount()));
                     s.startInquiry(AcquirerOperation.CAPTURE, firstInquiry(now), now);
                 } else {
-                    stillUnknown(s, now);
+                    stillUnknown(s, u, now);
                 }
             }
             default -> throw violation(s, data);
@@ -419,15 +421,37 @@ public final class PaymentSaga {
     }
 
     /**
-     * An inquiry answered "still unknown": ask again later, or give up when the budget is spent.
+     * An inquiry answered "still unknown": ask again later, or give up when the budget is spent. An
+     * inquiry that was never sent (P14-11) is asked again soon and spends no step, up to the limit.
      */
-    private void stillUnknown(SagaInstance s, Instant now) {
+    private void stillUnknown(SagaInstance s, OperationOutcomeUnknownV1 u, Instant now) {
+        if (neverSent(u) && s.inquiryNotSent() < properties.inquiryNotSent().limit()) {
+            s.inquiryNotSent(now.plus(notSentDelay(properties)), now);
+            return;
+        }
+        int spent = s.stepAttempt() - s.inquiryNotSent();
         List<Duration> backoff = properties.inquiryBackoff();
-        if (s.stepAttempt() < backoff.size()) {
-            s.sendAt(now.plus(backoff.get(s.stepAttempt())), now);
+        if (spent < backoff.size()) {
+            s.sendAt(now.plus(backoff.get(spent)), now);
         } else {
             s.stuck(INQUIRY_BUDGET_SPENT, now);
         }
+    }
+
+    /**
+     * P14-11: whether an inquiry's "unknown" means it never reached the bank. For an inquiry,
+     * {@code acquirer_unreachable} is exactly that: no connection, an open breaker or a full
+     * bulkhead in authorization-service. A 5xx, a timeout or a reset did reach the bank and spend a
+     * step.
+     */
+    public static boolean neverSent(OperationOutcomeUnknownV1 u) {
+        return u.reason() == UnknownOutcomeReason.ACQUIRER_UNREACHABLE;
+    }
+
+    /** P14-11: the wait before asking again, ±50 % so inquiries refused together don't stay so. */
+    public static Duration notSentDelay(SagaProperties properties) {
+        long ms = properties.inquiryNotSent().delay().toMillis();
+        return Duration.ofMillis(ThreadLocalRandom.current().nextLong(ms / 2, ms + ms / 2 + 1));
     }
 
     private Duration voidDelay(SagaInstance s) {
