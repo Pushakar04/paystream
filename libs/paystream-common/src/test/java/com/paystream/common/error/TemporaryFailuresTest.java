@@ -70,6 +70,30 @@ class TemporaryFailuresTest {
                 .isFalse();
     }
 
+    /**
+     * Phase 14: the connection broke during COMMIT (the work had succeeded); the rollback then
+     * failed on the closed connection and Spring threw that, with no application exception.
+     */
+    @Test
+    void aRollbackFailureAfterACommitFailureCounts() {
+        TransactionSystemException commitThenRollbackFailed =
+                new TransactionSystemException(
+                        "JDBC rollback failed", new SQLException("Connection is closed"), null);
+        assertThat(TemporaryFailures.cause(commitThenRollbackFailed))
+                .isSameAs(commitThenRollbackFailed);
+        assertThat(TemporaryFailures.isTemporary(commitThenRollbackFailed)).isTrue();
+    }
+
+    @Test
+    void aClosedConnectionOutsideATransactionFailureIsNot() {
+        // the same Hikari message without the transaction context tells nothing
+        assertThat(
+                        TemporaryFailures.isTemporary(
+                                new RuntimeException(
+                                        "wrapped", new SQLException("Connection is closed"))))
+                .isFalse();
+    }
+
     @Test
     void driverConnectionErrorsCountByTheirSqlState() {
         assertThat(TemporaryFailures.isTemporary(new SQLException("link failure", "08S01")))
