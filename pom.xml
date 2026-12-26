@@ -158,7 +158,7 @@
                 <!-- GHSA-mcr4-qmvw-px4g, GHSA-gm45-99xc-r7wv, GHSA-343h-94h5-c4wr: fixed in 1.11.4 -->
                 <groupId>at.yawk.lz4</groupId>
                 <artifactId>lz4-java</artifactId>
-                <version>1.11.4</version>
+                <version>1.16.0</version>
             </dependency>
             <dependency>
                 <!-- GHSA-gwq9-9ffj-mvrv, GHSA-q233-g92q-qxp6, GHSA-xqrx-qh46-34m7: fixed in 1.1.10.9 -->
