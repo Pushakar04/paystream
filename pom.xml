@@ -19,7 +19,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.2.0</version>
+        <version>4.2.1</version>
         <relativePath/>
     </parent>
 
@@ -56,7 +56,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
         <!-- Platform BOMs not managed by Spring Boot -->
-        <spring-cloud.version>2026.0.0</spring-cloud.version>
+        <spring-cloud.version>2026.0.1</spring-cloud.version>
 
         <!-- Libraries not managed by Spring Boot -->
         <java-uuid-generator.version>5.2.0</java-uuid-generator.version>
